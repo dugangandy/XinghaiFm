@@ -60,6 +60,8 @@
   /* 回到前台后的这段时间内恢复也算：坏掉的是音频输出，用户往往是先切回 App 再点播放键 */
   const REARM_GRACE = 2 * 60 * 1000;
   let rearming = false;   // 正在重挂数据源，别被并发的 play() 再来一次
+  let loadingForRearm = false; // 仅屏蔽 load() 同步触发的内部 pause
+  let playIntent = 0; // 显式暂停递增，用于废弃正在等待的恢复请求
   const NATIVE_OPEN_GAP = 2000;   // 拉起原生播放器的冷却，挡住双击/多入口重复拉起
   let nativeOpenAt = 0;
   let visibleAt = Date.now();
@@ -429,7 +431,7 @@
      让解码/输出管线重建。
      返回 false = 这次别再由调用方起播：期间用户切了集 / 按了暂停，或者原地重挂失败、
      已经改成整条重新载入（load 自己会接着播）。 */
-  async function rearm(el, my, at) {
+  async function rearm(el, my, at, intent) {
     const pos = el.currentTime || 0;
     const r0 = el.playbackRate;
     let ok = false;
@@ -437,14 +439,18 @@
        重新载入：这时 FM.fs.src 会命中刚转好的整段缓存，秒开且能任意 seek */
     if (mediaMse) { reloadAt(pos); return false; }
     try {
+      /* load() 会同步触发一次内部 pause；这次事件不能取消恢复。 */
+      loadingForRearm = true;
       el.load();
+      loadingForRearm = false;
       await once(el, 'loadedmetadata');
       ok = el.readyState >= 1;
     } catch (e) {
+      loadingForRearm = false;
       ok = false;
     }
     /* 期间用户切了集 / 按了暂停：这次恢复作废，别再去拉源、也别硬起播 */
-    if (my !== loadToken || el !== media || pausedAt !== at) return false;
+    if (intent !== playIntent || my !== loadToken || el !== media || pausedAt !== at) return false;
     /* 元数据没到（超时/源失效）：别拿着死管线硬起播，改成完整重载一次 ——
        顺便让 FM.fs.src 重新签一遍地址（后台停久了签名 URL 可能已经过期） */
     if (!ok) { reloadAt(pos); return false; }
@@ -470,8 +476,13 @@
        暂停发生在后台或失焦时：系统打断，切回 App 再点播放键同样要重挂。
      桌面/浏览器没有这个毛病，仍按原来的长时间暂停判断，不白拉一遍源。 */
   function needsRearm() {
-    if (rearming || !media.paused || !pausedAt || !cur || pausedTrackId !== cur.id) return false;
-    if (window.fmAndroid && (document.hidden || pausedAway)) return true;
+    if (rearming || !media.paused || !cur || pausedTrackId !== cur.id) return false;
+    /* A notification play can wake a background WebView whose pause event was
+       suspended. In that case pausedAt is still zero, so hidden Android playback
+       must rearm the output pipeline even without a recorded pause timestamp. */
+    if (window.fmAndroid && document.hidden) return true;
+    if (!pausedAt) return false;
+    if (window.fmAndroid && pausedAway) return true;
     if (Date.now() - pausedAt < REARM_AFTER) return false;
     return document.hidden || (Date.now() - visibleAt < REARM_GRACE);
   }
@@ -498,15 +509,18 @@
   async function play() {
     if (!cur) return;
     if (nativeVideo) { openNative({ autoplay: true }); return; }
+    if (rearming) return; // 避免重复媒体按钮并发等待同一次重挂
+    const intent = playIntent;
     if (!media.src) { await load(cur, { autoplay: true }); return; }
     if (needsRearm()) {
       rearming = true;
       try {
-        if (!(await rearm(media, loadToken, pausedAt))) return;
+        if (!(await rearm(media, loadToken, pausedAt, intent))) return;
       } finally {
         rearming = false;
       }
     }
+    if (intent !== playIntent) return; // 等待期间用户按了暂停
     try {
       await media.play();
     } catch (e) {
@@ -514,7 +528,11 @@
     }
   }
 
-  function pause() { if (nativeVideo) return; if (media.src) media.pause(); }
+  function pause() {
+    playIntent++;
+    if (nativeVideo) return;
+    if (media.src) media.pause();
+  }
 
   function toggle() {
     if (!cur) return;
@@ -961,6 +979,10 @@
       if (el !== media) return;
       restoreVolume();
       pauseSleepClock();
+      /* load() 的同步 pause 只是重置媒体元素；真正的暂停事件才会使
+         当前恢复请求失效。 */
+      if (loadingForRearm) return;
+      playIntent++;
       /* 暂停时页面已经不在前台（切后台 / 锁屏 / 来电盖上来）= 被打断，
          恢复时音频输出可能已经没了，要重挂数据源（见 needsRearm）。
          用户在界面上按的暂停有焦点，不会命中这条。 */
