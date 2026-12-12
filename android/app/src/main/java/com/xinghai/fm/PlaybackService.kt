@@ -38,6 +38,7 @@ class PlaybackService : Service() {
         private const val NOTI_ID = 4101
         private const val EXTRA_CMD = "cmd"
         private const val TARGET_ART = 384   // 锁屏封面边长上限，控制位图大小避免 binder 1MB 上限
+        private const val WAKE_MS = 3 * 60 * 1000L   // 一次唤醒最多 3 分钟，够网页把源取回来起播
 
         @Volatile
         var current: PlaybackService? = null
@@ -239,6 +240,10 @@ class PlaybackService : Service() {
             stopSelf()
             return
         }
+        /* 熄屏休眠（Dozing）下网络是断的：网页里的 <audio> 早已掉到 NO_SOURCE，
+           点播放必须先有网络才能重新取源。指令一到就把 CPU 唤醒，别让这次恢复
+           在断网状态里白跑（表现就是点了播放没声音、进度停在 0:00）。 */
+        if (cmd == "play" || cmd == "toggle") wakeForCommand()
         val js = when (cmd) {
             "toggle" -> if (playing) "FM.android.mediaAction('pause')" else "FM.android.mediaAction('play')"
             "play", "pause", "next", "prev" -> "FM.android.mediaAction('$cmd')"
@@ -450,10 +455,21 @@ class PlaybackService : Service() {
     /* ── 唤醒锁 ──
      * 音频焦点交给 WebView（Chromium 自己会申请）：这里再申请一次 AUDIOFOCUS_GAIN，
      * 系统会把 LOSS 发给同一个 App 里的媒体播放器，表现就是「刚出声就被自动暂停」。 */
+    /* 熄屏休眠（Dozing）下 WebView 的 JS 与网络都会被系统挂起：实测后台一次
+     * fetch 要 150 秒以上才回来，恢复播放因此卡在「点了没反应、进度 0:00」。
+     * 播放指令到达时先拿住 CPU，让网页有窗口重新取源并把播放跑起来；
+     * 播放态由 updatePlaying 维持这把锁，暂停后再释放。 */
     private fun acquireWake() {
         if (wake?.isHeld == true) return
         wake = (getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:playback"))
-        runCatching { wake?.acquire() }
+        runCatching { wake?.setReferenceCounted(false); wake?.acquire(WAKE_MS) }
+    }
+
+    /* 指令到达时的临时唤醒：网页恢复要跑取源 + 解码，给足时间 */
+    private fun wakeForCommand() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:cmd")
+        runCatching { w.setReferenceCounted(false); w.acquire(WAKE_MS) }
     }
 
     private fun releaseWake() {

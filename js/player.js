@@ -469,6 +469,13 @@
     load(cur, { seek: pos, autoplay: true, restored: true });
   }
 
+  /* 播放服务被系统/省电策略掐掉后再恢复：<audio> 里的 src 还在，但元素已经
+     掉到 NETWORK_NO_SOURCE，duration 也丢了。这种状态原地 load() 救不回来，
+     必须整条重取一次源（新地址还会顺带续上后台期间可能过期的签名）。 */
+  function deadSource() {
+    return media.networkState === 3 || (media.readyState === 0 && !isFinite(media.duration));
+  }
+
   /* 这次恢复要不要重挂数据源。判据是「这次暂停是不是被打断的」，不是「停了多久」：
      来电、别人放语音、拔耳机这类打断常常只有几秒到几十秒，用时间阈值只会把真正
      要修的情况挡在外面（短打断后恢复 = 进度在走、一点声音都没有）。
@@ -509,9 +516,26 @@
   async function play() {
     if (!cur) return;
     if (nativeVideo) { openNative({ autoplay: true }); return; }
-    if (rearming) return; // 避免重复媒体按钮并发等待同一次重挂
+    /* 重挂还没结束又来一次 play：等这一次，别直接放弃（任务栏连点很常见，
+       直接 return 会让通知卡片停在 0:00 且再也不会起播） */
+    if (rearming) {
+      const t0 = Date.now();
+      while (rearming && Date.now() - t0 < 20000) {
+        await new Promise(function (r) { setTimeout(r, 60); });
+      }
+      if (rearming) return;
+    }
     const intent = playIntent;
     if (!media.src) { await load(cur, { autoplay: true }); return; }
+    /* 元素已经在后台掉线（NETWORK_NO_SOURCE / 元数据丢了）：原地 load() 用的是
+       同一个旧地址，在熄屏休眠后网络刚恢复的窗口里还会失败。整条重新取一次源，
+       顺便让 FM.fs.src 重新签地址，位置沿用当时听到的那一处。 */
+    if (deadSource()) {
+      const at = media.currentTime || 0;
+      const saved = FM.lib.progressOf(cur.id);
+      reloadAt(at > 0 ? at : (saved && saved.p) || 0);
+      return;
+    }
     if (needsRearm()) {
       rearming = true;
       try {
@@ -1155,6 +1179,9 @@
     /* 这一集是否已经真的挂在播放器里：刚启动 / 刚换库 / 换集过渡期为 false，
        界面据此决定「显示媒体实时位置」还是「上次听到的位置」 */
     get loaded() { return !!(media.src && cur && mediaTrackId === cur.id); },
+    /* 媒体是否已就绪可读（rearm 期间被 load() 重置，duration 还是 NaN）。
+       通知栏用它决定读实时进度还是回退到已记录的进度 */
+    get ready() { return media.readyState >= 1 && isFinite(media.duration) && media.duration > 0; },
     get nativeVideo() { return nativeVideo; },
     get rate() { return rate; },
     get volume() { return media.muted ? 0 : media.volume; },

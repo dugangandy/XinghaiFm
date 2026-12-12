@@ -44,7 +44,9 @@
      以前 push() 不推进度，冷启动后锁屏那条要等第一帧 timeupdate 才有位置 */
   function progressFor(t) {
     const p = FM.player;
-    if (p.loaded) {
+    /* rearm/load 期间元素被重置：currentTime 变 0、duration 变 NaN。
+       这时读实时值会把通知卡片刷成 0:00，退回已记录的进度。 */
+    if (p.loaded && p.ready) {
       const el = p.media;
       return { p: (el && el.currentTime) || 0, d: (el && el.duration) || 0 };
     }
@@ -83,11 +85,18 @@
     push();
   }
 
-  /* 通知栏 / 锁屏 / 耳机键 → 网页播放器 */
+  /* 通知栏 / 锁屏 / 耳机键 → 网页播放器
+     play 要先等播放真正落地再同步：后台暂停很久后恢复，player.play() 会先重建
+     音频管线（load）再起播，这期间 el.duration 是空的。以前立刻 syncMedia 会
+     把通知卡片刷成 0:00，并且在没有声音时也显示成「正在播放」。 */
   function mediaAction(cmd) {
     const p = FM.player;
-    if (cmd === 'play') p.play();
-    else if (cmd === 'pause') p.pause();
+    if (cmd === 'play') {
+      Promise.resolve(p.play()).then(function () { syncMedia(true); },
+        function () { syncMedia(true); });
+      return;
+    }
+    if (cmd === 'pause') p.pause();
     else if (cmd === 'next') p.next();
     else if (cmd === 'prev') p.prev();
     syncMedia(true);
