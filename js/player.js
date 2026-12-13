@@ -438,16 +438,19 @@
     /* MediaSource 的地址 el.load() 之后就废了（Chrome 直接 error 4），只能整条
        重新载入：这时 FM.fs.src 会命中刚转好的整段缓存，秒开且能任意 seek */
     if (mediaMse) { reloadAt(pos); return false; }
+    /* load() 触发的 pause 是异步派发的，只把标记包在 load() 这一行没用：
+       事件会在下面 await 期间才到，被当成「用户暂停」并把这次恢复取消掉
+       （表现就是锁屏后点播放没反应）。改成在整个等待窗口内屏蔽，
+       窗口结束再复位——用户在这段时间真的按了暂停，由 intent 校验兜住。 */
+    loadingForRearm = true;
     try {
-      /* load() 会同步触发一次内部 pause；这次事件不能取消恢复。 */
-      loadingForRearm = true;
       el.load();
-      loadingForRearm = false;
       await once(el, 'loadedmetadata');
       ok = el.readyState >= 1;
     } catch (e) {
-      loadingForRearm = false;
       ok = false;
+    } finally {
+      loadingForRearm = false;
     }
     /* 期间用户切了集 / 按了暂停：这次恢复作废，别再去拉源、也别硬起播 */
     if (intent !== playIntent || my !== loadToken || el !== media || pausedAt !== at) return false;
