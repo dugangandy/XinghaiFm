@@ -855,6 +855,62 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /* ── 原生音频播放器（惰性创建，全 App 一份）──
+     * 音频由 ExoPlayer 出声，网页只做队列与界面。这样锁屏 / 后台 / 休眠
+     * 都不会像 WebView 的 <audio> 那样被系统节流掉。 */
+    private var audio: AudioPlayer? = null
+
+    fun audioPlayer(): AudioPlayer {
+        audio?.let { return it }
+        val ap = AudioPlayer(this)
+        /* 立刻登记：audioState() 靠它判断「有没有在播」，不能等 ensure() 才出现 */
+        AudioPlayer.current = ap
+        ap.onState = { runOnUiThread { pushAudioState(ap) } }
+        ap.onEnded = { runOnUiThread { js("window.FM && FM.android && FM.android.onAudioEnded && FM.android.onAudioEnded()") } }
+        ap.onError = { msg -> runOnUiThread { toast(msg) } }
+        audio = ap
+        return ap
+    }
+
+    /* 播放中每 500ms 把位置推回去：网页的底栏进度、锁屏位置都靠它。
+       原生播放器不会自己「喊」位置，JS 那边也没有别的渠道拿到 —— 少了这个
+       定时器，界面上的时间就永远停在 0:00。只在真正播放时跑，暂停即停。 */
+    private val audioTick = object : Runnable {
+        override fun run() {
+            val ap = audio
+            if (ap == null || !ap.isPlaying) return
+            pushAudioState(ap)
+            ui.postDelayed(this, 500)
+        }
+    }
+
+    private fun startAudioTick() {
+        ui.removeCallbacks(audioTick)
+        ui.postDelayed(audioTick, 500)
+    }
+
+    private fun stopAudioTick() {
+        ui.removeCallbacks(audioTick)
+    }
+
+    /* 把原生播放状态同步到通知栏 / 锁屏，并回报给网页（网页据此更新底栏） */
+    private fun pushAudioState(ap: AudioPlayer) {
+        val svc = PlaybackService.current
+        if (svc != null && VideoPlayerActivity.current == null) {
+            svc.updatePlaying(ap.isPlaying)
+            val d = ap.duration
+            if (d > 0) svc.updateProgress(ap.position, d)
+        }
+        if (ap.isPlaying) startAudioTick() else stopAudioTick()
+        val o = JSONObject()
+            .put("playing", ap.isPlaying)
+            .put("pos", ap.position)
+            .put("dur", ap.duration)
+            .put("id", ap.trackId)
+        js("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState('" +
+            o.toString().replace("\\", "\\\\").replace("'", "\\'") + "')")
+    }
+
     /* ── 给前台服务调用 ── */
     fun js(code: String) {
         runOnUiThread { web?.evaluateJavascript(code, null) }
@@ -1054,6 +1110,72 @@ class MainActivity : Activity() {
             val p = if (posMs.isFinite()) posMs.toLong().coerceIn(0L, MAX_MS) else 0L
             val d = if (durMs.isFinite()) durMs.toLong().coerceIn(0L, MAX_MS) else 0L
             runOnUiThread { PlaybackService.current?.updateProgress(p, d) }
+        }
+
+        /* ── 原生音频播放 ──────────────────────────────────────
+         * 音频不再交给网页里的 <audio>：熄屏 / 后台时 WebView 渲染进程被系统节流，
+         * 连数据源都建不起来，play() 永远不 resolve（点播放没声音、进度 0:00）。
+         * 这里把「出声」交给 ExoPlayer，网页只保留队列与控制逻辑。 */
+
+        /* 载入并（可选）起播：{ id, rel, start(ms), autoplay, speed, libId } */
+        @JavascriptInterface
+        fun audioLoad(json: String) {
+            val o = runCatching { JSONObject(json) }.getOrNull() ?: return
+            val rel = o.optString("rel")
+            if (rel.isEmpty()) return
+            runOnUiThread {
+                val ap = audioPlayer()
+                ap.setLibId(o.optString("libId"))
+                ap.load(
+                    o.optString("id"),
+                    rel,
+                    o.optLong("start", 0L),
+                    o.optBoolean("autoplay", true),
+                    o.optDouble("speed", 1.0).toFloat()
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun audioPlay() = runOnUiThread { audioPlayer().play() }
+
+        @JavascriptInterface
+        fun audioPause() = runOnUiThread { audioPlayer().pause() }
+
+        @JavascriptInterface
+        fun audioSeek(ms: Double) = runOnUiThread {
+            audioPlayer().seekTo(if (ms.isFinite()) ms.toLong() else 0L)
+        }
+
+        @JavascriptInterface
+        fun audioRate(rate: Double) = runOnUiThread {
+            audioPlayer().setRate(if (rate.isFinite()) rate.toFloat() else 1f)
+        }
+
+        @JavascriptInterface
+        fun audioStop() = runOnUiThread { audioPlayer().stop() }
+
+        /* 当前播放态：网页恢复时先问一句，别拿自己的旧状态去猜 */
+        @JavascriptInterface
+        fun audioState(): String = runCatching {
+            /* 用 MainActivity 自己的实例判断：AudioPlayer.current 只在真正建了
+               ExoPlayer 之后才有值，刚 load 还没 prepare 完的那一小段会读成 false */
+            val ap = audio ?: AudioPlayer.current
+            if (ap == null) {
+                JSONObject().put("exists", false).toString()
+            } else {
+                /* put(String, Long) 在部分实现里会走不定重载，这里统一转 Int/String，别踩 */
+                val o = JSONObject()
+                o.put("exists", true)
+                o.put("id", ap.trackId)
+                o.put("playing", ap.isPlaying)
+                o.put("pos", ap.position.toDouble())
+                o.put("dur", ap.duration.toDouble())
+                o.toString()
+            }
+        }.getOrElse { e ->
+            android.util.Log.w("AudioPlayer", "audioState failed: " + e.message)
+            "{\"exists\":false}"
         }
 
         /* 网页把整条视频队列交给原生播放器：{ list:[{rel,id,title,sub}], index, start(ms), autoplay } */

@@ -20,7 +20,14 @@
      暂停后再换源经常起不来（要杀掉 App 才能恢复），桌面 Chrome 没这毛病。
      视频仍然用 <video>，media 指向「当前在用的那一个」。 */
   const videoEl = document.getElementById('media');
-  const audioEl = document.getElementById('mediaAudio');
+  /* 安卓壳里音频交给原生 ExoPlayer（FM.nativeAudio 垫片）：
+     熄屏 / 后台时 WebView 的 <audio> 会被系统节流，连数据源都建不起来
+     （readyState 恒 0、networkState 恒 3），play() 永远不 resolve，
+     表现就是「通知栏点播放没声音、进度 0:00」。垫片接口与 <audio> 一致，
+     下面这套播放逻辑照旧，只是声音改由原生出。 */
+  const audioEl = (window.FM && FM.nativeAudio && FM.nativeAudio.element)
+    ? FM.nativeAudio.element()
+    : document.getElementById('mediaAudio');
   let media = videoEl;
   const ELS = [videoEl, audioEl].filter(Boolean);
 

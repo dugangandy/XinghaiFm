@@ -114,6 +114,19 @@
     try { if (FM.player && FM.player.onNative) FM.player.onNative(type, data); } catch (e) {}
   }
 
+  /* ── 原生音频回推（壳里由 ExoPlayer 出声时走这三条）──
+     垫片把这些信号翻译成 <audio> 的事件，播放内核不用区分声音是谁出的 */
+  function onAudioState(json) {
+    try { if (FM.nativeAudio) FM.nativeAudio.onState(json); } catch (e) {}
+  }
+  function onAudioEnded() {
+    try { if (FM.nativeAudio) FM.nativeAudio.onEnded(); } catch (e) {}
+  }
+  /* 换集时把「接下来是哪条」告诉垫片，原生回推靠它做归属校验 */
+  FM.player.on('track', function (t) {
+    try { if (FM.nativeAudio && FM.nativeAudio.setTrack) FM.nativeAudio.setTrack(t); } catch (e) {}
+  });
+
   /* 全屏：壳负责隐藏系统栏 + 横屏，网页只把画面铺满（WebView 的 requestFullscreen 不可靠） */
   function fullscreen(on) {
     const next = !!on;
@@ -299,6 +312,8 @@
     onChange,
     syncMedia,
     mediaAction,
+    onAudioState,
+    onAudioEnded,
     onUpdateProgress,
     back,
     fullscreen,

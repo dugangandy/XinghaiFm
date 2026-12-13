@@ -249,6 +249,20 @@ class PlaybackService : Service() {
             "play", "pause", "next", "prev" -> "FM.android.mediaAction('$cmd')"
             else -> return
         }
+        /* 音频已经交给原生 ExoPlayer：媒体按钮直接驱动它，不再绕回网页。
+           绕回去的话，后台时网页的 play() 会被 WebView 节流卡死（症状就是
+           「点了没声音、进度 0:00」）。 */
+        val ap = AudioPlayer.current
+        if (ap != null && ap.trackId.isNotEmpty()) {
+            when (cmd) {
+                "toggle" -> if (ap.isPlaying) ap.pause() else ap.play()
+                "play" -> ap.play()
+                "pause" -> ap.pause()
+                "next" -> MainActivity.current?.js("FM.android.mediaAction('next')")
+                "prev" -> MainActivity.current?.js("FM.android.mediaAction('prev')")
+            }
+            return
+        }
         val host = MainActivity.current
         if (host != null) {
             host.js(js)
