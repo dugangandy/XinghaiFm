@@ -119,8 +119,12 @@
   function onAudioState(json) {
     try { if (FM.nativeAudio) FM.nativeAudio.onState(json); } catch (e) {}
   }
-  function onAudioEnded() {
-    try { if (FM.nativeAudio) FM.nativeAudio.onEnded(); } catch (e) {}
+  /* 壳里 onAudioEnded 带 id 参数：旧 APK 没带也能工作（pendingId 校验会跳过空 id） */
+  function onAudioEnded(id) {
+    try { if (FM.nativeAudio) FM.nativeAudio.onEnded(id); } catch (e) {}
+  }
+  function onAudioError(json) {
+    try { if (FM.nativeAudio && FM.nativeAudio.onError) FM.nativeAudio.onError(json); } catch (e) {}
   }
   /* 换集时把「接下来是哪条」告诉垫片，原生回推靠它做归属校验 */
   FM.player.on('track', function (t) {
@@ -314,6 +318,7 @@
     mediaAction,
     onAudioState,
     onAudioEnded,
+    onAudioError,
     onUpdateProgress,
     back,
     fullscreen,

@@ -93,7 +93,23 @@
     }
   }
 
-  function onNativeEnded() {
+  /* 原生错误回推：player.js 的 once() 靠 'error' 事件立即 reject，
+     不然只能等 15 秒兜底超时。错误对象对齐 MediaError 的 code 字段（2 = 网络） */
+  function onNativeError(json) {
+    let d = null;
+    try { d = json ? JSON.parse(json) : null; } catch (e) {}
+    /* 错误归属：原生 onError 已经带了 id，旧曲目的错误不能污染新曲目的状态 */
+    if (d && d.id && pendingId && d.id !== pendingId) return;
+    st.err = { code: 2, message: (d && d.msg) || '媒体加载失败，请重试或重新扫描' };
+    st.playing = false;
+    bus.emit('error');
+    bus.emit('pause');
+  }
+
+  function onNativeEnded(id) {
+    /* 快切集时旧集的 ended 可能晚到：只让当前这条触发 ended，
+       否则旧集播完会把新集跳到下一集 */
+    if (id && pendingId && String(id) !== pendingId) return;
     st.playing = false;
     bus.emit('ended');
     bus.emit('pause');
@@ -106,7 +122,15 @@
     isNativeAudio: true,
 
     get src() { return srcUrl; },
-    set src(v) { srcUrl = String(v || ''); st.loaded = false; },
+    set src(v) {
+      srcUrl = String(v || '');
+      st.loaded = false;
+      st.err = null;
+      /* 与真实 <audio> 对齐：换源要派发 emptied + loadstart。
+         player.js 的换集过渡判断（mediaTrackId = null）靠这两个事件 */
+      bus.emit('emptied');
+      bus.emit('loadstart');
+    },
     get currentSrc() { return srcUrl; },
 
     get currentTime() { return st.loaded ? st.pos : 0; },
@@ -148,8 +172,9 @@
     setAttribute: function () {},
     load: function () {
       if (!srcUrl) return;
-      /* 起播参数在 play() 里给；这里先把源交给原生（暂不播） */
-      pendingId = pendingId || '';
+      /* 起播参数在 play() 里给；这里先把源交给原生（暂不播）。
+         pendingId 由 FM.player 的 track 事件通过 setTrack() 同步设置，
+         事件监听注册在 player.js 内，先于这里的 load() 触发 */
       try {
         NATIVE.audioLoad(JSON.stringify({
           id: pendingId,
@@ -201,6 +226,7 @@
     },
     onState: onNativeState,
     onEnded: onNativeEnded,
+    onError: onNativeError,
     /* 供界面读的只读快照 */
     snapshot: function () {
       return { id: st.id, playing: st.playing, pos: st.pos, dur: st.dur, loaded: st.loaded };

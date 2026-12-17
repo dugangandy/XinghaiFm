@@ -201,9 +201,17 @@ class AudioPlayer(private val ctx: Context) {
         onState?.invoke()
     }
 
+    /* 真正回收用：目前主流程不调它（退出后通知栏还要能接着播，见 MainActivity.onDestroy），
+       保留给「彻底退出 / 进程内重建播放器」这条未来路径。
+       进程被系统回收时 ExoPlayer 由系统释放。 */
     fun release() {
+        /* 先停再 release：stop 让通知栏/MediaSession 状态落定，
+           release 只是回收解码器，光靠它偶尔会让通知栏停在「正在播放」 */
+        runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
+        trackId = ""
+        trackRel = ""
         if (current === this) current = null
     }
 }

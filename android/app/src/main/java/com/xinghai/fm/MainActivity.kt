@@ -862,31 +862,51 @@ class MainActivity : Activity() {
 
     fun audioPlayer(): AudioPlayer {
         audio?.let { return it }
-        val ap = AudioPlayer(this)
+        /* 用 applicationContext：AudioPlayer.current 是静态持有，Activity 销毁后
+           仍可能被 PlaybackService.act 路径调用，不能让 ExoPlayer 把整个 Activity 拉住 */
+        val ap = AudioPlayer(applicationContext)
         /* 立刻登记：audioState() 靠它判断「有没有在播」，不能等 ensure() 才出现 */
         AudioPlayer.current = ap
         ap.onState = { runOnUiThread { pushAudioState(ap) } }
-        ap.onEnded = { runOnUiThread { js("window.FM && FM.android && FM.android.onAudioEnded && FM.android.onAudioEnded()") } }
-        ap.onError = { msg -> runOnUiThread { toast(msg) } }
+        ap.onEnded = {
+            /* 把 trackId 一起带过去：快切集时旧集的 ended 可能晚到，网页要据此判断归属，
+               不能让上一集的 ended 触发新集的「下一集」逻辑 */
+            val id = ap.trackId
+            runOnUiThread {
+                js("window.FM && FM.android && FM.android.onAudioEnded && FM.android.onAudioEnded(" +
+                    JSONObject.quote(id) + ")")
+            }
+        }
+        ap.onError = { msg ->
+            runOnUiThread {
+                /* 错误同时走两条路：toast 让用户看见；onAudioError 让 shim 派发 error 事件，
+                   player.js 的 once() 才能立即 reject，走标准错误处理（否则会卡到 15 秒超时） */
+                toast(msg)
+                val o = JSONObject().put("id", ap.trackId).put("msg", msg).toString()
+                js("window.FM && FM.android && FM.android.onAudioError && FM.android.onAudioError(" +
+                    JSONObject.quote(o) + ")")
+            }
+        }
         audio = ap
         return ap
     }
 
-    /* 播放中每 500ms 把位置推回去：网页的底栏进度、锁屏位置都靠它。
+    /* 播放中每 1000ms 把位置推回去：网页的底栏进度、锁屏位置都靠它。
        原生播放器不会自己「喊」位置，JS 那边也没有别的渠道拿到 —— 少了这个
-       定时器，界面上的时间就永远停在 0:00。只在真正播放时跑，暂停即停。 */
+       定时器，界面上的时间就永远停在 0:00。只在真正播放时跑，暂停即停。
+       1000ms 与 android.js 的 pushProgress 节流一致，没必要 500ms 双倍密度 */
     private val audioTick = object : Runnable {
         override fun run() {
             val ap = audio
             if (ap == null || !ap.isPlaying) return
             pushAudioState(ap)
-            ui.postDelayed(this, 500)
+            ui.postDelayed(this, 1000)
         }
     }
 
     private fun startAudioTick() {
         ui.removeCallbacks(audioTick)
-        ui.postDelayed(audioTick, 500)
+        ui.postDelayed(audioTick, 1000)
     }
 
     private fun stopAudioTick() {
@@ -907,8 +927,9 @@ class MainActivity : Activity() {
             .put("pos", ap.position)
             .put("dur", ap.duration)
             .put("id", ap.trackId)
-        js("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState('" +
-            o.toString().replace("\\", "\\\\").replace("'", "\\'") + "')")
+        /* 统一走 JSONObject.quote：手写 replace 容易漏掉控制字符 / 双反斜杠组合 */
+        js("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState(" +
+            JSONObject.quote(o.toString()) + ")")
     }
 
     /* ── 给前台服务调用 ── */
@@ -998,7 +1019,12 @@ class MainActivity : Activity() {
         Dl.unwatchProgress(onDlChanged)
         ui.removeCallbacks(pushDlState)
         if (isFinishing) {
-            /* 先把网页里的播放停掉再拆 WebView：媒体挂在渲染进程里，不先停就会「App 已经退出声音还在」 */
+            /* 先同步停掉原生音频：网页侧 FM.player.pause() 经过 shim → JS 桥 → runOnUiThread
+               是异步的，直接 updatePlaying(false) 可能在原生真正 pause 之前跑完，
+               结果通知栏显示「已暂停」但 ExoPlayer 还在出声。这里直接在主线程停原生，
+               再让网页走一遍（幂等，主要是为了写盘 / 状态机一致）。 */
+            runCatching { audio?.pause() }
+            stopAudioTick()
             web?.let { w ->
                 runCatching { w.evaluateJavascript("window.FM && FM.player && FM.player.pause && FM.player.pause()", null) }
                 runCatching { w.loadUrl("about:blank") }
@@ -1161,7 +1187,9 @@ class MainActivity : Activity() {
             /* 用 MainActivity 自己的实例判断：AudioPlayer.current 只在真正建了
                ExoPlayer 之后才有值，刚 load 还没 prepare 完的那一小段会读成 false */
             val ap = audio ?: AudioPlayer.current
-            if (ap == null) {
+            if (ap == null || ap.trackId.isEmpty()) {
+                /* trackId 为空 = 已经 stop 或还没 load：按「没有可恢复曲目」处理，
+                   调用方据此决定要不要重新发起 load，别拿旧的 pos/dur 当真相 */
                 JSONObject().put("exists", false).toString()
             } else {
                 /* put(String, Long) 在部分实现里会走不定重载，这里统一转 Int/String，别踩 */
