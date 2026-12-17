@@ -102,8 +102,15 @@
     if (d && d.id && pendingId && d.id !== pendingId) return;
     st.err = { code: 2, message: (d && d.msg) || '媒体加载失败，请重试或重新扫描' };
     st.playing = false;
-    bus.emit('error');
+    /* 先派发 pause：此时仍是 loaded 态，currentTime 还是出错前的位置，
+       player.js 的 pause 处理会据此把进度落盘（saveProgress）。
+       顺序不能反，否则下面置未加载后 currentTime 归 0，会把进度冲成 0。 */
     bus.emit('pause');
+    /* 再标记「未加载」：让 player.js 的 deadSource() 命中
+       （readyState=0 且 duration=NaN），下次点播放会走 reloadAt() 重新签名取源，
+       而不是拿过期地址原地 ap.play() 空转。原生恢复后 onNativeState 会重新置 loaded */
+    st.loaded = false;
+    bus.emit('error');
   }
 
   function onNativeEnded(id) {
@@ -126,6 +133,11 @@
       srcUrl = String(v || '');
       st.loaded = false;
       st.err = null;
+      /* 换源必须清掉上一条的时长/位置：否则新集首帧原生若 dur=0，
+         onNativeState 里 `if (dur > 0)` 不更新，会用上一条的旧时长误发
+         loadedmetadata，导致续播位置被旧时长裁剪、界面显示错时长 */
+      st.dur = 0;
+      st.pos = 0;
       /* 与真实 <audio> 对齐：换源要派发 emptied + loadstart。
          player.js 的换集过渡判断（mediaTrackId = null）靠这两个事件 */
       bus.emit('emptied');

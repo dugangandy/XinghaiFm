@@ -58,6 +58,15 @@ class AudioPlayer(private val ctx: Context) {
     var trackRel: String = ""
         private set
 
+    /* 上次真正交给 ExoPlayer 的解析后地址：签名地址带过期时间，同一个 id 重试时
+       URL 可能已经换新。只比 id 会把「换了源」误判成「同一集」，继续用过期源失败。 */
+    private var lastUrl: String = ""
+    /* 最近一次播放是否报过错：报错后即使 id/URL 都没变（比如同一秒内重试），
+       也必须重建数据源。恢复播放前先看这个标记。 */
+    private var hadError: Boolean = false
+
+    val hasError: Boolean get() = hadError
+
     /* 服务端的签名地址按资源库区分，网页切库时要同步过来 */
     private var libId: String = ""
 
@@ -108,6 +117,9 @@ class AudioPlayer(private val ctx: Context) {
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "error " + error.errorCodeName + " " + (error.message ?: ""))
+                /* 置脏：下次 load() 即使 id/URL 相同也要重建数据源（过期签名地址、
+                   网络恢复后重试都靠这个标记触发重新 prepare） */
+                hadError = true
                 val net = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
@@ -152,7 +164,10 @@ class AudioPlayer(private val ctx: Context) {
             return
         }
         val p = ensure()
-        val same = id == trackId && p.mediaItemCount > 0
+        /* 同一集 = id 与解析后地址都没变、已有媒体项、且上次没报错。
+           三者缺一都要重建数据源：只比 id 会让过期签名地址的重试继续失败；
+           hadError 保证报错后按同一地址重试也能重新 prepare。 */
+        val same = id == trackId && url == lastUrl && p.mediaItemCount > 0 && !hadError
         trackId = id
         trackRel = rel
         p.setPlaybackSpeed(if (speed > 0f) speed else 1f)
@@ -166,6 +181,9 @@ class AudioPlayer(private val ctx: Context) {
             )
             p.setMediaSource(DefaultMediaSourceFactory(ds).createMediaSource(MediaItem.fromUri(url)))
             p.prepare()
+            /* 记录本次真正使用的地址，并清掉错误态：重建后即视为「已恢复」 */
+            lastUrl = url
+            hadError = false
             if (startMs > 0) p.seekTo(startMs)
         } else if (startMs > 0) {
             p.seekTo(startMs)
@@ -198,6 +216,8 @@ class AudioPlayer(private val ctx: Context) {
         player?.stop()
         trackId = ""
         trackRel = ""
+        lastUrl = ""
+        hadError = false
         onState?.invoke()
     }
 
@@ -212,6 +232,8 @@ class AudioPlayer(private val ctx: Context) {
         player = null
         trackId = ""
         trackRel = ""
+        lastUrl = ""
+        hadError = false
         if (current === this) current = null
     }
 }

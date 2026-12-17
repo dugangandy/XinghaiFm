@@ -254,6 +254,15 @@ class PlaybackService : Service() {
            「点了没声音、进度 0:00」）。 */
         val ap = AudioPlayer.current
         if (ap != null && ap.trackId.isNotEmpty()) {
+            /* 例外：原生源报过错（签名地址过期 / 休眠断网后重试）。此时 ap.play()
+               只是唤醒失败的实例、不会重新取源，仍会没声音。交给网页播放器走一遍
+               「重新签名取源 → load」，唤醒锁已在上面 wakeForCommand() 拿过，
+               给 JS 一个执行窗口（网页仅在此错误恢复场景才被唤起）。 */
+            val needsRecover = ap.hasError && (cmd == "play" || cmd == "toggle") && !ap.isPlaying
+            if (needsRecover && MainActivity.current != null) {
+                MainActivity.current?.js(js)
+                return
+            }
             when (cmd) {
                 "toggle" -> if (ap.isPlaying) ap.pause() else ap.play()
                 "play" -> ap.play()

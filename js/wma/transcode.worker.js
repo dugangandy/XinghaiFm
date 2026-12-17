@@ -28,8 +28,14 @@ self.onmessage = async function (ev) {
 
 async function rangeRead(url, start, end) {
   const r = await fetch(url, { headers: { range: 'bytes=' + start + '-' + end }, cache: 'no-store' });
-  if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
-  return await r.arrayBuffer();
+  if (r.status === 206) return await r.arrayBuffer();
+  if (r.status === 200) {
+    /* 服务端忽略了 Range、整段返回。只有请求从 0 起时才等价于我们要的那段；
+       分块读取里 start>0 却拿到整段，继续用会错位、blob 模式还会越界写入，直接报错。 */
+    if (start > 0) { try { await r.arrayBuffer(); } catch (e) {} throw new Error('服务端不支持分段读取'); }
+    return await r.arrayBuffer();
+  }
+  throw new Error('HTTP ' + r.status);
 }
 
 async function probeSize(url) {

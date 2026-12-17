@@ -417,10 +417,16 @@ object Dl {
         if (pausedAttempt[it.rel] == aid) { states.remove(it.rel); notifyChange(); return }
         states[it.rel] = "downloading"
         loaded[it.rel] = 0L
-        totals[it.rel] = it.size.coerceAtLeast(1L)
+        /* 体积未知时保持 0（不兜底成 1）：否则 chunked 响应拿不到 Content-Length 时
+           expected 恒为 1，而实际长度 >1，收尾的「大小校验」会误判成 size mismatch。
+           真正的期望值稍后由 Content-Length（若服务端给了）覆盖。 */
+        totals[it.rel] = it.size
         notifyChange()
 
-        val url = base + "/api/media/" + it.rel.split("/").joinToString("/") { Uri.encode(it) }
+        /* 带上 libId：服务端按 query 里的 libId 选库，不传就回退到「账户当前激活库」。
+           同一账号多设备/多会话时，激活库可能已被切成别的库，不带 libId 会下错库的同名文件。 */
+        val libQ = if (it.libId.isEmpty()) "" else "?libId=" + Uri.encode(it.libId)
+        val url = base + "/api/media/" + it.rel.split("/").joinToString("/") { Uri.encode(it) } + libQ
         val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
         val token = try {
             c.getSharedPreferences("fm", Context.MODE_PRIVATE).getString("token", "").orEmpty()
@@ -719,13 +725,34 @@ object Dl {
             val range = headers["range"]
             if (!range.isNullOrEmpty() && range.startsWith("bytes=")) {
                 val spec = range.removePrefix("bytes=").split("-")
+                val fromStr = spec.getOrNull(0) ?: ""
+                val toStr = spec.getOrNull(1) ?: ""
+                var satisfiable = true
                 try {
-                    if (spec[0].isNotEmpty()) start = spec[0].toLong()
-                    if (spec.size > 1 && spec[1].isNotEmpty()) end = spec[1].toLong()
-                } catch (e: Exception) { /* 按整段处理 */ }
-                if (start < 0 || start >= total) start = 0
-                if (end >= total || end < start) end = total - 1
-                if (start <= end) partial = true
+                    if (fromStr.isEmpty() && toStr.isNotEmpty()) {
+                        /* 后缀范围 bytes=-N：取最后 N 字节（不是从 0 开始） */
+                        val n = toStr.toLong()
+                        if (n <= 0) satisfiable = false
+                        else { start = if (n >= total) 0L else total - n; end = total - 1 }
+                    } else {
+                        if (fromStr.isNotEmpty()) start = fromStr.toLong()
+                        if (toStr.isNotEmpty()) end = toStr.toLong()
+                        if (end >= total) end = total - 1
+                        if (start < 0) start = 0
+                        /* 起点越界 / 起止颠倒：不可满足 */
+                        if (start >= total || start > end) satisfiable = false
+                    }
+                } catch (e: Exception) {
+                    /* 解析失败：按整段处理 */
+                    start = 0; end = total - 1; satisfiable = true
+                }
+                if (!satisfiable) {
+                    /* 不可满足的范围按 HTTP 规范回 416，别偷偷改成从头读 */
+                    val m = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + total +
+                        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    out.write(m.toByteArray()); out.flush(); return
+                }
+                partial = true
             }
             val length = if (partial) end - start + 1 else total
             val head = StringBuilder()
