@@ -2,6 +2,8 @@ package com.xinghai.fm
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.media3.common.AudioAttributes
@@ -14,6 +16,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,10 +36,34 @@ class AudioPlayer(private val ctx: Context) {
 
     companion object {
         private const val TAG = "AudioPlayer"
+        private const val PREFS = "fm_audio"
+        private const val KEY_PROGRESS = "last_progress"
+        private const val PERSIST_EVERY_MS = 5000L
 
         /* 主线程访问；MainActivity 创建后立刻登记，供 audioState() / 媒体按钮判断 */
         @Volatile
         var current: AudioPlayer? = null
+
+        /* 原生落盘的最新进度（进程重启、网页被回收后靠它把进度补回来）。
+           字段：id / rel / pos(ms) / dur(ms) / t(ms) / playing / libId */
+        fun persisted(ctx: Context): JSONObject? = runCatching {
+            val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_PROGRESS, null)
+            if (raw.isNullOrEmpty()) null else JSONObject(raw)
+        }.getOrNull()
+
+        /* 没有活跃播放器时给网页的状态快照：落盘记录一律按「暂停」交给网页，
+           避免旧播放态被当成正在播放 */
+        fun persistedState(ctx: Context): String = runCatching {
+            val rec = persisted(ctx)
+            if (rec != null) {
+                rec.put("exists", true)
+                rec.put("playing", false)
+                rec.toString()
+            } else {
+                JSONObject().put("exists", false).toString()
+            }
+        }.getOrElse { "{\"exists\":false}" }
     }
 
     private val client: OkHttpClient by lazy {
@@ -47,6 +74,88 @@ class AudioPlayer(private val ctx: Context) {
     }
 
     private var player: ExoPlayer? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    /* 上次把进度写进 SharedPreferences 的时刻（毫秒）。audioState() 把它带给网页，
+       用来和本地/服务端的进度比新旧——暂停很久的记录不能拿「现在」冒充新进度覆盖别处 */
+    @Volatile
+    var lastPersistAt: Long = 0L
+        private set
+
+    /* 当前曲目是否已经拿到可信位置（新曲目在网页 seek/play 过来之前不落盘，
+       避免用 pos=0 的新时间戳盖掉旧进度） */
+    private var persistReady = false
+    /* stop()/release() / 换源过渡期里 ExoPlayer 的监听器会同步回调，先挡住落盘 */
+    private var suppressPersist = false
+
+    /* 给 JS 桥的只读状态快照。ExoPlayer 只能在主线程读，JS 桥回调在 JavaBridge 线程，
+       所以由主线程在这些状态变化时刷新，audioState() 只读这个字符串 */
+    @Volatile
+    private var stateSnapshot: String = ""
+
+    fun snapshotJson(): String = stateSnapshot
+
+    fun refreshStateCache() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { refreshStateCache() }
+            return
+        }
+        stateSnapshot = runCatching {
+            if (trackId.isNotEmpty()) {
+                val o = JSONObject()
+                o.put("exists", true)
+                o.put("id", trackId)
+                o.put("playing", isPlaying)
+                o.put("pos", position.toDouble())
+                o.put("dur", duration.toDouble())
+                o.put("t", lastPersistAt.toDouble())
+                if (libId.isNotEmpty()) o.put("libId", libId)
+                o.toString()
+            } else {
+                persistedState(ctx)
+            }
+        }.getOrElse { "{\"exists\":false}" }
+    }
+
+    /* 播放中每 5 秒把位置落一份盘：网页的进度上报靠 JS，后台/熄屏时 WebView 可能
+       被节流甚至回收，原生这边得自己兜底，否则醒来后进度会回退到进后台前 */
+    private val persistTick = object : Runnable {
+        override fun run() {
+            if (!isPlaying) return
+            persistNow()
+            handler.postDelayed(this, PERSIST_EVERY_MS)
+        }
+    }
+
+    private fun syncPersistTick() {
+        handler.removeCallbacks(persistTick)
+        if (isPlaying) handler.postDelayed(persistTick, PERSIST_EVERY_MS)
+    }
+
+    /* 立刻落盘当前进度。所有关键点（暂停/切源/进度条拖动/退出/播完/每 5 秒）都调 */
+    fun persistNow() {
+        if (suppressPersist || !persistReady) return
+        val p = player ?: return
+        val id = trackId
+        if (id.isEmpty()) return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val dur = duration
+        val now = System.currentTimeMillis()
+        val o = JSONObject()
+            .put("id", id)
+            .put("rel", trackRel)
+            .put("pos", pos.toDouble())
+            .put("dur", dur.toDouble())
+            .put("t", now.toDouble())
+            .put("playing", isPlaying)
+            .put("libId", libId)
+        runCatching {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_PROGRESS, o.toString()).apply()
+        }
+        lastPersistAt = now
+        refreshStateCache()
+    }
 
     /* 网页侧回调：状态变了 / 播完了 / 出错，都从这里报回去 */
     var onState: (() -> Unit)? = null
@@ -62,7 +171,9 @@ class AudioPlayer(private val ctx: Context) {
     private var libId: String = ""
 
     fun setLibId(id: String) {
+        if (libId == id) return
         libId = id
+        refreshStateCache()
     }
 
     val isPlaying: Boolean
@@ -99,15 +210,23 @@ class AudioPlayer(private val ctx: Context) {
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 Log.d(TAG, "isPlaying=" + playing)
+                persistNow()
+                syncPersistTick()
                 onState?.invoke()
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) onEnded?.invoke() else onState?.invoke()
+                if (state == Player.STATE_ENDED) {
+                    persistNow()
+                    onEnded?.invoke()
+                } else {
+                    onState?.invoke()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "error " + error.errorCodeName + " " + (error.message ?: ""))
+                persistNow()
                 val net = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
@@ -153,6 +272,15 @@ class AudioPlayer(private val ctx: Context) {
         }
         val p = ensure()
         val same = id == trackId && p.mediaItemCount > 0
+        val wasPlaying = isPlaying
+        if (!same) {
+            if (trackId.isNotEmpty()) persistNow()
+            /* 新曲目在网页把起始位置 seek 过来之前不落盘：否则会先用 pos=0 的时间戳
+               把这一集之前的进度盖掉。persistReady 同时挡住 prepare/pause 期间的
+               同步监听器回调落盘（见 persistNow） */
+            persistReady = false
+            lastPersistAt = 0L
+        }
         trackId = id
         trackRel = rel
         p.setPlaybackSpeed(if (speed > 0f) speed else 1f)
@@ -166,27 +294,54 @@ class AudioPlayer(private val ctx: Context) {
             )
             p.setMediaSource(DefaultMediaSourceFactory(ds).createMediaSource(MediaItem.fromUri(url)))
             p.prepare()
-            if (startMs > 0) p.seekTo(startMs)
+            if (startMs > 0) {
+                p.seekTo(startMs)
+                persistReady = true
+            }
         } else if (startMs > 0) {
             p.seekTo(startMs)
+            persistReady = true
         }
-        p.playWhenReady = autoplay
-        if (autoplay) p.play() else p.pause()
+        /* 同一集已经在放、且这次只是重挂/接管（autoplay=false）：
+           别 pause 活着的播放，否则页面重载接管原生播放会先停顿一下再起播 */
+        if (autoplay) {
+            p.playWhenReady = true
+            p.play()
+            persistReady = true
+        } else if (!(same && wasPlaying)) {
+            p.playWhenReady = false
+            p.pause()
+        }
+        /* 同曲目重挂、显式给了 startMs 或直接起播时立刻落盘；
+           新曲目等网页 seek/play 过来再写，避免 0 进度带新时间戳 */
+        if (persistReady && (same || startMs > 0 || autoplay)) persistNow()
+        syncPersistTick()
+        refreshStateCache()
         onState?.invoke()
     }
 
     fun play() {
+        persistReady = true
         player?.play()
+        persistNow()
+        syncPersistTick()
+        refreshStateCache()
         onState?.invoke()
     }
 
     fun pause() {
         player?.pause()
+        persistNow()
+        syncPersistTick()
+        refreshStateCache()
         onState?.invoke()
     }
 
     fun seekTo(ms: Long) {
+        persistReady = true
         player?.seekTo(ms.coerceAtLeast(0L))
+        persistNow()
+        refreshStateCache()
         onState?.invoke()
     }
 
@@ -195,9 +350,20 @@ class AudioPlayer(private val ctx: Context) {
     }
 
     fun stop() {
-        player?.stop()
+        persistNow()
+        /* player.stop() 会触发 onIsPlayingChanged(false)，那条回调若再落盘会把刚保存的
+           位置冲成 0：先屏蔽掉，等 trackId 清干净再放开 */
+        suppressPersist = true
+        try {
+            player?.stop()
+        } finally {
+            suppressPersist = false
+        }
         trackId = ""
         trackRel = ""
+        persistReady = false
+        handler.removeCallbacks(persistTick)
+        refreshStateCache()
         onState?.invoke()
     }
 
@@ -205,13 +371,22 @@ class AudioPlayer(private val ctx: Context) {
        保留给「彻底退出 / 进程内重建播放器」这条未来路径。
        进程被系统回收时 ExoPlayer 由系统释放。 */
     fun release() {
+        persistNow()
         /* 先停再 release：stop 让通知栏/MediaSession 状态落定，
            release 只是回收解码器，光靠它偶尔会让通知栏停在「正在播放」 */
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
+        suppressPersist = true
+        try {
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+        } finally {
+            suppressPersist = false
+        }
+        handler.removeCallbacks(persistTick)
         player = null
         trackId = ""
         trackRel = ""
+        persistReady = false
         if (current === this) current = null
+        refreshStateCache()
     }
 }

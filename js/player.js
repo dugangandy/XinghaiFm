@@ -370,7 +370,10 @@
       const p = FM.lib.progressOf(track.id);
       let start = o.seek;
       if (start == null && p && p.p > 3 && (!p.d || p.p < p.d - 8)) start = p.p;
-      if (start && start > 0) {
+      /* 安卓原生已经在放这一集（页面重载/Activity 重建后接管）：原生位置才是活的，
+         别拿本地/服务端稍旧的进度把正在走的位置往回拖 */
+      const liveNative = !!(el.isNativeAudio && !el.paused);
+      if (start && start > 0 && !liveNative) {
         el.currentTime = dur ? Math.min(start, Math.max(0, dur - 1)) : start;
       }
       mediaTrackId = track.id;   // 位置已就位，从这里开始才允许落盘

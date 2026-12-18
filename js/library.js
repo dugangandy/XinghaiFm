@@ -1018,12 +1018,14 @@
     return all[trackId] || null;
   }
 
-  function setProgress(trackId, pos, dur, done) {
+  /* at：可选的外部时间戳（原生进度回传带过来的落盘时刻）。不传则用当前时间；
+     调用方拿它跟本地已有记录比新旧，旧的原生进度不会盖掉刚写在本地的新进度 */
+  function setProgress(trackId, pos, dur, done, at) {
     const all = db.progress();
     const rec = all[trackId] || {};
     rec.p = Math.max(0, pos || 0);
     rec.d = dur || rec.d || 0;
-    rec.t = Date.now();
+    rec.t = Number(at) || Date.now();
     if (done) rec.done = true;
     if (!done && rec.done) delete rec.done;
     all[trackId] = rec;

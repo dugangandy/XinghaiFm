@@ -74,7 +74,11 @@
     /* 只认当前这条的状态：切集过渡期旧曲目的回推不能污染新曲目 */
     if (d.id && pendingId && d.id !== pendingId) return;
 
+    st.id = d.id ? String(d.id) : '';
     st.playing = !!d.playing;
+    /* 原生侧自己停了（通知栏/耳机暂停、来电抢焦点、播完）：下次 load() 不能再
+       按旧的自动播放意图起播。后台暂停走的是原生，不经过 shim.pause() */
+    if (!st.playing) pendingAutoplay = false;
     st.pos = pos;
     if (dur > 0) st.dur = dur;
 
@@ -115,6 +119,51 @@
     bus.emit('pause');
   }
 
+  /* ── 原生持久化进度 → 本地 DB ──
+     后台/熄屏时 WebView 被节流甚至被回收，进度上报可能停更很久；ExoPlayer 那边
+     自己把位置落了一份（见 AudioPlayer.persistNow / audioState）。回到前台或重新
+     打开页面时用它补回落后的进度。按时间戳合并：旧的原生快照不会盖掉新写的记录。 */
+  function nativeState() {
+    if (typeof NATIVE.audioState !== 'function') return null;
+    try {
+      const d = JSON.parse(NATIVE.audioState() || 'null');
+      return (d && d.id) ? d : null;
+    } catch (e) { return null; }
+  }
+
+  function syncFromNative(state) {
+    const d = state || nativeState();
+    if (!d || !d.id) return null;
+    const id = String(d.id);
+    /* 原生记录带资源库上下文：切库后别把别的库的曲目进度并进当前库 / 推到当前库的 meta。
+       老记录没有 libId 时无法校验，按旧行为兼容 */
+    const curLib = (FM.lib && FM.lib.libId) || '';
+    const dLib = d.libId ? String(d.libId) : '';
+    if (dLib && dLib !== curLib) return d;
+    const p = Math.max(0, (Number(d.pos) || 0) / 1000);
+    const dur = Math.max(0, (Number(d.dur) || 0) / 1000);
+    /* 正在播放的快照位置是实时的，可以用当前时刻当时间戳；暂停/落盘记录只能用
+       原始落盘时刻，否则很久以前的暂停会被当成刚发生的新进度盖掉别处 */
+    const rawT = Number(d.t) || 0;
+    const t = d.playing ? Math.max(rawT, Date.now()) : rawT;
+    /* 没有落盘时间戳（刚切源还没 seek）不参与合并，不能拿「现在」冒充新进度 */
+    if (!t) return d;
+    let prev = null;
+    try { prev = (FM.lib && FM.lib.progressOf) ? FM.lib.progressOf(id) : null; } catch (e) {}
+    /* 本地（网页或别的设备同步来的）已经更新：不要拿旧快照往回盖 */
+    if (prev && t <= (Number(prev.t) || 0)) return d;
+    const done = (dur > 0 && p / dur > 0.965) || !!(prev && prev.done);
+    try {
+      if (FM.lib && FM.lib.setProgress) FM.lib.setProgress(id, p, dur, done, t);
+    } catch (e) {}
+    try {
+      if (FM.fs && FM.fs.canSyncMeta && FM.fs.canSyncMeta() && FM.fs.pushProgress) {
+        FM.fs.pushProgress({ id: id, p: p, d: dur, t: t, done: done });
+      }
+    } catch (e) {}
+    return d;
+  }
+
   /* 影子元素：接口对齐 HTMLMediaElement 的常用子集 */
   const shim = {
     /* 标记位：别的模块靠它判断「这台媒体不能用 WebAudio 接」 */
@@ -126,6 +175,8 @@
       srcUrl = String(v || '');
       st.loaded = false;
       st.err = null;
+      st.pos = 0;
+      st.dur = 0;
       /* 与真实 <audio> 对齐：换源要派发 emptied + loadstart。
          player.js 的换集过渡判断（mediaTrackId = null）靠这两个事件 */
       bus.emit('emptied');
@@ -168,33 +219,58 @@
     videoWidth: 0,
     videoHeight: 0,
 
-    removeAttribute: function () {},
+    removeAttribute: function (name) {
+      /* 只处理 src：stopEl() 用 removeAttribute('src') 清媒体，真实 <audio> 会把源清掉，
+         以前这里是空操作，原生里旧曲目一直挂着，切库/清队列后还能被通知栏误播 */
+      if (String(name || '').toLowerCase() !== 'src') return;
+      srcUrl = '';
+      st.loaded = false;
+      st.playing = false;
+      st.pos = 0;
+      st.dur = 0;
+      st.err = null;
+      pendingAutoplay = false;
+      try { if (NATIVE.audioStop) NATIVE.audioStop(); } catch (e) {}
+      bus.emit('emptied');
+    },
     setAttribute: function () {},
     load: function () {
       if (!srcUrl) return;
-      /* 起播参数在 play() 里给；这里先把源交给原生（暂不播）。
-         pendingId 由 FM.player 的 track 事件通过 setTrack() 同步设置，
-         事件监听注册在 player.js 内，先于这里的 load() 触发 */
+      /* 与真实 <audio> 对齐：load() 只是重新装载，不起播（起播由 play() 负责）。
+         重置 loaded 让原生下一次回推重新派发 loadedmetadata —— rearm() 靠它等重挂完成，
+         不重置会一直等到 once() 的 15 秒兜底超时。 */
+      st.loaded = false;
+      st.err = null;
+      st.playing = false;
+      st.pos = 0;
+      st.dur = 0;
       try {
         NATIVE.audioLoad(JSON.stringify({
           id: pendingId,
           rel: srcUrl,
           start: Math.round(pendingStart * 1000),
-          autoplay: pendingAutoplay,
-          speed: st.rate
+          autoplay: false,
+          speed: st.rate,
+          libId: (FM.lib && FM.lib.libId) || ''
         }));
       } catch (e) {}
     },
     play: function () {
       pendingAutoplay = true;
-      if (srcUrl) {
+      /* 源已经由 load() 交给原生了，这里只要让 ExoPlayer 开始/继续播。
+         走 audioPlay 不再重发 audioLoad：重发会带上 start=pendingStart（常为 0），
+         也会把同一集重置回旧位置。旧 APK 没有 audioPlay 时退回 audioLoad */
+      if (typeof NATIVE.audioPlay === 'function') {
+        try { NATIVE.audioPlay(); } catch (e) {}
+      } else if (srcUrl) {
         try {
           NATIVE.audioLoad(JSON.stringify({
             id: pendingId,
             rel: srcUrl,
-            start: Math.round(pendingStart * 1000),
+            start: 0,
             autoplay: true,
-            speed: st.rate
+            speed: st.rate,
+            libId: (FM.lib && FM.lib.libId) || ''
           }));
         } catch (e) {}
       }
@@ -227,6 +303,8 @@
     onState: onNativeState,
     onEnded: onNativeEnded,
     onError: onNativeError,
+    nativeState: nativeState,
+    syncFromNative: syncFromNative,
     /* 供界面读的只读快照 */
     snapshot: function () {
       return { id: st.id, playing: st.playing, pos: st.pos, dur: st.dur, loaded: st.loaded };
