@@ -1,7 +1,7 @@
 /* ── VideoPlayerActivity · 原生视频播放（对齐优酷布局）────
  * 顶部：渐变 + 返回 + 标题。底部一行：竖屏只留 播放/暂停 + 进度条（两侧时间）+ 列表 + 最大化；
  * 横屏补回 下一集 + 「倍速 / 选集」文字按钮（点击弹出选择）。右侧锁定。
- * 手势：点=显隐，长按=快进，左/右半屏上下滑=亮度/音量。无 PiP，离开即暂停。
+ * 手势：点=显隐，长按=快进，左右滑=按住拖动进度（松手跳转），左/右半屏上下滑=亮度/音量。无 PiP，离开即暂停。
  */
 package com.xinghai.fm
 
@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
@@ -59,6 +60,9 @@ import kotlin.math.roundToInt
 class VideoPlayerActivity : Activity() {
     companion object {
         private const val KEY_FS = "videoFullscreen"
+        private const val KEY_POS = "videoPos"
+        private const val KEY_PLAYING = "videoPlaying"
+        private const val KEY_INDEX = "videoIndex"
 
         /* 当前活着（含退到后台只听声音）的播放页：通知栏「点回来」靠它决定回哪儿。
            被系统回收后是 null，通知退回网页主页，不会拉起一个空播放器 */
@@ -152,6 +156,7 @@ class VideoPlayerActivity : Activity() {
     private var timerRunnable: Runnable? = null
     private var notiKey = ""               // 上次推给通知栏的「第几集 + 标题 + 播放态」指纹
     private var started = true             // 页面可见（onStop 置 false）：只有这时才允许拉起前台服务
+    private var stopWasPlaying = false      // onStop 前的播放态：API 28+ 状态保存在 onStop 之后，重建恢复时要用它
     private var sessionStarted = false     // 这条实例真正接管了播放，才有资格改通知栏/网页状态
     private var closedEmitted = false      // 已经通知网页「关掉了」，onDestroy 别再补一条
     private var rawList = ""               // 进来时那条队列的原始 JSON，会话快照要原样存
@@ -171,6 +176,15 @@ class VideoPlayerActivity : Activity() {
     private var startBright = 0.5f
     private var slop = 12
 
+    /* 横滑进度：方向锁定后记住起点时间/是否在播，拖动中暂停，松手才跳转并恢复 */
+    private var seekStart = 0L
+    private var seekDuration = 0L
+    private var seekTarget = 0L
+    private var seekWasPlaying = false
+    private var seekDragging = false
+    private var seekResuming = false        // 松手后正在恢复播放：忽略拖动暂停留下的延迟回调
+    private val seekResumeClear = Runnable { seekResuming = false }
+
     private fun themeDark() = ThemePrefs.isDark(this)
     private fun themePrimary() = ThemePrefs.primary(this)
     private fun themeSecondary() = ThemePrefs.secondary(this)
@@ -185,9 +199,15 @@ class VideoPlayerActivity : Activity() {
             val p = player ?: return
             val d = p.duration
             if (d > 0) {
-                seek.setProgress(p.currentPosition.toFloat() / d)
+                if (seekDragging) {
+                    /* 拖动中进度条停在预览位置，别被每秒的 ticker 拽回起点 */
+                    seek.setProgress(seekTarget.toFloat() / d)
+                    curView.text = fmt(seekTarget)
+                } else {
+                    seek.setProgress(p.currentPosition.toFloat() / d)
+                    curView.text = fmt(p.currentPosition)
+                }
                 seek.setBuffered(p.bufferedPosition.toFloat() / d)
-                curView.text = fmt(p.currentPosition)
                 durView.text = fmt(d)
             }
             emitTime()
@@ -226,12 +246,33 @@ class VideoPlayerActivity : Activity() {
         /* 只有真正接管播放才登记成「当前播放页」：空启动那条路不能把在用的那条实例踩掉 */
         current = this
         sessionStarted = true
-        playIndex(index, startFrom(intent), autoplay)
+        /* 系统重建（如改字体/深色模式）时按重建前的进度和播放态接着放，不从头来 */
+        val restorePos = savedInstanceState?.getLong(KEY_POS, -1L) ?: -1L
+        val restoreAuto = savedInstanceState?.getBoolean(KEY_PLAYING, autoplay) ?: autoplay
+        if (restorePos >= 0L) {
+            index = savedInstanceState?.getInt(KEY_INDEX, index) ?: index
+            playIndex(index, restorePos, restoreAuto)
+        } else {
+            playIndex(index, startFrom(intent), autoplay)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(KEY_FS, isFullscreen)
+        outState.putInt(KEY_INDEX, index)
+        val p = player
+        if (p != null) {
+            /* 拖动未松手就离开：位置存拖动前的真实进度，播放态按拖动前的状态算。
+               API 28+ 这里在 onStop 之后调用，非后台播放时 playWhenReady 已被置 false，
+               所以非拖动态改用 onStop 前记下的 stopWasPlaying，重建时才按离开前的状态接着放 */
+            outState.putLong(KEY_POS, p.currentPosition)
+            outState.putBoolean(KEY_PLAYING, when {
+                seekDragging -> seekWasPlaying
+                started -> p.playWhenReady
+                else -> stopWasPlaying
+            })
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -366,7 +407,7 @@ class VideoPlayerActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(18))
             setBackgroundResource(R.drawable.bg_circle_btn)
             visibility = View.GONE
-            setOnClickListener { player?.let { if (it.isPlaying) it.pause() else it.play() } }
+            setOnClickListener { togglePlay() }
         }
         root.addView(centerBtn, FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER))
 
@@ -865,26 +906,64 @@ class VideoPlayerActivity : Activity() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.x; downY = e.y; downT = System.currentTimeMillis()
-                    moved = false; gesture = 0
+                    moved = false; gesture = 0; seekDragging = false
                     ui.removeCallbacks(longRunnable)
+                    /* 上一次单击还在等双击窗口：新一次按下先撤掉延迟回调，别让它在滑动途中把控件弹出来 */
+                    ui.removeCallbacks(singleTapRunnable)
                     if (player?.isPlaying == true) ui.postDelayed(longRunnable, 500)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.x - downX
                     val dy = e.y - downY
-                    if (!moved && (abs(dy) > slop || abs(dx) > slop)) {
-                        moved = true
-                        ui.removeCallbacks(longRunnable)
-                        if (abs(dy) > abs(dx)) {
-                            if (downX < v.width / 2f) { gesture = 2; startBright = currentBrightness() }
-                            else {
-                                gesture = 1
-                                startVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                maxVol = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                    /* 密度与阈值每次现算，不钉死在闭包里：旋转/改显示大小后仍按当前屏幕换算 */
+                    val density = resources.displayMetrics.density
+                    val trigger = SwipeSeek.triggerPx(density, slop.toFloat())
+                    if (gesture == 0) {
+                        when (SwipeSeek.decideAxis(dx, dy, density, slop.toFloat())) {
+                            SwipeSeek.Axis.HORIZONTAL -> {
+                                val p = player
+                                /* 横向已锁定：先抑制长按；时长未知时不进入拖动 */
+                                moved = true
+                                lastTapAt = 0
+                                ui.removeCallbacks(longRunnable)
+                                if (p != null && p.duration > 0L) {
+                                    /* 锁定横滑：记下起点与播放态，拖动期间暂停，松手才真正 seek */
+                                    gesture = 4
+                                    seekStart = p.currentPosition.coerceIn(0L, p.duration)
+                                    seekDuration = p.duration
+                                    seekTarget = seekStart
+                                    seekWasPlaying = p.playWhenReady
+                                    seekDragging = true
+                                    if (p.playWhenReady) p.pause()
+                                    updateSeekHud()
+                                }
+                            }
+                            SwipeSeek.Axis.VERTICAL -> {
+                                gesture = if (downX < v.width / 2f) 2 else 1
+                                moved = true
+                                lastTapAt = 0
+                                ui.removeCallbacks(longRunnable)
+                                if (gesture == 2) {
+                                    startBright = currentBrightness()
+                                } else {
+                                    startVol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                    maxVol = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                                }
+                            }
+                            SwipeSeek.Axis.NONE -> {
+                                if (!moved && (abs(dy) > slop || abs(dx) > slop)) {
+                                    /* 越过系统 slop 但方向还没定：先取消长按，继续等后续 MOVE 判定 */
+                                    moved = true
+                                    lastTapAt = 0
+                                    ui.removeCallbacks(longRunnable)
+                                }
                             }
                         }
                     }
-                    if (gesture == 1 || gesture == 2) {
+                    if (gesture == 4) {
+                        seekTarget = SwipeSeek.targetPosition(seekStart, seekDuration, dx, density, trigger)
+                        updateSeekHud()
+                    } else if (gesture == 1 || gesture == 2) {
                         val ratio = (downY - e.y) / v.height.toFloat().coerceAtLeast(1f)
                         if (gesture == 1) {
                             val nv = (startVol + ratio * maxVol).roundToInt().coerceIn(0, maxVol)
@@ -900,7 +979,9 @@ class VideoPlayerActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     ui.removeCallbacks(longRunnable)
                     val dur = System.currentTimeMillis() - downT
-                    if (gesture == 3) exitFast()
+                    if (gesture == 4) {
+                        finishSwipeSeek(e.actionMasked == MotionEvent.ACTION_UP)
+                    } else if (gesture == 3) exitFast()
                     else if (gesture == 1 || gesture == 2) hideHudSoon()
                     else if (!moved && dur < 500 && e.actionMasked == MotionEvent.ACTION_UP) {
                         /* 单击=显隐控件（延迟 240ms 等第二击）；双击=播放/暂停 */
@@ -916,9 +997,60 @@ class VideoPlayerActivity : Activity() {
                         }
                     }
                     gesture = 0
+                    seekDragging = false
                 }
             }
             true
+        }
+    }
+
+    /* 横滑拖动中 HUD 实时显示「当前时间 → 目标时间」，进度条同步预览目标位置 */
+    private fun updateSeekHud() {
+        showHud(fmt(seekStart) + " → " + fmt(seekTarget))
+        if (seekDuration > 0L) {
+            seek.setProgress(seekTarget.toFloat() / seekDuration)
+            curView.text = fmt(seekTarget)
+        }
+    }
+
+    /* 播放键与中央大按钮跟随播放态：拖动预览暂停不走 onIsPlayingChanged，结束时靠它对齐 */
+    private fun syncPlayUi(playing: Boolean) {
+        playPauseBtn.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        centerBtn.visibility = if (!playing && !locked) View.VISIBLE else View.GONE
+    }
+
+    /* 松手：跳转到目标位置并按拖动前的播放态恢复；取消手势则原地恢复、不跳转 */
+    private fun finishSwipeSeek(commit: Boolean) {
+        val p = player
+        seekDragging = false
+        if (p != null && commit) {
+            val target = seekTarget.coerceIn(0L, seekDuration.coerceAtLeast(0L))
+            p.seekTo(target)
+            showHud(fmt(seekStart) + " → " + fmt(target))
+            hideHudSoon()
+        } else {
+            /* 取消手势：不跳转，进度条/当前时间回到拖动前，HUD 立即淡出别留残影 */
+            if (seekDuration > 0L) {
+                seek.setProgress(seekStart.toFloat() / seekDuration)
+                curView.text = fmt(seekStart)
+            }
+            ui.removeCallbacks(hudRunnable)
+            fadeHud(false)
+        }
+        if (p == null) return
+        if (seekWasPlaying) {
+            seekResuming = true
+            ui.removeCallbacks(seekResumeClear)
+            ui.postDelayed(seekResumeClear, 1500)
+            p.play()
+        } else {
+            /* 拖动前就是暂停，或拖动中被外部暂停：播放器已是暂停态不会再回调，手动同步一次界面 */
+            seekResuming = false
+            syncPlayUi(false)
+            emit("state", trackJson().put("playing", false))
+            publish()
+            syncKeepScreenOn()
+            showControls()
         }
     }
 
@@ -971,6 +1103,13 @@ class VideoPlayerActivity : Activity() {
     /* ── 播放 ── */
     private fun playIndex(i: Int, startMs: Long, auto: Boolean) {
         if (tracks.isEmpty()) return
+        /* 换集/换片前把横滑状态清干净：旧拖动不能把 seekTo 落到新播放器上，旧恢复回调也作废 */
+        if (gesture == 4) gesture = -1    // 本次触摸剩余事件全部忽略，等下一次按下
+        seekDragging = false
+        seekResuming = false
+        ui.removeCallbacks(seekResumeClear)
+        ui.removeCallbacks(hudRunnable)
+        if (::hud.isInitialized && hud.visibility == View.VISIBLE) fadeHud(false)
         index = i.coerceIn(0, tracks.size - 1)
         val t = tracks[index]
         titleView.text = t.title
@@ -990,8 +1129,14 @@ class VideoPlayerActivity : Activity() {
             .build()
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
-                playPauseBtn.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-                centerBtn.visibility = if (!playing && !locked) View.VISIBLE else View.GONE
+                /* 横滑拖动期间的暂停只是预览手段：不弹中央播放键、不推暂停态给网页/通知栏 */
+                if (seekDragging) {
+                    syncKeepScreenOn()
+                    return
+                }
+                if (seekResuming && !playing) return
+                if (playing) seekResuming = false
+                syncPlayUi(playing)
                 emit("state", trackJson().put("playing", playing))
                 publish()
                 syncKeepScreenOn()
@@ -1050,7 +1195,9 @@ class VideoPlayerActivity : Activity() {
 
     private fun togglePlay() {
         val p = player ?: return
+        seekResuming = false
         if (p.isPlaying) p.pause() else p.play()
+        publish()
         showControls()
     }
 
@@ -1109,9 +1256,9 @@ class VideoPlayerActivity : Activity() {
         val d = p.duration
         if (d <= 0) return
         val o = trackJson()
-        o.put("cur", p.currentPosition / 1000.0)
+        o.put("cur", (if (seekDragging) seekTarget else p.currentPosition) / 1000.0)
         o.put("dur", d / 1000.0)
-        o.put("playing", p.isPlaying)
+        o.put("playing", if (seekDragging) seekWasPlaying else p.isPlaying)
         emit("time", o)
     }
 
@@ -1129,12 +1276,13 @@ class VideoPlayerActivity : Activity() {
     fun publish() {
         val t = tracks.getOrNull(index) ?: return
         val p = player ?: return
-        val on = p.playWhenReady && p.playbackState != Player.STATE_ENDED
+        val on = if (seekDragging) seekWasPlaying
+            else p.playWhenReady && p.playbackState != Player.STATE_ENDED
         /* 会话快照：播放页被系统回收后，通知栏点回来照原样拉起（位置最多差一拍 1 秒） */
         if (rawList.isNotEmpty()) {
             sessionList = rawList
             sessionIndex = index
-            sessionStart = p.currentPosition
+            sessionStart = if (seekDragging) seekTarget else p.currentPosition
             sessionPlaying = on
             sessionTitle = t.title
         }
@@ -1154,7 +1302,7 @@ class VideoPlayerActivity : Activity() {
             svc.updatePlaying(on)
         }
         val d = p.duration
-        if (d > 0) svc.updateProgress(p.currentPosition, d)
+        if (d > 0) svc.updateProgress(if (seekDragging) seekTarget else p.currentPosition, d)
     }
 
     /* 通知栏 / 锁屏 / 耳机键的控制：视频在场时由这里执行（PlaybackService.act 转过来），
@@ -1163,6 +1311,22 @@ class VideoPlayerActivity : Activity() {
        （画面上的「下一集」按钮是另一回事，那是用户盯着界面点的） */
     fun onMediaCommand(cmd: String) {
         val p = player ?: return
+        /* 拖动中来了外部播放控制：播放态命令只更新松手后要恢复成的状态并立刻刷新通知栏，
+           别让松手覆盖用户的意图；切集命令先放弃本次拖动，再照常切 */
+        if (seekDragging) {
+            when (cmd) {
+                "toggle" -> { seekWasPlaying = !seekWasPlaying; publish() }
+                "play" -> { seekWasPlaying = true; publish() }
+                "pause" -> { seekWasPlaying = false; publish() }
+                "next", "prev" -> {
+                    finishSwipeSeek(false)
+                    gesture = -1    // 本次触摸剩余事件忽略，别在切集后又续上旧拖动
+                }
+                else -> return
+            }
+            if (cmd != "next" && cmd != "prev") return
+        }
+        seekResuming = false
         when (cmd) {
             "toggle" -> if (p.playWhenReady) p.pause() else p.play()
             "play" -> p.play()
@@ -1215,6 +1379,20 @@ class VideoPlayerActivity : Activity() {
 
     /* ── 全屏：竖屏看片，点按钮才横过来 ── */
     private fun toggleFullscreen() = setFullscreen(!isFullscreen)
+
+    /* 旋转/全屏切换不重建 Activity（Manifest 已声明 configChanges），播放器实例与播放状态原样保留；
+       这里只重算随屏幕尺寸变化的画面尺寸与底栏布局。拖动中旋转时触摸坐标系已变（宽高对调），
+       继续按旧 downX 算 dx 会跳变，所以直接取消这次拖动、恢复拖动前状态，并忽略本次触摸剩余事件 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        slop = ViewConfiguration.get(this).scaledTouchSlop
+        applyScale(scaleMode)
+        layoutControlRows()
+        if (seekDragging) {
+            finishSwipeSeek(false)
+            gesture = -1
+        }
+    }
 
     private fun setFullscreen(on: Boolean) {
         if (audioOnly || isFullscreen == on) return
@@ -1276,6 +1454,32 @@ class VideoPlayerActivity : Activity() {
         super.onStop()
         started = false
         val p = player
+        /* 记下离开前的播放态：API 28+ onSaveInstanceState 在 onStop 之后调用，
+           此时非后台播放已被暂停，重建恢复时要按离开前的状态来 */
+        stopWasPlaying = if (seekDragging) seekWasPlaying
+            else p != null && p.playWhenReady && p.playbackState != Player.STATE_ENDED
+        /* 拖动中被打断（切后台等）：放弃这次拖动、进度回原位；开着后台播放就恢复声音，否则停在暂停态 */
+        if (seekDragging) {
+            seekDragging = false
+            gesture = -1
+            ui.removeCallbacks(hudRunnable)
+            fadeHud(false)
+            if (seekDuration > 0L) {
+                seek.setProgress(seekStart.toFloat() / seekDuration)
+                curView.text = fmt(seekStart)
+            }
+            if (seekWasPlaying && bgAudio) {
+                seekResuming = true
+                ui.removeCallbacks(seekResumeClear)
+                ui.postDelayed(seekResumeClear, 1500)
+                p?.play()
+            } else {
+                seekResuming = false
+                syncPlayUi(false)
+                emit("state", trackJson().put("playing", false))
+                publish()
+            }
+        }
         if (p != null && bgAudio && p.playWhenReady && p.playbackState != Player.STATE_ENDED) {
             /* 后台只保留声音：释放视频画面，避免锁屏后继续解码画面 */
             p.clearVideoSurface()
@@ -1361,6 +1565,7 @@ class VideoPlayerActivity : Activity() {
         ui.removeCallbacks(hudRunnable)
         ui.removeCallbacks(longRunnable)
         ui.removeCallbacks(singleTapRunnable)
+        ui.removeCallbacks(seekResumeClear)
         hideRunnable?.let { ui.removeCallbacks(it) }
         player?.release()
         player = null
