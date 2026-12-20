@@ -224,6 +224,60 @@ function clearTokenCache(host) {
   for (const k of Array.from(TOKEN_CACHE.keys())) if (k.indexOf(pre) === 0) TOKEN_CACHE.delete(k);
 }
 
+/* ── 直链短缓存：同一集的连续 Range / seek 请求共用一次 /api/fs/get ──
+ * 视频播放器起播会并发/连续发多条 Range 请求，每次拖动进度条也会重发；
+ * 以前每条都同步调一遍 OpenList /api/fs/get（夸克这类驱动还要再向上游换链，
+ * 动辄 1~3 秒），拖动就卡在换链上，并发多了还会被上游限流。
+ * 这里按「库 + rel」缓存解析结果一小段时间，并发请求 single-flight 合并成一次，
+ * 失败不缓存、下一条请求立刻重试。TTL 保守取 2 分钟：既覆盖起播/拖动的高频窗口，
+ * 又不会把临时签名拖到过期后还给播放器。 */
+const RAW_TTL = 2 * 60 * 1000;
+const RAW_MAX = 512;
+const RAW_CACHE = new Map();      // key -> { val, exp }
+const RAW_INFLIGHT = new Map();   // key -> Promise
+
+function cachedLookup(key, load, ttlMs) {
+  const k = String(key || '');
+  const ttl = ttlMs == null ? RAW_TTL : Number(ttlMs);
+  const now = Date.now();
+  const hit = RAW_CACHE.get(k);
+  if (hit && hit.exp > now) {
+    /* 命中后挪到队尾：淘汰时先丢最久没用过的条目 */
+    RAW_CACHE.delete(k);
+    RAW_CACHE.set(k, hit);
+    return Promise.resolve(hit.val);
+  }
+  if (hit) RAW_CACHE.delete(k);
+  const flying = RAW_INFLIGHT.get(k);
+  if (flying) return flying;
+  let p = null;
+  p = (async function () {
+    try {
+      const val = await load();
+      if (ttl > 0) {
+        /* 先删再插：新写入的放队尾，淘汰时从队首删最久没用的 */
+        RAW_CACHE.delete(k);
+        RAW_CACHE.set(k, { val: val, exp: Date.now() + ttl });
+        while (RAW_CACHE.size > RAW_MAX) RAW_CACHE.delete(RAW_CACHE.keys().next().value);
+      }
+      return val;
+    } finally {
+      if (p && RAW_INFLIGHT.get(k) === p) RAW_INFLIGHT.delete(k);
+    }
+  })();
+  RAW_INFLIGHT.set(k, p);
+  return p;
+}
+
+/* 传前缀只清该库的条目；不传清全部（改配置 / 移除网盘库时用） */
+function clearRawCache(prefix) {
+  const pre = String(prefix || '');
+  if (!pre) { RAW_CACHE.clear(); return; }
+  for (const k of Array.from(RAW_CACHE.keys())) {
+    if (k === pre || k.indexOf(pre + '|') === 0) RAW_CACHE.delete(k);
+  }
+}
+
 /* token 模式优先（不托管密码）；密码模式登录换 48h token，只存内存 */
 function login(cfg, opts) {
   if (cfg.token) return Promise.resolve({ token: cfg.token, fromToken: true });
@@ -590,6 +644,9 @@ module.exports = {
   withToken: withToken,
   listDir: listDir,
   getFile: getFile,
+  cachedLookup: cachedLookup,
+  clearRawCache: clearRawCache,
+  RAW_TTL: RAW_TTL,
   safeDirectLink: safeDirectLink,
   isAllowedRawHost: isAllowedRawHost,
   effectiveCdn: effectiveCdn,

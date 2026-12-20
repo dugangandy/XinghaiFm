@@ -617,6 +617,8 @@ function cspFor() {
 function invalidateAlistConfig(root, host) {
   /* 只清这个 host 的 token：改一个库不该把其它库的会话一起踢掉 */
   ALIST.clearTokenCache(host);
+  /* 换 host / 凭据后旧直链可能还留在短缓存里，直接清空最稳妥（配置变更很少） */
+  ALIST.clearRawCache();
   if (root) dropScanCache(root);
   alistCsp = { at: 0, extra: '' };
 }
@@ -859,8 +861,15 @@ async function alistResolve(lib, rel) {
     : null;
   if (!entry) throw ALIST.alistError('NOT_FOUND', '文件不在扫描结果中，请先扫描资源库', 404);
   const base = String(cfg.base || lib.basePath || '/');
-  const r = await ALIST.withToken(cfg, {}, function (token) {
-    return ALIST.getFile(cfg, token, ALIST.joinPath(base, safe), {});
+  /* 按「库 + rel」缓存换链结果：起播的并发 Range、拖动进度条的重发都不再每次都打
+     OpenList /api/fs/get；只看净结果，别把整份 data 留在内存里 */
+  const cacheKey = alistOwnerId(lib) + '|' + safe;
+  const r = await ALIST.cachedLookup(cacheKey, function () {
+    return ALIST.withToken(cfg, {}, function (token) {
+      return ALIST.getFile(cfg, token, ALIST.joinPath(base, safe), {});
+    }).then(function (file) {
+      return { rawUrl: file.rawUrl, size: Number(file.size) || 0 };
+    });
   });
   return {
     url: r.rawUrl,
