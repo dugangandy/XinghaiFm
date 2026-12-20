@@ -16,21 +16,45 @@
     try { return track && track.albumId ? FM.lib.album(track.albumId) : null; } catch (e) { return null; }
   }
 
-  /* 和下面 push() 推的内容一一对应：标题 / 专辑 / 封面 / 能否上下一集 / 是否在播 */
-  function stateKey() {
+  /* push() 实际会推给壳里的状态：原生在播而网页还没挂上这一集时以原生为准 */
+  function effectiveState() {
     const p = FM.player;
-    const t = p.current;
+    const ns = nativeAudioState();
+    const nativeOwns = !p.nativeVideo && !!(ns && ns.playing &&
+      !(p.loaded && p.current && p.current.id === ns.id));
+    let t = p.current;
+    if (nativeOwns && ns.id && (!t || t.id !== ns.id) && FM.lib && FM.lib.track) {
+      t = FM.lib.track(ns.id) || t;
+    }
     const a = albumOf(t);
     const q = p.queue || [];
+    let idx = p.index;
+    let len = q.length;
+    if (nativeOwns) {
+      /* 网页队列可能还停在旧状态：找到原生这条再算上下集，找不到就不提供切集 */
+      const i = t ? q.findIndex(function (x) { return x && x.id === t.id; }) : -1;
+      if (i >= 0) idx = i; else { idx = -1; len = 0; }
+    }
+    return {
+      p: p, ns: ns, nativeOwns: nativeOwns, t: t, a: a,
+      hasPrev: idx > 0,
+      hasNext: idx >= 0 && len > 0 && idx < len - 1,
+      playing: p.nativeVideo ? false : (nativeOwns ? true : !!p.playing)
+    };
+  }
+
+  /* 和下面 push() 推的内容一一对应：标题 / 专辑 / 封面 / 能否上下一集 / 是否在播 */
+  function keyOf(e) {
     return [
-      t ? t.title : '',
-      a ? a.title : '',
-      a && a.cover ? a.cover : '',
-      p.index > 0 ? 1 : 0,
-      p.index >= 0 && q.length > 0 && p.index < q.length - 1 ? 1 : 0,
-      p.nativeVideo ? 0 : (p.playing ? 1 : 0)
+      e.t ? e.t.title : '',
+      e.a ? e.a.title : '',
+      e.a && e.a.cover ? e.a.cover : '',
+      e.hasPrev ? 1 : 0,
+      e.hasNext ? 1 : 0,
+      e.playing ? 1 : 0
     ].join('\u0000');
   }
+  function stateKey() { return keyOf(effectiveState()); }
 
   /* 封面地址多半是站内相对路径（/api/cover/…）：壳里是原生直连下载，<img> 那套同源逻辑不生效，
      先补成绝对地址，壳那边再去拿（会话 cookie 也在壳里，见 PlaybackService.loadArtwork） */
@@ -56,20 +80,61 @@
     return { p: 0, d: (t && t.duration) || 0 };
   }
 
-  function push() {
+  /* ── 原生 ↔ 网页状态对账 ──
+     原生 ExoPlayer 自己会把进度落一份（音频后台/熄屏时 WebView 可能被节流或回收）。
+     这里提供两件事：
+       nativeAudioState()  读原生当前/最近一条的 { id, playing, pos, dur, t }
+       syncNativeProgress() 把原生记录按时间戳合并进本地 DB（旧值不盖新值） */
+  function nativeAudioState() {
+    if (!FM.nativeAudio || !FM.nativeAudio.nativeState) return null;
+    try { return FM.nativeAudio.nativeState(); } catch (e) { return null; }
+  }
+  function syncNativeProgress() {
+    if (!FM.nativeAudio || !FM.nativeAudio.syncFromNative) return null;
+    try { return FM.nativeAudio.syncFromNative(); } catch (e) { return null; }
+  }
+
+  /* 页面重载 / Activity 重建后，若原生其实还在播（同一个 AudioPlayer 单例），
+     把网页播放器接回这一集，避免界面停在旧的暂停态与旧进度 */
+  let nativeAdopted = false;
+  function adoptNative() {
+    const st = syncNativeProgress();
+    if (nativeAdopted) return false;
+    /* 原生没在播不算「已接管」：之后它从通知栏/耳机键开始播时还要能再接上 */
+    if (!st || !st.playing) return false;
+    if (st.libId && String(st.libId) !== String((FM.lib && FM.lib.libId) || '')) return false;
     const p = FM.player;
-    const t = p.current;
-    const a = albumOf(t);
-    const q = p.queue || [];
-    const key = stateKey();
+    if (!p) return false;
+    const t = (FM.lib && FM.lib.track) ? FM.lib.track(st.id) : null;
+    /* 库索引还没就绪（启动早期的异步阶段）：先不记待办，等 restoreLast 后再试 */
+    if (!t) return false;
+    try {
+      p.playTrack(t);
+    } catch (e) {
+      nativeAdopted = false;
+      return false;
+    }
+    nativeAdopted = true;
+    return true;
+  }
+
+  function push() {
+    /* 原生在播而网页还没挂上这一集（页面刚重载 / Activity 重建）：以原生为准，
+       别把通知栏和锁屏刷成「已暂停 + 旧进度」 */
+    const e = effectiveState();
+    const t = e.t;
+    const a = e.a;
+    const key = keyOf(e);
     try {
       NATIVE.setTrack(t ? t.title : '', a ? a.title : '', coverUrl(a));
-      NATIVE.setNav(p.index > 0, p.index >= 0 && q.length > 0 && p.index < q.length - 1);
-      NATIVE.setPlaying(p.nativeVideo ? false : !!p.playing);
-      const pg = progressFor(t);
+      NATIVE.setNav(e.hasPrev, e.hasNext);
+      NATIVE.setPlaying(e.playing);
+      const pg = e.nativeOwns
+        ? { p: (Number(e.ns.pos) || 0) / 1000, d: (Number(e.ns.dur) || 0) / 1000 }
+        : progressFor(t);
       pushProgress(pg.p, pg.d);
       lastPushKey = key;   /* 桥断了就走不到这里：下次回前台还会补推一次 */
-    } catch (e) {
+    } catch (err) {
       /* 桥断了不影响播放 */
     }
   }
@@ -116,8 +181,21 @@
 
   /* ── 原生音频回推（壳里由 ExoPlayer 出声时走这三条）──
      垫片把这些信号翻译成 <audio> 的事件，播放内核不用区分声音是谁出的 */
+  let lastNativeAutoAdoptId = '';
   function onAudioState(json) {
     try { if (FM.nativeAudio) FM.nativeAudio.onState(json); } catch (e) {}
+    /* 页面就在前台时，原生也可能被通知栏/耳机键直接驱动起播：网页还没接管这一集就补一次 */
+    let d = null;
+    try { d = json ? JSON.parse(json) : null; } catch (e) {}
+    if (!d || !d.playing) { lastNativeAutoAdoptId = ''; return; }
+    if (nativeAdopted || (FM.player && FM.player.nativeVideo)) return;
+    const id = d.id ? String(d.id) : '';
+    if (!id || id === lastNativeAutoAdoptId) return;
+    if (FM.player && FM.player.loaded && FM.player.current && FM.player.current.id === id) return;
+    lastNativeAutoAdoptId = id;
+    setTimeout(function () {
+      if (!nativeAdopted) { try { adoptNative(); } catch (e) {} }
+    }, 0);
   }
   /* 壳里 onAudioEnded 带 id 参数：旧 APK 没带也能工作（pendingId 校验会跳过空 id） */
   function onAudioEnded(id) {
@@ -316,6 +394,8 @@
     onChange,
     syncMedia,
     mediaAction,
+    adoptNative,
+    syncNativeProgress,
     onAudioState,
     onAudioEnded,
     onAudioError,
@@ -443,6 +523,10 @@
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
+    /* 后台期间原生可能播了很久、网页节流没跟上：先把原生进度并回来再补推 */
+    try { syncNativeProgress(); } catch (e) {}
+    try { if (FM.ui && FM.ui.refreshBarTime) FM.ui.refreshBarTime(); } catch (e) {}
+    try { if (!nativeAdopted) adoptNative(); } catch (e) {}
     if (Date.now() - hiddenAt < HEARTBEAT_MS && stateKey() === lastPushKey) return;
     syncMedia(true);
   });
@@ -458,10 +542,14 @@
     FM.player.onNative('closed', {});
   });
 
+  /* 启动时先把原生落盘的进度合回本地（进程重启后 localStorage 可能落后很多） */
+  try { syncNativeProgress(); } catch (e) {}
+
   /* 首帧之后补一次，让通知栏在没播放时也有正确的标题；
      补完再告诉壳「网页就绪」，壳会把「App 没起来时通知栏按下的播放/暂停」补执行
      （旧 APK 没这个方法，typeof 挡一下） */
   setTimeout(function () {
+    try { if (!nativeAdopted) adoptNative(); } catch (e) {}
     syncMedia(true);
     try { if (typeof NATIVE.ready === 'function') NATIVE.ready(); } catch (e) {}
   }, 1200);

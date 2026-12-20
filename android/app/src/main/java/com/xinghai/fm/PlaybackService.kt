@@ -175,6 +175,8 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         current = null
+        /* 服务被收掉前把原生进度落盘，别让后台播放的进度随服务一起丢 */
+        runCatching { AudioPlayer.current?.persistNow() }
         if (registered) runCatching { unregisterReceiver(noisy) }
         releaseWake()
         session?.isActive = false
@@ -288,6 +290,7 @@ class PlaybackService : Service() {
        （返回键退出不会走这里，那条路要保留通知栏，见 MainActivity.onDestroy） */
     override fun onTaskRemoved(rootIntent: Intent?) {
         pendingCmd = null
+        runCatching { AudioPlayer.current?.persistNow() }
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }

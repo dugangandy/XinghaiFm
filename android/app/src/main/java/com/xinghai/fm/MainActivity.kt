@@ -120,6 +120,14 @@ class MainActivity : Activity() {
         ThemePrefs.apply(this, root)
 
         setContentView(root)
+        /* 进程里已有原生播放器（Activity 被系统回收后重建 / 切回）：接过来继续用，
+           回调指向新 Activity，并恢复每秒状态回推 */
+        AudioPlayer.current?.let { ap ->
+            bindAudio(ap)
+            audio = ap
+            ap.refreshStateCache()
+            if (ap.isPlaying) startAudioTick()
+        }
         askNotificationPermission()
         Dl.watch(onDlChanged)          /* 条目/状态变化 */
         Dl.watchProgress(onDlChanged)  /* 每秒的字节进度 */
@@ -860,14 +868,10 @@ class MainActivity : Activity() {
      * 都不会像 WebView 的 <audio> 那样被系统节流掉。 */
     private var audio: AudioPlayer? = null
 
-    fun audioPlayer(): AudioPlayer {
-        audio?.let { return it }
-        /* 用 applicationContext：AudioPlayer.current 是静态持有，Activity 销毁后
-           仍可能被 PlaybackService.act 路径调用，不能让 ExoPlayer 把整个 Activity 拉住 */
-        val ap = AudioPlayer(applicationContext)
-        /* 立刻登记：audioState() 靠它判断「有没有在播」，不能等 ensure() 才出现 */
-        AudioPlayer.current = ap
-        ap.onState = { runOnUiThread { pushAudioState(ap) } }
+    /* 回调统一绑到当前 Activity：AudioPlayer 是进程级单例，Activity 重建后要换新的
+       回调目标，否则状态会继续推给已经销毁的旧 WebView */
+    private fun bindAudio(ap: AudioPlayer) {
+        ap.onState = { runOnUiThread { if (current === this@MainActivity) pushAudioState(ap) } }
         ap.onEnded = {
             /* 把 trackId 一起带过去：快切集时旧集的 ended 可能晚到，网页要据此判断归属，
                不能让上一集的 ended 触发新集的「下一集」逻辑 */
@@ -887,7 +891,19 @@ class MainActivity : Activity() {
                     JSONObject.quote(o) + ")")
             }
         }
+    }
+
+    fun audioPlayer(): AudioPlayer {
+        audio?.let { return it }
+        /* 进程内单例：Activity 被系统回收重建时继续用同一个 ExoPlayer，不能新建第二个
+           （旧实例不会被释放：会双声，而且新播放器会从旧进度重新开始） */
+        val ap = AudioPlayer.current ?: AudioPlayer(applicationContext).also {
+            AudioPlayer.current = it
+        }
+        bindAudio(ap)
         audio = ap
+        ap.refreshStateCache()
+        if (ap.isPlaying) startAudioTick()
         return ap
     }
 
@@ -915,6 +931,7 @@ class MainActivity : Activity() {
 
     /* 把原生播放状态同步到通知栏 / 锁屏，并回报给网页（网页据此更新底栏） */
     private fun pushAudioState(ap: AudioPlayer) {
+        ap.refreshStateCache()
         val svc = PlaybackService.current
         if (svc != null && VideoPlayerActivity.current == null) {
             svc.updatePlaying(ap.isPlaying)
@@ -934,7 +951,13 @@ class MainActivity : Activity() {
 
     /* ── 给前台服务调用 ── */
     fun js(code: String) {
-        runOnUiThread { web?.evaluateJavascript(code, null) }
+        /* 始终发给「当前」Activity 的 WebView：AudioPlayer 是单例，Activity 重建后
+           旧对象上的回调仍可能带着旧 this，不能往已销毁的 WebView 里写 */
+        val host = current ?: this
+        host.runOnUiThread {
+            if (host.isFinishing || host.isDestroyed) return@runOnUiThread
+            runCatching { host.web?.evaluateJavascript(code, null) }
+        }
     }
 
     fun appVersion(): String = runCatching {
@@ -1018,13 +1041,16 @@ class MainActivity : Activity() {
         Dl.unwatch(onDlChanged)
         Dl.unwatchProgress(onDlChanged)
         ui.removeCallbacks(pushDlState)
+        /* 退出前先把原生当前进度落盘：网页那边的保存是异步的，不能指望它 */
+        runCatching { AudioPlayer.current?.persistNow() }
+        /* 旧 Activity 的定时回推停掉；重建后的新 Activity 会重新挂上 */
+        stopAudioTick()
         if (isFinishing) {
             /* 先同步停掉原生音频：网页侧 FM.player.pause() 经过 shim → JS 桥 → runOnUiThread
                是异步的，直接 updatePlaying(false) 可能在原生真正 pause 之前跑完，
                结果通知栏显示「已暂停」但 ExoPlayer 还在出声。这里直接在主线程停原生，
-               再让网页走一遍（幂等，主要是为了写盘 / 状态机一致）。 */
+               它会把最终位置落盘；网页那边再走一遍（幂等，主要是为了写盘 / 状态机一致）。 */
             runCatching { audio?.pause() }
-            stopAudioTick()
             web?.let { w ->
                 runCatching { w.evaluateJavascript("window.FM && FM.player && FM.player.pause && FM.player.pause()", null) }
                 runCatching { w.loadUrl("about:blank") }
@@ -1181,26 +1207,17 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun audioStop() = runOnUiThread { audioPlayer().stop() }
 
-        /* 当前播放态：网页恢复时先问一句，别拿自己的旧状态去猜 */
+        /* 当前播放态：网页恢复时先问一句，别拿自己的旧状态去猜。
+           JS 桥回调跑在 JavaBridge 线程，ExoPlayer 只能在主线程读 —— 这里只读主线程
+           维护好的状态快照；没有播放器时直接读落盘记录（SharedPreferences 线程安全） */
         @JavascriptInterface
         fun audioState(): String = runCatching {
-            /* 用 MainActivity 自己的实例判断：AudioPlayer.current 只在真正建了
-               ExoPlayer 之后才有值，刚 load 还没 prepare 完的那一小段会读成 false */
             val ap = audio ?: AudioPlayer.current
-            if (ap == null || ap.trackId.isEmpty()) {
-                /* trackId 为空 = 已经 stop 或还没 load：按「没有可恢复曲目」处理，
-                   调用方据此决定要不要重新发起 load，别拿旧的 pos/dur 当真相 */
-                JSONObject().put("exists", false).toString()
-            } else {
-                /* put(String, Long) 在部分实现里会走不定重载，这里统一转 Int/String，别踩 */
-                val o = JSONObject()
-                o.put("exists", true)
-                o.put("id", ap.trackId)
-                o.put("playing", ap.isPlaying)
-                o.put("pos", ap.position.toDouble())
-                o.put("dur", ap.duration.toDouble())
-                o.toString()
+            if (ap != null) {
+                val snap = ap.snapshotJson()
+                if (snap.isNotEmpty()) return@runCatching snap
             }
+            AudioPlayer.persistedState(this@MainActivity)
         }.getOrElse { e ->
             android.util.Log.w("AudioPlayer", "audioState failed: " + e.message)
             "{\"exists\":false}"
