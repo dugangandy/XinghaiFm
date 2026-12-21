@@ -362,7 +362,7 @@ function extractToolCandidates(kind) {
     const root = env.SystemRoot || env.WINDIR || 'C:\\Windows';
     add('bsdtar', path.join(root, 'System32', 'tar.exe'));
   } else if (process.platform === 'darwin') {
-    /* launchd/Finder 启动时 PATH 很短，Homebrew 的工具要显式补上 */
+    /* launchd/Finder 启动时 PATH 很短，Homebrew 的工具要显式补上（含 brew install libarchive 的 bsdtar） */
     if (kind === 'rar') {
       add('unrar', '/opt/homebrew/bin/unrar');
       add('unrar', '/usr/local/bin/unrar');
@@ -371,7 +371,13 @@ function extractToolCandidates(kind) {
     add('7z', '/opt/homebrew/bin/7z');
     add('7z', '/usr/local/bin/7zz');
     add('7z', '/usr/local/bin/7z');
+    add('bsdtar', '/opt/homebrew/bin/bsdtar');
+    add('bsdtar', '/usr/local/bin/bsdtar');
     add('bsdtar', '/usr/bin/tar');
+  } else {
+    if (kind === 'rar') add('unrar', '/usr/bin/unrar');
+    ['7z', '7zz', '7za'].forEach(function (b) { add('7z', '/usr/bin/' + b); });
+    add('bsdtar', '/usr/bin/bsdtar');
   }
   add('bsdtar', 'bsdtar');
   return list;
@@ -416,16 +422,116 @@ function readArchiveMemberWithTool(tool, archive, member) {
   return execExtractTool(tool.bin, args, MAX_SUB_BYTES, ARCHIVE_TOOL_TIMEOUT);
 }
 
+/* ── 内置 7-Zip WASM 兜底：不依赖系统装 7z/unrar/bsdtar，完整支持 RAR/RAR5/7z ──
+ * 7z-wasm 是同一份 7-Zip 命令行编译成 WASM；按需懒加载，实例复用并用队列串行访问虚拟文件系统。 */
+let wasm7zPromise = null;
+let wasm7zQueue = Promise.resolve();
+let wasm7zSeq = 0;
+
+function ensureWasm7z() {
+  if (wasm7zPromise) return wasm7zPromise;
+  wasm7zPromise = Promise.resolve().then(async function () {
+    let factory;
+    try { factory = require('7z-wasm'); }
+    catch (e) { throw toolError('WASM_UNAVAILABLE', '未安装 7z-wasm'); }
+    if (typeof factory !== 'function') throw toolError('WASM_UNAVAILABLE', '7z-wasm 模块不可用');
+    const out = [];
+    const err = [];
+    const mod = await factory({
+      stdin: function () { return null; },
+      stdout: function (c) { if (c !== null && c !== undefined) out.push(c); },
+      stderr: function (c) { if (c !== null && c !== undefined) err.push(c); }
+    });
+    return { mod: mod, out: out, err: err };
+  });
+  wasm7zPromise.catch(function () { wasm7zPromise = null; });
+  return wasm7zPromise;
+}
+
+/* emscripten 的 Node 版退出会写 process.exitCode 并抛内部异常，这里截获后恢复，避免污染宿主进程 */
+function wasmRun(inst, args) {
+  inst.out.length = 0;
+  inst.err.length = 0;
+  const prevExit = process.exitCode;
+  process.exitCode = 0;
+  let thrown = null;
+  try { inst.mod.callMain(args); }
+  catch (e) { thrown = e; }
+  const code = process.exitCode || 0;
+  process.exitCode = prevExit;
+  if (thrown || code !== 0) {
+    const msg = Buffer.from(inst.err).toString('utf8').trim();
+    const e = toolError('WASM_EXTRACT_FAILED', msg || '7-Zip WASM 解压失败');
+    e.exitCode = code;
+    throw e;
+  }
+  return Buffer.from(inst.out);
+}
+
+function removeFsTree(FS, dir) {
+  try {
+    for (const name of FS.readdir(dir)) {
+      if (name === '.' || name === '..') continue;
+      const p = dir + '/' + name;
+      const st = FS.stat(p);
+      if (FS.isDir(st.mode)) removeFsTree(FS, p);
+      else FS.unlink(p);
+    }
+    FS.rmdir(dir);
+  } catch (e) {}
+}
+
+function withWasm7z(fn) {
+  const run = wasm7zQueue.then(async function () {
+    const inst = await ensureWasm7z();
+    const dir = '/fm' + (++wasm7zSeq);
+    inst.mod.FS.mkdir(dir);
+    try { return await fn(inst, dir); }
+    finally { removeFsTree(inst.mod.FS, dir); }
+  });
+  wasm7zQueue = run.catch(function () {});
+  return run;
+}
+
+function extractWithWasm7z(data, kind, langs, preferredName, dual) {
+  return withWasm7z(function (inst, dir) {
+    const FS = inst.mod.FS;
+    const archive = dir + '/sub.' + kind;
+    FS.writeFile(archive, new Uint8Array(data));
+    const listBuf = wasmRun(inst, ['l', '-slt', '-ba', '-sccUTF-8', archive]);
+    const names = parseToolList('7z', listBuf.toString('utf8'));
+    const entries = names.map(function (n) { return { name: n }; });
+    const picks = dual
+      ? pickDualFromArchive(entries, langs, preferredName)
+      : [pickFromArchive(entries, langs, preferredName)].filter(Boolean);
+    if (!picks.length) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+    const hits = [];
+    for (let i = 0; i < picks.length; i++) {
+      const hit = picks[i];
+      const member = hit.path || hit.name;
+      const outDir = dir + '/o' + i;
+      FS.mkdir(outDir);
+      wasmRun(inst, ['e', '-y', '-o' + outDir, archive, member]);
+      const base = member.replace(/\\/g, '/').split('/').pop();
+      let buf;
+      try { buf = Buffer.from(FS.readFile(outDir + '/' + base)); }
+      catch (e) { throw toolError('WASM_EXTRACT_FAILED', '未能解出 ' + base); }
+      hits.push({ name: hit.name, ext: hit.ext, lang: hit.lang, data: buf });
+    }
+    return hits;
+  });
+}
+
 /* 列出压缩包成员 → 按语言/关键词挑条目 → 只解出选中的字幕文本 */
 async function extractArchiveEntries(data, kind, langs, preferredName, dual, toolsOverride) {
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fm-subs-'));
   const archive = path.join(tmpDir, 'sub.' + kind);
+  let listed = false;
+  let noFile = false;
   try {
     await fsp.writeFile(archive, data);
     const tools = Array.isArray(toolsOverride) && toolsOverride.length
       ? toolsOverride : extractToolCandidates(kind);
-    let listed = false;
-    let noFile = false;
     for (const tool of tools) {
       let names;
       try {
@@ -447,12 +553,26 @@ async function extractArchiveEntries(data, kind, langs, preferredName, dual, too
         if (hits.length) return hits;
       } catch (e) { /* 该工具解不出来，换下一个候选 */ }
     }
-    if (listed && noFile) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
-    if (listed) throw subError('EXTRACT_FAILED', '压缩包解压失败', 422);
-    throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕（服务器未找到可用的解压工具）', 422);
   } finally {
     try { await fsp.rm(tmpDir, { recursive: true, force: true }); } catch (e) {}
   }
+  /* 系统解压工具都没有（或格式不支持）时，用内置 7-Zip WASM 兜底 */
+  let wasmErr = null;
+  try {
+    return await extractWithWasm7z(data, kind, langs, preferredName, dual);
+  } catch (e) {
+    if (e && e.code === 'ASSRT_NO_FILE') throw e;
+    wasmErr = e;
+  }
+  if (listed && noFile) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+  if (listed) throw subError('EXTRACT_FAILED', '压缩包解压失败', 422);
+  if (wasmErr && wasmErr.code === 'WASM_UNAVAILABLE') {
+    throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕（服务器缺少内置 7z-wasm，请在服务端执行 npm install）', 422);
+  }
+  if (wasmErr && wasmErr.code === 'WASM_EXTRACT_FAILED') {
+    throw subError('EXTRACT_FAILED', '压缩包解压失败', 422);
+  }
+  throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕（服务器未找到可用的解压工具）', 422);
 }
 
 /* ── 配置（Assrt token，AES-GCM 加密存 settings，永不回显） ── */
@@ -1019,6 +1139,7 @@ module.exports = {
   extractToolCandidates: extractToolCandidates,
   parseToolList: parseToolList,
   extractArchiveEntries: extractArchiveEntries,
+  extractWithWasm7z: extractWithWasm7z,
   fetchBinary: fetchBinary,
   readAssrtConfig: readAssrtConfig,
   saveAssrtConfig: saveAssrtConfig,

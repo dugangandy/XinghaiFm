@@ -148,6 +148,26 @@ test('rar/7z：魔数识别、工具输出解析与候选工具列表', function
   assert.ok(tools.length > 0 && tools.every(function (x) { return x.bin; }));
 });
 
+test('rar/7z：系统工具不可用时用内置 7z-wasm 解出中英字幕', async function () {
+  /* 真实 7z 压缩包：pack/字幕/电影.movie.zh-Hans.srt + pack/字幕/movie.en.srt */
+  const archive = Buffer.from(
+    'N3q8ryccAARV+Swf1gAAAAAAAAAiAAAAAAAAAEzJe/rgAFgANl0AGIKCXAxmLN3AjXSfYB8suiGnGQtNvrZVwvTYfGj1H0gyC6Ti1FXMzau1XIGjkIbfxdu4ZAAAAAAAgTMHrg/R1LcIoJCgd17FQBiW5hmoXPS1crb3qFMdE7hVi9QuQArHkpSnVHs6L9u0V7MFzGblJxIS4PYTmXN0Hip01bt3xXRZnQBZ9t1ShAqOS4rstTCakgyfRSCiu1XPriGYPOZm/uL/0+34SQGuay0cx8VpYIib4nQET+tYfDXF85V5j9jOPYlc51abB8J/K2DVEO4AFwY+AQmAmAAHCwEAASMDAQEFXQAQAAAMgO4KAWgXizkAAA==',
+    'base64'
+  );
+  const fake = [{ type: '7z', bin: 'no-such-7z-binary-for-fallback-test' }];
+  const hits = await S.extractArchiveEntries(archive, '7z', ['zh-Hans', 'en'], 'movie', true, fake);
+  assert.deepEqual(hits.map(function (h) { return h.name + '|' + h.lang; }),
+    ['电影.movie.zh-Hans.srt|zh-Hans', 'movie.en.srt|en']);
+  assert.ok(hits[0].data.toString('utf8').indexOf('你好世界') >= 0);
+  assert.ok(hits[1].data.toString('utf8').indexOf('Hello world') >= 0);
+  const prevExit = process.exitCode;
+  await assert.rejects(
+    function () { return S.extractWithWasm7z(Buffer.from('N3q8ryccAARbroken', 'latin1'), '7z', ['zh'], '', false); },
+    function (e) { return e && e.code === 'WASM_EXTRACT_FAILED'; }
+  );
+  assert.equal(process.exitCode, prevExit, 'WASM 失败不应污染宿主 exitCode');
+});
+
 test('候选排序：语言偏好优先，其次标题匹配与热度', function () {
   const list = [
     { id: '1', title: 'Movie', lang: 'en', score: 999 },

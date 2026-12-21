@@ -891,13 +891,26 @@ class VideoPlayerActivity : Activity() {
                 body.removeAllViews()
                 body.addView(subToggleCard { body.post { rebuild() } })
                 body.addView(subSearchRow { showSubSearchPanel(onBack = { showSubtitlePanel(parent) }) })
-                body.addView(subTrackRow(card = true) { body.post { rebuild() } })
+                /* 同一种语言只有一条字幕时，「字幕语言」已经能选到它，轨道行不再重复展示 */
+                if (hasMultiTrackLang()) body.addView(subTrackRow(card = true) { body.post { rebuild() } })
                 body.addView(subLangRow(card = true) { body.post { rebuild() } })
                 body.addView(subSizeRow(card = true))
                 body.addView(subColorRow(card = true))
             }
             rebuild()
         }
+    }
+
+    /* 是否存在同一语言下的多条字幕（简繁/多来源等），只有这时才需要手动选轨 */
+    private fun hasMultiTrackLang(): Boolean {
+        val counts = HashMap<String, Int>()
+        for (s in subTracks) {
+            val k = Subs.langFamily(s.lang)
+            val n = (counts[k] ?: 0) + 1
+            if (n > 1) return true
+            counts[k] = n
+        }
+        return false
     }
 
     private fun subTrackRow(card: Boolean = false, onPicked: () -> Unit = {}): LinearLayout {
@@ -1513,35 +1526,52 @@ class VideoPlayerActivity : Activity() {
             })
         }
 
-        openPanel(0, onBack = onBack) {
-            addView(sheetTitleWithBack("搜索字幕") { sheetBackOrClose() })
-            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            val bar = LinearLayout(this@VideoPlayerActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), 0, 0)
+        val bar = LinearLayout(this@VideoPlayerActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        bar.addView(TextView(this@VideoPlayerActivity).apply {
+            text = "搜索"
+            setTextColor(if (themeDark()) 0xFF111827.toInt() else 0xFFFFFFFF.toInt())
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            background = themeSolid(themePrimary(), 8)
+            setOnClickListener { doSearch() }
+        })
+        bar.addView(TextView(this@VideoPlayerActivity).apply {
+            text = "恢复默认关键词"
+            setTextColor(themeSecondary()); textSize = 12f
+            setPadding(dp(14), dp(8), 0, dp(8))
+            setOnClickListener { input.setText(Subs.searchHint(t.title, srel)); doSearch() }
+        })
+
+        /* 面板头部：标题 + 关键词输入框 + 搜索栏 + 状态行，两种形态共用 */
+        fun addHeader(c: LinearLayout) {
+            c.addView(sheetTitleWithBack("搜索字幕") { sheetBackOrClose() })
+            c.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            c.addView(bar)
+            c.addView(status)
+        }
+
+        if (isFullscreen) {
+            /* 横屏右侧抽屉本身已套了一层 ScrollView：结果直接铺开交给它滚动。
+               再套一层同向 ScrollView 会和外层抢手势，表现就是结果只显示一屏、滑不动 */
+            openRightPanel(onBack) {
+                addHeader(this)
+                addView(results, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
-            bar.addView(TextView(this@VideoPlayerActivity).apply {
-                text = "搜索"
-                setTextColor(if (themeDark()) 0xFF111827.toInt() else 0xFFFFFFFF.toInt())
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(dp(18), dp(8), dp(18), dp(8))
-                background = themeSolid(themePrimary(), 8)
-                setOnClickListener { doSearch() }
-            })
-            bar.addView(TextView(this@VideoPlayerActivity).apply {
-                text = "恢复默认关键词"
-                setTextColor(themeSecondary()); textSize = 12f
-                setPadding(dp(14), dp(8), 0, dp(8))
-                setOnClickListener { input.setText(Subs.searchHint(t.title, srel)); doSearch() }
-            })
-            addView(bar)
-            addView(status)
-            addView(ScrollView(this@VideoPlayerActivity).apply {
-                isVerticalScrollBarEnabled = false
-                addView(results, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+        } else {
+            /* 竖屏底部弹窗：给一个上限高度，列表用 weight 占满标题/输入框之外剩下的高度单独滚动 */
+            val h = (resources.displayMetrics.heightPixels * 0.72f).toInt()
+            openBottomSheet(h, onBack) {
+                addHeader(this)
+                addView(ScrollView(this@VideoPlayerActivity).apply {
+                    isVerticalScrollBarEnabled = false
+                    addView(results, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            }
         }
         /* 打开弹窗就按默认关键词搜一次，少点一步 */
         ui.post { doSearch() }
