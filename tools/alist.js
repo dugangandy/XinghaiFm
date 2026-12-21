@@ -139,8 +139,11 @@ function requestJson(cfg, apiPath, payload, opts) {
         headers: headers,
         timeout: o.timeout || DEFAULT_TIMEOUT
       };
-      /* 固定 IP 连公网时，TLS SNI / HTTP Host 仍要用原域名 */
-      if (secure && !net.isIP(u.hostname)) reqOpts.servername = u.hostname;
+      /* 固定 IP 连公网时，TLS SNI / HTTP Host 仍要用原域名；别名域名证书不匹配时可用 o.servername 指定 */
+      if (secure) {
+        const sni = o.servername || (net.isIP(u.hostname) ? '' : u.hostname);
+        if (sni) reqOpts.servername = sni;
+      }
       const mod = secure ? https : http;
       let settled = false;
       function fail(e) { if (!settled) { settled = true; reject(e); } }

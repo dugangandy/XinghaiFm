@@ -351,26 +351,47 @@ function fetchBinary(rawUrl, opts) {
 }
 
 /* ── Assrt provider ── */
+/* 官方备用域名（与主域同 IP，证书只签 *.assrt.net，连它时 SNI 仍按主域） */
+const ASSRT_FALLBACK_HOST = 'https://api.makedie.me';
+
+function assrtParse(j) {
+  const st = Number(j && j.status);
+  if (st === 20001) throw subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
+  /* 30900 = 超出请求频率（20 次/分钟，按 token + IP 合计），assrt.net 返回 HTTP 509 */
+  if (st === 30900) throw subError('ASSRT_QUOTA', '字幕源请求过于频繁，请稍后再试', 429);
+  if (st !== 0) throw subError('ASSRT_ERROR', (j && (j.errmsg || j.message)) || '字幕源返回错误', 502);
+  return j;
+}
+
+function assrtNetError(e) {
+  const c = e && e.code;
+  if (c === 'ALIST_TIMEOUT') return subError('ASSRT_TIMEOUT', '字幕源超时', 504);
+  if (c === 'ALIST_AUTH_FAILED') return subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
+  if (c === 'RATE_LIMIT' || c === 'ALIST_RATE_LIMIT') return subError('ASSRT_QUOTA', '字幕源配额已用完', 429);
+  if (c === 'BAD_HOST') return subError('ASSRT_BAD_HOST', '字幕源地址不可用', 502);
+  if (c === 'ALIST_UNEXPECTED_REDIRECT') return subError('ASSRT_REDIRECT', '字幕源发生异常跳转', 502);
+  if (c === 'ALIST_BAD_RESPONSE') return subError('ASSRT_BAD_RESPONSE', '字幕源返回异常响应', 502);
+  return subError('ASSRT_UNREACHABLE', '字幕源暂时不可用', 502);
+}
+
 function assrtGet(cfg, apiPath) {
   const token = String((cfg && cfg.token) || '');
   if (!token) return Promise.reject(subError('ASSRT_UNCONFIGURED', '未配置字幕源', 400));
-  return ALIST.requestJson({ host: ASSRT_HOST }, apiPath, null, {
+  const opts = {
     method: 'GET', token: 'Bearer ' + token, timeout: ASSRT_TIMEOUT, maxBytes: 1024 * 1024,
     acceptErrorStatus: true   /* 鉴权失败是 HTTP 400 + JSON status:20001，要读 body 才能给出准确提示 */
-  }).then(function (j) {
-    const st = Number(j && j.status);
-    if (st === 20001) throw subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
-    /* 30900 = 超出请求频率（20 次/分钟，按 token + IP 合计），assrt.net 返回 HTTP 509 */
-    if (st === 30900) throw subError('ASSRT_QUOTA', '字幕源请求过于频繁，请稍后再试', 429);
-    if (st !== 0) throw subError('ASSRT_ERROR', (j && (j.errmsg || j.message)) || '字幕源返回错误', 502);
-    return j;
-  }, function (e) {
-    const c = e && e.code;
-    if (c === 'ALIST_TIMEOUT') throw subError('ASSRT_TIMEOUT', '字幕源超时', 504);
-    if (c === 'ALIST_AUTH_FAILED') throw subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
-    if (c === 'RATE_LIMIT' || c === 'ALIST_RATE_LIMIT') throw subError('ASSRT_QUOTA', '字幕源配额已用完', 429);
-    if (c === 'BAD_HOST') throw subError('ASSRT_BAD_HOST', '字幕源地址不可用', 502);
-    throw subError('ASSRT_UNREACHABLE', '字幕源暂时不可用', 502);
+  };
+  const once = function (host, servername) {
+    return ALIST.requestJson({ host: host }, apiPath, null, servername ? Object.assign({ servername: servername }, opts) : opts);
+  };
+  const shortPath = String(apiPath || '').split('?')[0];
+  return once(ASSRT_HOST).then(assrtParse, function (e1) {
+    console.warn('[subs] assrt ' + shortPath + ' 失败：' + ((e1 && e1.code) || '') + ' ' + ((e1 && e1.message) || ''));
+    /* 主域网络失败时换备用域名再试一次（DNS 污染 / 线路被拦时备用域有时还能通） */
+    return once(ASSRT_FALLBACK_HOST, 'api.assrt.net').then(assrtParse, function (e2) {
+      console.warn('[subs] assrt ' + shortPath + ' 备用域名也失败：' + ((e2 && e2.code) || '') + ' ' + ((e2 && e2.message) || ''));
+      throw assrtNetError(e2);
+    });
   });
 }
 
