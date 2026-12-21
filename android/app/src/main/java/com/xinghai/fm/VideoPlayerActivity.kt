@@ -723,6 +723,15 @@ class VideoPlayerActivity : Activity() {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(8) }
 
+    /* 设置行左侧图标：统一 18dp、跟正文同色略淡，风格与现有矢量图标一致 */
+    private fun rowIcon(res: Int): ImageView = ImageView(this).apply {
+        setImageResource(res)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setColorFilter(themePrimary())
+        alpha = 0.85f
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     /* 菜单里的字幕总开关：关=卸载文本轨并清画面，开=按当前语言模式重新匹配挂载 */
     private fun setSubtitleEnabled(on: Boolean, fromUser: Boolean = true) {
         if (subOn == on) return
@@ -766,7 +775,9 @@ class VideoPlayerActivity : Activity() {
             textSize = 11f
             setPadding(0, dp(3), 0, 0)
         })
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(rowIcon(R.drawable.ic_subtitles), LinearLayout.LayoutParams(dp(18), dp(18)))
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(7) })
         row.addView(Switch(this).apply {
             isChecked = subOn
             showText = false
@@ -782,7 +793,7 @@ class VideoPlayerActivity : Activity() {
 
     private fun subToggleCard(onToggle: (Boolean) -> Unit = {}): LinearLayout {
         val row = subToggleRow(onToggle)
-        row.setPadding(dp(12), dp(11), dp(8), dp(11))
+        row.setPadding(dp(10), dp(11), dp(6), dp(11))
         row.background = subCardSurface()
         row.layoutParams = cardParams()
         return row
@@ -797,11 +808,13 @@ class VideoPlayerActivity : Activity() {
             setOnClickListener { showSubtitlePanel() }
             visibility = if (subOn) View.VISIBLE else View.GONE
         }
+        row.addView(rowIcon(R.drawable.ic_tune), LinearLayout.LayoutParams(dp(18), dp(18)))
         row.addView(TextView(this).apply {
             text = "字幕设置"
             setTextColor(themePrimary())
             textSize = 13f
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(7) })
         row.addView(TextView(this).apply {
             text = "›"
             setTextColor(themeSecondary())
@@ -841,7 +854,7 @@ class VideoPlayerActivity : Activity() {
                 if (idx >= 0) idx else -1   // 中英双语合并态不属于单条轨道，不选任何单轨
             }
         }
-        return chipGridRow("字幕轨道", names.toTypedArray(), sel, card = card) { i ->
+        return chipGridRow("字幕轨道", names.toTypedArray(), sel, card = card, iconRes = R.drawable.ic_list) { i ->
             val s = subTracks.getOrNull(i) ?: return@chipGridRow
             if (!subOn) {
                 showHud("请先开启字幕"); hideHudSoon()
@@ -859,7 +872,7 @@ class VideoPlayerActivity : Activity() {
     }
 
     private fun subLangRow(card: Boolean = false, onPicked: () -> Unit = {}): LinearLayout =
-        chipGridRow("字幕语言", Subs.LANG_NAMES, { Subs.LANG_MODES.indexOf(subLangPref).coerceAtLeast(0) }, card = card) { i ->
+        chipGridRow("字幕语言", Subs.LANG_NAMES, { Subs.LANG_MODES.indexOf(subLangPref).coerceAtLeast(0) }, card = card, iconRes = R.drawable.ic_translate) { i ->
             subLangPref = Subs.LANG_MODES[i]
             saveSubPrefs()
             subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
@@ -873,14 +886,14 @@ class VideoPlayerActivity : Activity() {
         }
 
     private fun subSizeRow(card: Boolean = false): LinearLayout =
-        chipGridRow("字幕字号", Subs.SIZE_NAMES, { subSize }, card = card) { i ->
+        chipGridRow("字幕字号", Subs.SIZE_NAMES, { subSize }, card = card, iconRes = R.drawable.ic_text_size) { i ->
             subSize = i
             saveSubPrefs()
             applySubStyle()
         }
 
     private fun subColorRow(card: Boolean = false): LinearLayout =
-        chipGridRow("字幕颜色", Subs.COLOR_NAMES, { subColor }, card = card) { i ->
+        chipGridRow("字幕颜色", Subs.COLOR_NAMES, { subColor }, card = card, iconRes = R.drawable.ic_palette) { i ->
             subColor = i
             saveSubPrefs()
             applySubStyle()
@@ -890,12 +903,13 @@ class VideoPlayerActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(11), dp(10), dp(11))
+            setPadding(dp(10), dp(11), dp(8), dp(11))
             background = subCardSurface()
             layoutParams = cardParams()
             isClickable = true
             setOnClickListener { showSubSearchPanel() }
         }
+        row.addView(rowIcon(R.drawable.ic_search), LinearLayout.LayoutParams(dp(18), dp(18)))
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(TextView(this).apply {
             text = "搜索字幕"
@@ -908,7 +922,8 @@ class VideoPlayerActivity : Activity() {
             textSize = 11f
             setPadding(0, dp(3), 0, 0)
         })
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(7) })
         row.addView(TextView(this).apply {
             text = "›"
             setTextColor(themeSecondary())
@@ -1455,11 +1470,12 @@ class VideoPlayerActivity : Activity() {
         ui.post { doSearch() }
     }
 
-    /* 一行设置：标题在左，选项在右；放不下时单行左右滑动，不换行
+    /* 一行设置：图标 + 标题在左，选项在右；放不下时单行左右滑动，不换行
      * visible 用来按当前状态藏掉没意义的选项；card=true 时按字幕设置面板的卡片样式渲染 */
     private fun chipGridRow(label: String, names: Array<String>,
                             selectedOf: () -> Int, visible: (Int) -> Boolean = { true },
-                            card: Boolean = false, onPick: (Int) -> Unit): LinearLayout {
+                            card: Boolean = false, iconRes: Int = 0,
+                            onPick: (Int) -> Unit): LinearLayout {
         val chips = ArrayList<Pair<Int, TextView>>()
         val opts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         names.forEachIndexed { i, name ->
@@ -1476,7 +1492,7 @@ class VideoPlayerActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             if (card) {
-                setPadding(dp(12), dp(11), dp(8), dp(11))
+                setPadding(dp(10), dp(11), dp(6), dp(11))
                 background = subCardSurface()
                 layoutParams = cardParams()
             } else {
@@ -1484,15 +1500,17 @@ class VideoPlayerActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         }
+        if (iconRes != 0) row.addView(rowIcon(iconRes), LinearLayout.LayoutParams(dp(18), dp(18)))
         row.addView(TextView(this).apply {
             text = label
             setTextColor(themePrimary())
             textSize = 13f
             maxLines = 1
-        })
-        /* 选项紧跟标题，固定 10dp 间距；剩余宽度全给可滚区，放不下就滑 */
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { if (iconRes != 0) marginStart = dp(7) })
+        /* 选项紧跟标题，放不下就滑；卡片行更窄，间距收一点给选项让位 */
         row.addView(scroller, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { marginStart = dp(10) })
+            .apply { marginStart = dp(if (card) 8 else 10) })
 
         val paint = {
             val sel = selectedOf()
@@ -1512,20 +1530,20 @@ class VideoPlayerActivity : Activity() {
     /* 倍速入口：竖屏底栏不显示倍速按钮，收到设置面板里；档位表跟底栏 / 倍速磁贴共用 RATES */
     private fun rateRow(): LinearLayout {
         val names = Array(RATES.size) { fmtRate(RATES[it]) + "x" }
-        return chipGridRow("倍速", names, { RATES.indexOfFirst { abs(it - rate) < 0.001f } }) { i ->
+        return chipGridRow("倍速", names, { RATES.indexOfFirst { abs(it - rate) < 0.001f } }, iconRes = R.drawable.ic_speed) { i ->
             setRate(RATES[i])
             showHud("倍速 " + names[i]); hideHudSoon()
         }
     }
 
     private fun loopRow(): LinearLayout =
-        chipGridRow("播放方式", LOOP_NAMES, { if (loopOne) 1 else 0 }) { i ->
+        chipGridRow("播放方式", LOOP_NAMES, { if (loopOne) 1 else 0 }, iconRes = R.drawable.ic_loop) { i ->
             loopOne = i == 1
             showHud(LOOP_NAMES[i]); hideHudSoon()
         }
 
     private fun timerRow(): LinearLayout =
-        chipGridRow("定时关闭", TIMER_NAMES, { timerMode }) { i ->
+        chipGridRow("定时关闭", TIMER_NAMES, { timerMode }, iconRes = R.drawable.ic_timer) { i ->
             setTimer(i)
             showHud(if (i == 0) "定时关闭已取消" else "定时关闭：" + TIMER_NAMES[i]); hideHudSoon()
         }
@@ -1548,7 +1566,9 @@ class VideoPlayerActivity : Activity() {
             textSize = 11f
             setPadding(0, dp(3), 0, 0)
         })
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(rowIcon(R.drawable.ic_headphones), LinearLayout.LayoutParams(dp(18), dp(18)))
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(7) })
         row.addView(Switch(this).apply {
             isChecked = bgAudio
             showText = false
