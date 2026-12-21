@@ -37,9 +37,12 @@
       "cover-fetch.js",
       "transcode.js",
       "watch.js",
-      "README.md",
       "build/icon.png",
       "!js/__*"
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
     ],
     "win": {
       "target": [
@@ -76,7 +79,7 @@
       "requestExecutionLevel": "user",
       "splashImage": "build/splash.bmp"
     },
-    "compression": "store",
+    "compression": "normal",
     "mac": {
       "category": "public.app-category.music",
       "icon": "build/icon.icns",
