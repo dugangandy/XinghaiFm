@@ -31,6 +31,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -46,13 +47,22 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -63,6 +73,7 @@ class VideoPlayerActivity : Activity() {
         private const val KEY_POS = "videoPos"
         private const val KEY_PLAYING = "videoPlaying"
         private const val KEY_INDEX = "videoIndex"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /* 当前活着（含退到后台只听声音）的播放页：通知栏「点回来」靠它决定回哪儿。
            被系统回收后是 null，通知退回网页主页，不会拉起一个空播放器 */
@@ -101,11 +112,13 @@ class VideoPlayerActivity : Activity() {
     }
 
 
-    private data class Track(val rel: String, val id: String, val title: String, val sub: String)
+    private data class Track(val rel: String, val id: String, val title: String, val sub: String,
+                             val libId: String = "", val srcRel: String = "")
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var videoFrame: AspectLayout
     private lateinit var tex: TextureView
+    private lateinit var subtitleOverlay: SubtitleOverlay
     private lateinit var controls: View
     private lateinit var hud: TextView
     private lateinit var centerBtn: ImageButton
@@ -160,6 +173,22 @@ class VideoPlayerActivity : Activity() {
     private var sessionStarted = false     // 这条实例真正接管了播放，才有资格改通知栏/网页状态
     private var closedEmitted = false      // 已经通知网页「关掉了」，onDestroy 别再补一条
     private var rawList = ""               // 进来时那条队列的原始 JSON，会话快照要原样存
+
+    /* ── 字幕 ── */
+    private var subTracks: List<Subs.Track> = emptyList()
+    private var subActive: String? = null       // 当前挂载的字幕 id（null = 没挂/关闭）
+    private var subOn = true                    // 字幕开关（跨视频记住）
+    private var subSize = 1                     // 字号档
+    private var subColor = 0                    // 颜色档
+    private var subLangPref = "zh"              // 语言偏好：zh 中文优先 / en 英文优先
+    private var subAuto = true                  // 没找到字幕时自动从字幕源下载
+    private var subConfigured = false           // 服务端是否配置了在线字幕源
+    private var subGen = 0                      // 换集/销毁时作废在途字幕回调
+    private var subCall: Call? = null
+    private var subAutoCall: Call? = null
+    private var subSearchCall: Call? = null
+    private var subAttachedUrl: String? = null
+    private var subRecovered = false            // 字幕加载失败后是否已经降级重试过一次
 
     /* 画面尺寸：满屏（拉伸铺满全屏）／原比例（保持宽高比，留黑边） */
     private val SCALE_NAMES = arrayOf("满屏", "原比例", "4:3", "16:9")
@@ -227,6 +256,7 @@ class VideoPlayerActivity : Activity() {
         am = getSystemService(AudioManager::class.java)
         slop = ViewConfiguration.get(this).scaledTouchSlop
         resetPlaybackSettings()
+        loadSubPrefs()
         parseIntent(intent)
         client = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -234,6 +264,7 @@ class VideoPlayerActivity : Activity() {
             .build()
         buildUi()
         if (audioOnly) videoFrame.visibility = View.GONE
+        if (audioOnly && ::subtitleOverlay.isInitialized) subtitleOverlay.visibility = View.GONE
         /* 系统重建（改字体/深色模式等）后保持原来的全屏状态，别莫名其妙退回竖屏 */
         if (!audioOnly && savedInstanceState?.getBoolean(KEY_FS) == true) setFullscreen(true)
         /* 没有队列就没什么可放的。通知栏带着「回到播放页」的意图点进来、而这条播放页
@@ -306,7 +337,8 @@ class VideoPlayerActivity : Activity() {
         val list = ArrayList<Track>()
         for (k in 0 until arr.length()) {
             val o = arr.optJSONObject(k) ?: continue
-            list.add(Track(o.optString("rel"), o.optString("id"), o.optString("title"), o.optString("sub")))
+            list.add(Track(o.optString("rel"), o.optString("id"), o.optString("title"), o.optString("sub"),
+                o.optString("libId"), o.optString("src")))
         }
         if (list.isEmpty()) return
         tracks = list
@@ -331,6 +363,11 @@ class VideoPlayerActivity : Activity() {
         applyScale(scaleMode)
         videoFrame.addView(tex, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(videoFrame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        /* 字幕层在画面之上、手势层之下；自身不消费触摸，不挡手势 */
+        subtitleOverlay = SubtitleOverlay(this)
+        applySubStyle()
+        root.addView(subtitleOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         /* 手势层：覆盖全屏（含上下黑边），控件层在其上 */
         val gestureLayer = View(this)
@@ -592,7 +629,14 @@ class VideoPlayerActivity : Activity() {
             isClickable = true
         }
         panel.addView(divider())
-        panel.fill()
+        /* 设置项变多后横屏侧栏可能放不下：内容放进可滚动容器，不再被底部裁掉 */
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.fill()
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         panel.addView(divider())
         dim.addView(panel, FrameLayout.LayoutParams(panelW, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
         rootLayout.addView(dim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -621,6 +665,17 @@ class VideoPlayerActivity : Activity() {
     /* 右上角三点：播放设置（竖屏底部弹窗，横屏右侧抽屉） */
     private fun showSettingsPanel() {
         openPanel(0) {
+            if (!audioOnly) {
+                addView(subRow())
+                addView(divider())
+                addView(subLangRow())
+                addView(divider())
+                addView(subSizeRow())
+                addView(subColorRow())
+                addView(divider())
+                addView(subSearchRow())
+                addView(divider())
+            }
             addView(rateRow())
             addView(divider())
             addView(loopRow())
@@ -629,6 +684,417 @@ class VideoPlayerActivity : Activity() {
             addView(divider())
             addView(bgPlayRow())
         }
+    }
+
+    /* ── 字幕面板行 / 搜索弹窗 / 播放器挂载 ───────────────────── */
+    private fun loadSubPrefs() {
+        val sp = getSharedPreferences("fm", MODE_PRIVATE)
+        subOn = sp.getBoolean("subOn", true)
+        subSize = sp.getInt("subSize", 1).coerceIn(0, Subs.SIZE_NAMES.size - 1)
+        subColor = sp.getInt("subColor", 0).coerceIn(0, Subs.COLOR_NAMES.size - 1)
+        val lp = sp.getString("subLang", "zh") ?: "zh"
+        subLangPref = if (Subs.LANG_MODES.contains(lp)) lp else "zh"
+        subAuto = sp.getBoolean("subAuto", true)
+    }
+
+    private fun saveSubPrefs() {
+        getSharedPreferences("fm", MODE_PRIVATE).edit()
+            .putBoolean("subOn", subOn).putInt("subSize", subSize).putInt("subColor", subColor)
+            .putString("subLang", subLangPref).putBoolean("subAuto", subAuto).apply()
+    }
+
+    private fun applySubStyle() {
+        if (!::subtitleOverlay.isInitialized) return
+        subtitleOverlay.setStyle(Subs.SIZE_SP[subSize], Subs.COLOR_VALUES[subColor])
+    }
+
+    private fun subLabel(s: Subs.Track): String {
+        val l = s.label.ifEmpty { Subs.labelFor(s.lang) }
+        return if (l == "未标注字幕" && s.lang.isEmpty()) l + " · " + s.ext.uppercase() else l
+    }
+
+    private fun subRow(): LinearLayout {
+        val names = ArrayList<String>()
+        names.add("关闭")
+        subTracks.forEach { names.add(subLabel(it)) }
+        if (subTracks.isEmpty()) names.add("未找到字幕")
+        val sel = {
+            if (!subOn || subActive == null || subTracks.isEmpty()) 0
+            else (subTracks.indexOfFirst { it.id == subActive } + 1).coerceAtLeast(1)
+        }
+        return chipGridRow("字幕", names.toTypedArray(), sel) { i ->
+            if (i == 0) {
+                subOn = false
+                saveSubPrefs()
+                player?.let { p ->
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                }
+                subtitleOverlay.clear()
+                showHud("字幕已关闭"); hideHudSoon()
+            } else {
+                val s = subTracks.getOrNull(i - 1) ?: return@chipGridRow
+                pickSubtitle(s)
+            }
+        }
+    }
+
+    private fun subLangRow(): LinearLayout =
+        chipGridRow("字幕语言", Subs.LANG_NAMES, { Subs.LANG_MODES.indexOf(subLangPref).coerceAtLeast(0) }) { i ->
+            subLangPref = Subs.LANG_MODES[i]
+            saveSubPrefs()
+            subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
+            showHud(Subs.LANG_NAMES[i]); hideHudSoon()
+        }
+
+    private fun subSizeRow(): LinearLayout =
+        chipGridRow("字幕字号", Subs.SIZE_NAMES, { subSize }) { i ->
+            subSize = i
+            saveSubPrefs()
+            applySubStyle()
+        }
+
+    private fun subColorRow(): LinearLayout =
+        chipGridRow("字幕颜色", Subs.COLOR_NAMES, { subColor }) { i ->
+            subColor = i
+            saveSubPrefs()
+            applySubStyle()
+        }
+
+    private fun subSearchRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(12), 0, dp(12))
+            isClickable = true
+            setOnClickListener { showSubSearchPanel() }
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = "搜索字幕…"
+            setTextColor(themePrimary())
+            textSize = 13f
+        })
+        texts.addView(TextView(this).apply {
+            text = if (base.isEmpty()) "未连接服务器" else "按片名从字幕源搜索并下载"
+            setTextColor(themeSecondary())
+            textSize = 11f
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
+    private fun serverRel(t: Track): String {
+        if (t.srcRel.isNotEmpty()) return t.srcRel
+        if (t.rel.startsWith("http://") || t.rel.startsWith("https://")) return ""
+        return t.rel
+    }
+
+    private fun authedBuilder(url: String): Request.Builder {
+        val b = Request.Builder().url(url)
+        if (!url.startsWith("http://127.0.0.1")) {
+            val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
+            if (cookie.isNotEmpty()) b.header("Cookie", cookie)
+            val tok = try { getSharedPreferences("fm", MODE_PRIVATE).getString("token", "").orEmpty() } catch (e: Exception) { "" }
+            if (tok.isNotEmpty()) b.header("Authorization", "Bearer " + tok)
+        }
+        return b
+    }
+
+    private fun stopSubtitleWork() {
+        subGen++
+        try { subCall?.cancel() } catch (e: Exception) {}
+        try { subAutoCall?.cancel() } catch (e: Exception) {}
+        try { subSearchCall?.cancel() } catch (e: Exception) {}
+        subCall = null; subAutoCall = null; subSearchCall = null
+        subTracks = emptyList()
+        subActive = null
+        subAttachedUrl = null
+        subRecovered = false
+        subConfigured = false
+        if (::subtitleOverlay.isInitialized) subtitleOverlay.clear()
+    }
+
+    private fun buildMediaItem(url: String, sub: Subs.Track?): MediaItem {
+        val b = MediaItem.Builder().setUri(url)
+        if (sub != null) {
+            val cfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                .setMimeType(Subs.mimeOf(sub.ext))
+                .setLanguage(sub.lang.ifEmpty { "und" })
+                .setLabel(subLabel(sub))
+                .setId(sub.id)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            b.setSubtitleConfigurations(listOf(cfg))
+        }
+        return b.build()
+    }
+
+    private fun localSubTracks(srel: String): List<Subs.Track> {
+        if (srel.isEmpty()) return emptyList()
+        return runCatching {
+            Dl.init(this)
+            Dl.localSubs(srel).map { e ->
+                Subs.Track("local:" + e.lang + "." + e.ext, "local." + e.ext, e.ext, e.lang,
+                    Subs.labelFor(e.lang), Dl.localSubUrl(srel, e.lang, e.ext), "local")
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun applyTextParams(p: ExoPlayer, sub: Subs.Track?) {
+        val b = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, sub == null)
+        if (sub != null && sub.lang.isNotEmpty()) b.setPreferredTextLanguage(sub.lang)
+        p.trackSelectionParameters = b.build()
+    }
+
+    /* 重建 MediaItem 以换字幕轨道（保留当前进度和播放态）。只在字幕到达/切轨/降级时调用 */
+    private fun applySubtitleItem(p: ExoPlayer, t: Track, sub: Subs.Track?) {
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val play = p.playWhenReady
+        subtitleOverlay.clear()   // 切轨/降级时先别留着上一条字幕的残留
+        p.setMediaItem(buildMediaItem(mediaUrl(t.rel), sub), pos)
+        p.prepare()
+        p.playWhenReady = play
+        subAttachedUrl = sub?.url
+        applyTextParams(p, sub)
+    }
+
+    private fun pickSubtitle(sub: Subs.Track) {
+        val p = player ?: return
+        val t = tracks.getOrNull(index) ?: return
+        subActive = sub.id
+        subOn = true
+        subRecovered = false
+        saveSubPrefs()
+        applySubStyle()
+        applySubtitleItem(p, t, sub)
+        showHud("字幕：" + subLabel(sub)); hideHudSoon()
+    }
+
+    private fun loadSubtitles(t: Track) {
+        if (audioOnly) return
+        val gen = subGen
+        val srel = serverRel(t)
+        /* 1. 离线优先：已下载视频的本机 sidecar，不发任何网络请求 */
+        val local = localSubTracks(srel)
+        if (local.isNotEmpty()) {
+            subTracks = Subs.sortByPrefs(local, Subs.prefsFor(subLangPref))
+            if (subOn && subActive == null) subTracks.firstOrNull()?.let { pickSubtitle(it) }
+            return
+        }
+        if (srel.isEmpty() || base.isEmpty()) return
+        val langs = Uri.encode(Subs.prefsFor(subLangPref).joinToString(","))
+        val url = base + "/api/sub/list?libId=" + Uri.encode(t.libId) + "&rel=" + Uri.encode(srel) + "&langs=" + langs
+        val call = client?.newCall(authedBuilder(url).build()) ?: return
+        subCall = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { /* 静默降级：没有字幕也照常播 */ }
+            override fun onResponse(call: Call, response: Response) {
+                val body = try { response.use { if (!it.isSuccessful) "" else it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                if (body.isEmpty()) return
+                var list: List<Subs.Track> = emptyList()
+                var configured = false
+                try {
+                    val o = JSONObject(body)
+                    configured = o.optBoolean("configured", false)
+                    list = Subs.sortByPrefs(parseSubTracks(o.optJSONArray("subs"), base), Subs.prefsFor(subLangPref))
+                } catch (e: Exception) { return }
+                ui.post {
+                    if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
+                    subConfigured = configured
+                    subTracks = list
+                    if (list.isNotEmpty()) {
+                        if (subOn) pickSubtitle(list.first())
+                    } else if (subAuto && configured) {
+                        autoFetchSubtitle(t, gen)
+                    }
+                }
+            }
+        })
+    }
+
+    private fun autoFetchSubtitle(t: Track, gen: Int) {
+        val srel = serverRel(t)
+        if (!subAuto || !subConfigured || base.isEmpty() || srel.isEmpty()) return
+        val o = JSONObject().put("rel", srel).put("libId", t.libId).put("title", t.title)
+            .put("langs", JSONArray(Subs.prefsFor(subLangPref)))
+        val req = authedBuilder(base + "/api/sub/auto?libId=" + Uri.encode(t.libId))
+            .post(o.toString().toRequestBody(JSON_MEDIA)).build()
+        val call = client?.newCall(req) ?: return
+        subAutoCall = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {}
+            override fun onResponse(call: Call, response: Response) {
+                val body = try { response.use { if (!it.isSuccessful) "" else it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                if (body.isEmpty()) return
+                val sub = try {
+                    val o = JSONObject(body)
+                    if (!o.optBoolean("ok", false)) null else o.optJSONObject("sub")?.let { subTrackOf(it, base) }
+                } catch (e: Exception) { null }
+                if (sub == null) return
+                ui.post {
+                    if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
+                    if (subTracks.none { it.id == sub.id || it.url == sub.url }) {
+                        subTracks = Subs.sortByPrefs(subTracks + sub, Subs.prefsFor(subLangPref))
+                    }
+                    if (subOn) pickSubtitle(sub)
+                }
+            }
+        })
+    }
+
+    /* 手动搜索字幕：可改关键词，点结果下载并挂载 */
+    private fun showSubSearchPanel() {
+        val t = tracks.getOrNull(index) ?: return
+        val srel = serverRel(t)
+        if (base.isEmpty() || srel.isEmpty()) { toast("当前不可搜索字幕"); return }
+        val gen = subGen
+        val input = EditText(this).apply {
+            setText(Subs.searchHint(t.title, srel))
+            setTextColor(themePrimary()); setHintTextColor(themeSecondary())
+            textSize = 14f
+            setSingleLine(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = themeSolid(if (themeDark()) 0x1AFFFFFF else 0x0D000000, 8)
+        }
+        val status = TextView(this).apply {
+            setTextColor(themeSecondary()); textSize = 12f; setPadding(dp(2), dp(8), 0, 0)
+        }
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val langArr = JSONArray(Subs.prefsFor(subLangPref))
+
+        fun download(item: JSONObject) {
+            status.text = "下载中…"
+            val body = JSONObject().put("rel", srel).put("libId", t.libId)
+                .put("id", item.optString("id")).put("provider", item.optString("provider", "assrt"))
+                .put("langs", langArr).toString()
+            val req = authedBuilder(base + "/api/sub/download?libId=" + Uri.encode(t.libId))
+                .post(body.toRequestBody(JSON_MEDIA)).build()
+            client?.newCall(req)?.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    ui.post { if (gen == subGen) status.text = "下载失败，请稍后再试" }
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val text = try { response.use { it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                    val o = try { JSONObject(text) } catch (e: Exception) { null }
+                    val sub = if (o != null && o.optBoolean("ok", false)) o.optJSONObject("sub")?.let { subTrackOf(it, base) } else null
+                    ui.post {
+                        if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
+                        if (sub == null) {
+                            val msg = o?.optJSONObject("error")?.optString("message").orEmpty()
+                            status.text = if (msg.isNotEmpty()) msg else "下载失败，请稍后再试"
+                            return@post
+                        }
+                        subTracks = Subs.sortByPrefs(subTracks.filter { it.id != sub.id && it.url != sub.url } + sub, Subs.prefsFor(subLangPref))
+                        pickSubtitle(sub)
+                        closeSheetAnimated()
+                    }
+                }
+            })
+        }
+
+        fun render(arr: JSONArray?) {
+            results.removeAllViews()
+            if (arr == null || arr.length() == 0) {
+                status.text = "没有找到匹配的字幕，可以换个关键词再试"
+                return
+            }
+            status.text = "点一条字幕下载并应用"
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val title = item.optString("title")
+                val label = item.optString("label")
+                val fmt = item.optString("format").uppercase()
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    isClickable = true
+                    background = themeSolid(if (themeDark()) 0x14FFFFFF else 0x0A000000, 8)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+                    setOnClickListener { download(item) }
+                }
+                row.addView(TextView(this).apply {
+                    text = title.ifEmpty { "未命名字幕" }
+                    setTextColor(themePrimary()); textSize = 13f; maxLines = 2
+                })
+                row.addView(TextView(this).apply {
+                    text = listOf(label.ifEmpty { "未知语言" }, fmt).filter { it.isNotEmpty() }.joinToString(" · ")
+                    setTextColor(themeSecondary()); textSize = 11f; setPadding(0, dp(2), 0, 0)
+                })
+                results.addView(row)
+            }
+        }
+
+        fun doSearch() {
+            val q = input.text.toString().trim()
+            if (q.isEmpty()) { status.text = "请输入关键词"; return }
+            status.text = "搜索中…"
+            results.removeAllViews()
+            val body = JSONObject().put("rel", srel).put("libId", t.libId).put("q", q).put("langs", langArr).toString()
+            val req = authedBuilder(base + "/api/sub/search?libId=" + Uri.encode(t.libId))
+                .post(body.toRequestBody(JSON_MEDIA)).build()
+            try { subSearchCall?.cancel() } catch (e: Exception) {}
+            val call = client?.newCall(req)
+            subSearchCall = call
+            call?.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    ui.post { if (!call.isCanceled()) status.text = "搜索失败，请检查网络或字幕源配置" }
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val text = try { response.use { it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                    val o = try { JSONObject(text) } catch (e: Exception) { null }
+                    ui.post {
+                        if (call.isCanceled() || gen != subGen || isFinishing || isDestroyed) return@post
+                        if (o == null || !response.isSuccessful) {
+                            val msg = o?.optJSONObject("error")?.optString("message").orEmpty()
+                            status.text = if (msg.isNotEmpty()) msg else "搜索失败，请检查网络或字幕源配置"
+                            return@post
+                        }
+                        if (!o.optBoolean("configured", false)) {
+                            status.text = "服务端还没有配置字幕源，请管理员在设置里填写 Assrt Token"
+                            return@post
+                        }
+                        render(o.optJSONArray("results"))
+                    }
+                }
+            })
+        }
+
+        openPanel(0) {
+            addView(sheetTitle("搜索字幕"))
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val bar = LinearLayout(this@VideoPlayerActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            bar.addView(TextView(this@VideoPlayerActivity).apply {
+                text = "搜索"
+                setTextColor(if (themeDark()) 0xFF111827.toInt() else 0xFFFFFFFF.toInt())
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(18), dp(8), dp(18), dp(8))
+                background = themeSolid(themePrimary(), 8)
+                setOnClickListener { doSearch() }
+            })
+            bar.addView(TextView(this@VideoPlayerActivity).apply {
+                text = "恢复默认关键词"
+                setTextColor(themeSecondary()); textSize = 12f
+                setPadding(dp(14), dp(8), 0, dp(8))
+                setOnClickListener { input.setText(Subs.searchHint(t.title, srel)); doSearch() }
+            })
+            addView(bar)
+            addView(status)
+            addView(ScrollView(this@VideoPlayerActivity).apply {
+                isVerticalScrollBarEnabled = false
+                addView(results, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(280)))
+        }
+        /* 打开弹窗就按默认关键词搜一次，少点一步 */
+        ui.post { doSearch() }
     }
 
     /* 一行设置：标题在左，选项在右；放不下时单行左右滑动，不换行
@@ -1103,6 +1569,7 @@ class VideoPlayerActivity : Activity() {
     /* ── 播放 ── */
     private fun playIndex(i: Int, startMs: Long, auto: Boolean) {
         if (tracks.isEmpty()) return
+        stopSubtitleWork()
         /* 换集/换片前把横滑状态清干净：旧拖动不能把 seekTo 落到新播放器上，旧恢复回调也作废 */
         if (gesture == 4) gesture = -1    // 本次触摸剩余事件全部忽略，等下一次按下
         seekDragging = false
@@ -1115,16 +1582,39 @@ class VideoPlayerActivity : Activity() {
         titleView.text = t.title
         subView.text = if (t.sub.isNotEmpty()) t.sub + "  ·  " + (index + 1) + "/" + tracks.size else (index + 1).toString() + "/" + tracks.size
 
+        /* 已下载视频的本机字幕同步挂上：不用等网络，也避免起播后再重建一次 MediaItem */
+        var preSub: Subs.Track? = null
+        if (!audioOnly) {
+            val preLocal = localSubTracks(serverRel(t))
+            if (preLocal.isNotEmpty()) {
+                subTracks = Subs.sortByPrefs(preLocal, Subs.prefsFor(subLangPref))
+                if (subOn) {
+                    preSub = subTracks.firstOrNull()
+                    subActive = preSub?.id
+                    subAttachedUrl = preSub?.url
+                }
+            }
+        }
+
         val url = mediaUrl(t.rel)
-        val cookie = CookieManager.getInstance().getCookie(url) ?: ""
-        val ds = OkHttpDataSource.Factory(client!!).setDefaultRequestProperties(mapOf("Cookie" to cookie))
+        /* 字幕和视频共用这个 DataSource：即使视频走本机离线文件，服务端字幕也要带凭据。
+           Cookie 按服务端域名取（本机 127.0.0.1 的 Cookie 对服务端没用） */
+        val cookieUrl = if (url.startsWith("http://127.0.0.1")) base else url
+        val cookie = if (cookieUrl.isNotEmpty()) CookieManager.getInstance().getCookie(cookieUrl) ?: "" else ""
+        val dsProps = HashMap<String, String>()
+        if (cookie.isNotEmpty()) dsProps["Cookie"] = cookie
+        val tok = try { getSharedPreferences("fm", MODE_PRIVATE).getString("token", "").orEmpty() } catch (e: Exception) { "" }
+        if (tok.isNotEmpty()) dsProps["Authorization"] = "Bearer " + tok
+        val ds = OkHttpDataSource.Factory(client!!).setDefaultRequestProperties(dsProps)
+        val msf = DefaultMediaSourceFactory(ds).setSubtitleParserFactory(DefaultSubtitleParserFactory())
+        msf.experimentalParseSubtitlesDuringExtraction(true)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(30000, 120000, 5000, 10000)
             .build()
 
         player?.release()
         val p = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(ds))
+            .setMediaSourceFactory(msf)
             .setLoadControl(loadControl)
             .build()
         p.addListener(object : Player.Listener {
@@ -1156,7 +1646,21 @@ class VideoPlayerActivity : Activity() {
                 syncKeepScreenOn()
                 if (state == Player.STATE_ENDED) ui.post { onEnded() }
             }
+            override fun onCues(cueGroup: CueGroup) {
+                if (player !== p) return
+                if (!subOn || subActive == null || audioOnly || subAttachedUrl == null) subtitleOverlay.clear()
+                else subtitleOverlay.setCues(cueGroup.cues)
+            }
             override fun onPlayerError(error: PlaybackException) {
+                /* 字幕文件拉取失败不能把视频一起拖垮：去掉字幕原位置重试一次 */
+                if (player === p && subAttachedUrl != null && !subRecovered) {
+                    subRecovered = true
+                    Log.w("VideoPlayer", "subtitle failed, retry without subtitle")
+                    subAttachedUrl = null
+                    subtitleOverlay.clear()
+                    applySubtitleItem(p, t, null)
+                    return
+                }
                 Log.w("VideoPlayer", "error: " + error.errorCodeName + " " + (error.message ?: ""))
                 /* 断网/连不上服务器统一文案；其它错误也不暴露原生 code */
                 val net = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
@@ -1168,9 +1672,10 @@ class VideoPlayerActivity : Activity() {
         p.setVideoTextureView(tex)
         /* 后台自动下一集时窗口不可见，surface 挂不上：留标记，回前台由 reattachVideo 补挂 */
         if (!tex.isAvailable) videoDetached = true
-        p.setMediaItem(MediaItem.fromUri(url), startMs.coerceAtLeast(0))
+        p.setMediaItem(buildMediaItem(url, preSub), startMs.coerceAtLeast(0))
         p.setPlaybackSpeed(rate)
         p.prepare()
+        if (preSub != null) applyTextParams(p, preSub)
         /* playWhenReady 在部分机型上要等一次 play() 才真正落地，两个都设，避免打开后停在 0:00 */
         p.playWhenReady = auto
         if (auto) p.play() else p.pause()
@@ -1180,6 +1685,7 @@ class VideoPlayerActivity : Activity() {
         ui.post(ticker)
         publish()
         emit("track", trackJson())
+        loadSubtitles(t)
     }
 
     private fun setRate(r: Float) {
@@ -1567,6 +2073,7 @@ class VideoPlayerActivity : Activity() {
         ui.removeCallbacks(singleTapRunnable)
         ui.removeCallbacks(seekResumeClear)
         hideRunnable?.let { ui.removeCallbacks(it) }
+        stopSubtitleWork()
         player?.release()
         player = null
     }

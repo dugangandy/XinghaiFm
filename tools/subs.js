@@ -1,0 +1,711 @@
+/* ── subs.js · 字幕发现 / 编码转换 / 在线字幕源（Assrt） ────────────
+ *
+ *  纯逻辑 + provider，不直接碰 HTTP 路由和数据库连接：
+ *    - 字幕文件名解析：movie.zh-Hans.forced.srt → { base:'movie', lang:'zh-Hans', forced:true }
+ *    - 同目录同 stem 匹配、按语言偏好排序
+ *    - 文本规范化：UTF-8 / UTF-16 / GB18030 → UTF-8（Media3 字幕解析器只吃 UTF-8）
+ *    - 内置 zip 读取器（stored/deflate，不引第三方依赖；rar/7z 明确不支持）
+ *    - Assrt provider：搜索 / 详情 / 下载；出站请求复用 alist.js 的公网校验 + 固定 IP
+ *    - 下载缓存：<dataDir>/subs/<sha1(libId|rel)> 索引 + 内容文件
+ *    - Assrt token 走 AES-GCM 加密存 settings，读写接口永不回显明文
+ *
+ *  跑法：node --test test/subs.test.js
+ */
+'use strict';
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const DB = require('../db');
+const ALIST = require('./alist');
+
+const SUB_EXT = new Set(['srt', 'ass', 'ssa', 'vtt']);
+const MAX_SUB_BYTES = 4 * 1024 * 1024;      // 单条字幕/解包后体积上限
+const MAX_ARCHIVE_BYTES = 24 * 1024 * 1024; // 压缩包下载上限
+const ASSRT_HOST = 'https://api.assrt.net';
+const ASSRT_TIMEOUT = 10000;
+const CFG_KEY = 'subs:assrt:token';
+const DEFAULT_LANGS = ['zh-Hans', 'zh-Hant', 'zh', 'en'];
+
+function subError(code, message, status) {
+  const e = new Error(message || code);
+  e.code = code;
+  e.status = status || 500;
+  return e;
+}
+
+/* ── 语言标签 ── */
+const LANG = {
+  zh: 'zh', zho: 'zh', chi: 'zh', chinese: 'zh',
+  chs: 'zh-Hans', sc: 'zh-Hans', gb: 'zh-Hans', hans: 'zh-Hans', 'zh-cn': 'zh-Hans', 'zh-sg': 'zh-Hans', 'zh-hans': 'zh-Hans', zhcn: 'zh-Hans', simplified: 'zh-Hans',
+  cht: 'zh-Hant', tc: 'zh-Hant', big5: 'zh-Hant', hant: 'zh-Hant', 'zh-tw': 'zh-Hant', 'zh-hk': 'zh-Hant', 'zh-mo': 'zh-Hant', 'zh-hant': 'zh-Hant', zhtw: 'zh-Hant', traditional: 'zh-Hant',
+  en: 'en', eng: 'en', english: 'en',
+  ja: 'ja', jpn: 'ja', jp: 'ja', japanese: 'ja',
+  ko: 'ko', kor: 'ko', kr: 'ko', korean: 'ko',
+  fr: 'fr', fre: 'fr', fra: 'fr', french: 'fr',
+  de: 'de', ger: 'de', deu: 'de', german: 'de',
+  es: 'es', spa: 'es', spanish: 'es',
+  ru: 'ru', rus: 'ru', russian: 'ru'
+};
+const FLAGS = { forced: 'forced', foreign: 'forced', default: 'default', sdh: 'sdh', hi: 'sdh' };
+const REGIONS = { cn: 'CN', tw: 'TW', hk: 'HK', mo: 'MO', sg: 'SG' };
+const LABELS = {
+  'zh-Hans': '简体中文', 'zh-Hant': '繁體中文', zh: '中文',
+  en: 'English', ja: '日本語', ko: '한국어', fr: 'Français', de: 'Deutsch', es: 'Español', ru: 'Русский'
+};
+
+function normLang(l) {
+  const s = String(l || '').trim().toLowerCase();
+  if (!s) return '';
+  if (LANG[s]) return LANG[s];
+  if (s.indexOf('zh-') === 0) {
+    if (/hans|cn|sg/.test(s)) return 'zh-Hans';
+    if (/hant|tw|hk|mo/.test(s)) return 'zh-Hant';
+    return 'zh';
+  }
+  if (s.indexOf('-') > 0) {
+    const p = s.split('-')[0];
+    return LANG[p] || p;
+  }
+  return s;
+}
+
+function labelFor(lang) {
+  const l = normLang(lang);
+  if (LABELS[l]) return LABELS[l];
+  if (l.indexOf('zh') === 0) return '中文';
+  return l ? l.toUpperCase() : '未标注字幕';
+}
+
+/* 语言偏好排序：完全命中 < 同语种（zh-Hans 对 zh） < 不在偏好内 */
+function langRank(lang, prefs) {
+  const l = normLang(lang);
+  const list = Array.isArray(prefs) && prefs.length ? prefs : DEFAULT_LANGS;
+  if (!l) return 500;
+  /* 先全表找完全命中，再退而求其次找同语种：否则简中偏好会把繁中排到精确繁中之前 */
+  for (let i = 0; i < list.length; i++) {
+    if (normLang(list[i]) === l) return i * 10;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const p = normLang(list[i]);
+    if (p && l.split('-')[0] === p.split('-')[0]) return i * 10 + 5;
+  }
+  return 1000;
+}
+
+function extOf(name) {
+  const s = String(name || '');
+  const i = s.lastIndexOf('.');
+  if (i <= 0 || i === s.length - 1) return '';
+  return s.slice(i + 1).toLowerCase();
+}
+
+function tokensOf(stem) {
+  return String(stem || '').toLowerCase().split(/[._\s]+/).filter(Boolean);
+}
+
+/* 解析字幕文件名：返回 { name, ext, base, lang, forced, default, sdh }；
+   非字幕扩展名返回 null。base 是按分隔符切分后再拼回的同名主体（小写、空格分隔），
+   用来和视频文件名的主体比较。 */
+function parseSubName(name) {
+  const ext = extOf(name);
+  if (!SUB_EXT.has(ext)) return null;
+  const raw = String(name).slice(0, name.length - ext.length - 1);
+  const tokens = tokensOf(raw);
+  let i = tokens.length - 1;
+  let lang = '';
+  const flags = { forced: false, default: false, sdh: false };
+  while (i > 0) {
+    const t = tokens[i];
+    if (FLAGS[t]) { flags[FLAGS[t]] = true; i--; continue; }
+    if (REGIONS[t] && i - 1 > 0 && /^(zh|chi|zho)$/.test(tokens[i - 1])) {
+      if (!lang) lang = 'zh-' + REGIONS[t];
+      i -= 2; continue;
+    }
+    if (!lang && LANG[t]) { lang = LANG[t]; i--; continue; }
+    break;
+  }
+  return {
+    name: String(name), ext,
+    base: tokens.slice(0, i + 1).join(' '),
+    lang: lang || '',
+    forced: flags.forced, default: flags.default, sdh: flags.sdh
+  };
+}
+
+function videoBase(videoName) {
+  const ext = extOf(videoName);
+  const stem = ext ? String(videoName).slice(0, videoName.length - ext.length - 1) : String(videoName || '');
+  return tokensOf(stem).join(' ');
+}
+
+/* 从同目录文件名列表里挑出与视频同名的主体字幕 */
+function findLocalSubs(names, videoName) {
+  const vb = videoBase(videoName);
+  if (!vb) return [];
+  const out = [];
+  for (const name of (Array.isArray(names) ? names : [])) {
+    const p = parseSubName(name);
+    if (!p || p.base !== vb) continue;
+    out.push({
+      name: p.name, ext: p.ext, lang: p.lang, label: labelFor(p.lang),
+      forced: p.forced, default: p.default, sdh: p.sdh
+    });
+  }
+  out.sort(function (a, b) {
+    /* 有语言标记的排前面，default/forced 优先，再按名字稳定排序 */
+    return (b.lang ? 1 : 0) - (a.lang ? 1 : 0) ||
+      (b.default ? 1 : 0) - (a.default ? 1 : 0) ||
+      (b.forced ? 1 : 0) - (a.forced ? 1 : 0) ||
+      a.name.localeCompare(b.name);
+  });
+  return out;
+}
+
+/* 从视频相对路径推导搜索关键词：去扩展名、括号内容、清晰度/编码/集数标记 */
+function guessQuery(relOrName) {
+  let s = String(relOrName || '').replace(/\\/g, '/');
+  s = s.slice(s.lastIndexOf('/') + 1);
+  const ext = extOf(s);
+  if (ext && (SUB_EXT.has(ext) || ext.length <= 5)) s = s.slice(0, s.length - ext.length - 1);
+  s = s.replace(/[\[(【（][^\])】）]*[\])】）]/g, ' ');
+  s = s.replace(/[._]+/g, ' ');
+  s = s.replace(/\b(s\d{1,2}e\d{1,2}|ep?\d{1,3}|\d{3,4}p|2160p|1080p|720p|480p|4k|8k|bluray|blu-ray|web-?dl|webrip|hdtv|dvdrip|bdrip|remux|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts|flac|hdr|dovi|10bit|8bit|multi|chs|cht)\b/gi, ' ');
+  s = s.replace(/第\s*\d+\s*[集话期卷]/g, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
+}
+
+/* ── 编码规范化 ── */
+/* 返回 { text, encoding }；UTF-8 严格解码失败再退回 GB18030（覆盖 GBK/GB2312） */
+function decodeSubText(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (!b.length) return { text: '', encoding: 'empty' };
+  if (b.length > MAX_SUB_BYTES) throw subError('SUB_TOO_LARGE', '字幕文件过大', 413);
+  if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) {
+    return { text: b.subarray(3).toString('utf8').replace(/^\uFEFF/, ''), encoding: 'utf-8-bom' };
+  }
+  if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) {
+    return { text: new TextDecoder('utf-16le').decode(b.subarray(2)).replace(/^\uFEFF/, ''), encoding: 'utf-16le' };
+  }
+  if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) {
+    return { text: new TextDecoder('utf-16be').decode(b.subarray(2)).replace(/^\uFEFF/, ''), encoding: 'utf-16be' };
+  }
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/^\uFEFF/, ''), encoding: 'utf-8' };
+  } catch (e) {
+    try {
+      return { text: new TextDecoder('gb18030').decode(b).replace(/^\uFEFF/, ''), encoding: 'gb18030' };
+    } catch (e2) {
+      return { text: b.toString('utf8').replace(/^\uFEFF/, ''), encoding: 'utf-8-fallback' };
+    }
+  }
+}
+
+function normalizeSubText(buf) {
+  return Buffer.from(decodeSubText(buf).text, 'utf8');
+}
+
+/* ── zip 读取器（只读 central directory，stored/deflate） ── */
+function decodeZipName(raw, flags) {
+  if (flags & 0x800) return raw.toString('utf8');
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(raw); }
+  catch (e) { try { return new TextDecoder('gb18030').decode(raw); } catch (e2) { return raw.toString('latin1'); } }
+}
+
+function unzip(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (b.length < 22) throw subError('BAD_ARCHIVE', '压缩包格式无效', 422);
+  let eocd = -1;
+  const floor = Math.max(0, b.length - 22 - 65535);
+  for (let i = b.length - 22; i >= floor; i--) {
+    if (b.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw subError('BAD_ARCHIVE', '压缩包格式无效', 422);
+  const total = b.readUInt16LE(eocd + 10);
+  const cdOff = b.readUInt32LE(eocd + 16);
+  if (cdOff >= b.length) throw subError('BAD_ARCHIVE', '压缩包目录无效', 422);
+  const entries = [];
+  let p = cdOff;
+  for (let n = 0; n < total && p + 46 <= b.length; n++) {
+    if (b.readUInt32LE(p) !== 0x02014b50) break;
+    const flags = b.readUInt16LE(p + 8);
+    const method = b.readUInt16LE(p + 10);
+    const csize = b.readUInt32LE(p + 20);
+    const usize = b.readUInt32LE(p + 24);
+    const nlen = b.readUInt16LE(p + 28);
+    const elen = b.readUInt16LE(p + 30);
+    const clen = b.readUInt16LE(p + 32);
+    const lho = b.readUInt32LE(p + 42);
+    if (p + 46 + nlen > b.length) break;
+    const name = decodeZipName(b.subarray(p + 46, p + 46 + nlen), flags);
+    p += 46 + nlen + elen + clen;
+    if (csize === 0xFFFFFFFF || usize === 0xFFFFFFFF || lho === 0xFFFFFFFF) continue; // zip64 不支持
+    if (/\/$/.test(name) || /(^|\/)__MACOSX\//.test(name)) continue;
+    if (usize > MAX_SUB_BYTES || csize > MAX_SUB_BYTES) continue;
+    entries.push({ name, method, csize, lho });
+  }
+  const out = [];
+  for (const e of entries) {
+    if (e.lho + 30 > b.length || b.readUInt32LE(e.lho) !== 0x04034b50) continue;
+    const nlen = b.readUInt16LE(e.lho + 26);
+    const elen = b.readUInt16LE(e.lho + 28);
+    const start = e.lho + 30 + nlen + elen;
+    if (start + e.csize > b.length) continue;
+    const comp = b.subarray(start, start + e.csize);
+    let data;
+    try {
+      if (e.method === 0) data = Buffer.from(comp);
+      else if (e.method === 8) data = zlib.inflateRawSync(comp, { maxOutputLength: MAX_SUB_BYTES });
+      else continue;
+    } catch (err) { continue; }
+    if (data.length > MAX_SUB_BYTES) continue;
+    out.push({ name: e.name, data });
+  }
+  return out;
+}
+
+/* ── 配置（Assrt token，AES-GCM 加密存 settings，永不回显） ── */
+function readAssrtConfig(db) {
+  const raw = DB.getSetting(db, CFG_KEY, '');
+  if (!raw) return { token: '' };
+  const obj = ALIST.decryptCred(DB.secret(db), raw);
+  return { token: obj && typeof obj.token === 'string' ? obj.token : '' };
+}
+
+function saveAssrtConfig(db, token) {
+  const t = String(token == null ? '' : token).trim();
+  if (t.length > 300) throw subError('BAD_TOKEN', 'Token 过长', 400);
+  if (t) DB.setSetting(db, CFG_KEY, ALIST.encryptCred(DB.secret(db), { token: t }));
+  else DB.setSetting(db, CFG_KEY, '');
+  return { configured: !!t };
+}
+
+function assrtConfigured(db) {
+  return !!readAssrtConfig(db).token;
+}
+
+/* ── 出站二进制下载：公网校验 + DNS pin + 最多 2 次跳转，每次跳转都重新校验 ── */
+function fetchBinary(rawUrl, opts) {
+  const o = opts || {};
+  const maxBytes = o.maxBytes || MAX_SUB_BYTES;
+  const timeout = o.timeout || ASSRT_TIMEOUT;
+  let current = String(rawUrl || '');
+  let hop = 0;
+  function once(url) {
+    return ALIST.resolvePublicTarget(url).then(function (target) {
+      return new Promise(function (resolve, reject) {
+        const u = target.url;
+        const secure = u.protocol === 'https:';
+        const reqOpts = {
+          host: target.address,
+          port: Number(u.port) || (secure ? 443 : 80),
+          path: u.pathname + u.search,
+          method: 'GET',
+          headers: { host: u.host, 'accept-encoding': 'identity', 'user-agent': 'FM-Subs/1.0' },
+          timeout: timeout
+        };
+        if (secure && !net.isIP(u.hostname)) reqOpts.servername = u.hostname;
+        const req = (secure ? https : http).request(reqOpts, function (res) {
+          const status = res.statusCode || 0;
+          if (status >= 300 && status < 400 && res.headers.location) {
+            res.resume();
+            if (hop >= 2) return reject(subError('SUB_REDIRECT', '字幕源跳转过多', 502));
+            hop++;
+            let next;
+            try { next = new URL(String(res.headers.location), u).toString(); }
+            catch (e) { return reject(subError('SUB_REDIRECT', '字幕源跳转地址无效', 502)); }
+            return resolve({ redirect: next });
+          }
+          if (status !== 200) { res.resume(); return reject(subError('SUB_UPSTREAM', '字幕源返回 ' + status, 502)); }
+          const chunks = [];
+          let size = 0;
+          let done = false;
+          res.on('data', function (c) {
+            if (done) return;
+            size += c.length;
+            if (size > maxBytes) { done = true; res.destroy(); reject(subError('SUB_TOO_LARGE', '字幕文件过大', 413)); return; }
+            chunks.push(c);
+          });
+          res.on('end', function () { if (!done) resolve({ data: Buffer.concat(chunks) }); });
+          res.on('error', function (e) { if (!done) { done = true; reject(subError('SUB_UPSTREAM', (e && e.message) || '网络错误', 502)); } });
+        });
+        req.on('timeout', function () { req.destroy(subError('SUB_TIMEOUT', '字幕源超时', 504)); });
+        req.on('error', function (e) {
+          reject(e && e.code === 'SUB_TIMEOUT' ? e : subError('SUB_UPSTREAM', '字幕源不可达', 502));
+        });
+        req.end();
+      });
+    });
+  }
+  function step(url) {
+    return once(url).then(function (r) {
+      if (r.redirect) return step(r.redirect);
+      return r.data;
+    });
+  }
+  return step(current);
+}
+
+/* ── Assrt provider ── */
+function assrtGet(cfg, apiPath) {
+  const token = String((cfg && cfg.token) || '');
+  if (!token) return Promise.reject(subError('ASSRT_UNCONFIGURED', '未配置字幕源', 400));
+  return ALIST.requestJson({ host: ASSRT_HOST }, apiPath, null, {
+    method: 'GET', token: 'Bearer ' + token, timeout: ASSRT_TIMEOUT, maxBytes: 1024 * 1024,
+    acceptErrorStatus: true   /* 鉴权失败是 HTTP 400 + JSON status:20001，要读 body 才能给出准确提示 */
+  }).then(function (j) {
+    const st = Number(j && j.status);
+    if (st === 20001) throw subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
+    /* 30900 = 超出请求频率（20 次/分钟，按 token + IP 合计），assrt.net 返回 HTTP 509 */
+    if (st === 30900) throw subError('ASSRT_QUOTA', '字幕源请求过于频繁，请稍后再试', 429);
+    if (st !== 0) throw subError('ASSRT_ERROR', (j && (j.errmsg || j.message)) || '字幕源返回错误', 502);
+    return j;
+  }, function (e) {
+    const c = e && e.code;
+    if (c === 'ALIST_TIMEOUT') throw subError('ASSRT_TIMEOUT', '字幕源超时', 504);
+    if (c === 'ALIST_AUTH_FAILED') throw subError('ASSRT_AUTH', '字幕源 Token 无效', 502);
+    if (c === 'RATE_LIMIT' || c === 'ALIST_RATE_LIMIT') throw subError('ASSRT_QUOTA', '字幕源配额已用完', 429);
+    if (c === 'BAD_HOST') throw subError('ASSRT_BAD_HOST', '字幕源地址不可用', 502);
+    throw subError('ASSRT_UNREACHABLE', '字幕源暂时不可用', 502);
+  });
+}
+
+/* Assrt 的语言标记：langchs/langcht/langeng/langdou，兼容数组和 {langchs:true} 映射 */
+const ASSRT_LANG_TOKEN = {
+  chs: 'zh-Hans', sc: 'zh-Hans', gb: 'zh-Hans', hans: 'zh-Hans', cn: 'zh-Hans',
+  cht: 'zh-Hant', tc: 'zh-Hant', big5: 'zh-Hant', hant: 'zh-Hant', tw: 'zh-Hant', hk: 'zh-Hant',
+  eng: 'en', jpn: 'ja', jp: 'ja', kor: 'ko', kr: 'ko',
+  fra: 'fr', fre: 'fr', ger: 'de', deu: 'de', spa: 'es', rus: 'ru'
+};
+function assrtLangTokens(x) {
+  const out = [];
+  function push(v) {
+    if (Array.isArray(v)) v.forEach(function (t) { out.push(String(t || '').toLowerCase()); });
+    else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { if (v[k]) out.push(String(k).toLowerCase()); });
+  }
+  if (x && x.lang) push(x.lang.langlist);
+  if (x && x.m_langn) push(x.m_langn);
+  return out;
+}
+
+function assrtLang(x, fallback) {
+  const hit = [];
+  for (const t of assrtLangTokens(x)) {
+    const key = t.replace(/^lang/, '');
+    if (key === 'dou') continue;
+    const l = LANG[t] || ASSRT_LANG_TOKEN[key];
+    if (l) hit.push(l);
+  }
+  if (hit.length) {
+    /* 双语条目可能同时带 langeng/langchs/langdou：中文优先，简中优先于繁中 */
+    if (hit.indexOf('zh-Hans') >= 0) return 'zh-Hans';
+    if (hit.indexOf('zh-Hant') >= 0) return 'zh-Hant';
+    return hit[0];
+  }
+  const d = String((x && x.lang && x.lang.desc) || (x && x.m_lang) || fallback || '').replace(/&nbsp;/gi, ' ');
+  if (/简/.test(d)) return 'zh-Hans';
+  if (/繁/.test(d)) return 'zh-Hant';
+  if (/英|english/i.test(d)) return 'en';
+  if (/日|japanese|日本語/i.test(d)) return 'ja';
+  if (/韩|韓|korean/i.test(d)) return 'ko';
+  const l2 = normLang(d);
+  return l2 && l2.length <= 5 ? l2 : '';
+}
+
+/* 搜索结果的类型字段（新版给文本 subtype，旧版给数字 subtype + m_subtype 文本） */
+function assrtSubtype(x) {
+  const a = x && x.subtype != null ? String(x.subtype) : '';
+  const b = x && x.m_subtype != null ? String(x.m_subtype) : '';
+  return /^[0-9]+$/.test(a) ? (b || a) : (a || b);
+}
+
+/* 统一成规范字幕格式名；显示与过滤都用它 */
+function assrtFormat(x) {
+  const raw = assrtSubtype(x);
+  if (/subrip|srt/i.test(raw)) return 'srt';
+  if (/ssa/i.test(raw)) return 'ssa';
+  if (/ass/i.test(raw)) return 'ass';
+  if (/vtt|webvtt/i.test(raw)) return 'vtt';
+  if (/sup/i.test(raw)) return 'sup';
+  if (/vobsub|idx|sub/i.test(raw)) return 'sub';
+  const ext = extOf((x && (x.filename || x.sub_name)) || '');
+  return ext || raw.toLowerCase();
+}
+
+/* 搜索结果兼容旧版（fileid / sub_name / m_* / score / down_count）与新版（id / native_name / subtype / lang） */
+function assrtNormalizeSearch(s) {
+  const src = s || {};
+  const id = src.id != null && src.id !== '' ? src.id : src.fileid;
+  const lang = assrtLang(src);
+  const title = String(src.native_name || src.m_title || src.m_videoname || src.videoname || src.sub_name || src.filename || '');
+  const filename = String(src.filename || src.sub_name || '');
+  const score = Number(src.down_count || src.vote_score || src.score || 0) || 0;
+  return {
+    provider: 'assrt',
+    id: id == null ? '' : String(id),
+    title: title,
+    filename: filename,
+    lang: lang,
+    label: String((src.lang && src.lang.desc) || src.m_lang || labelFor(lang)).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim(),
+    format: assrtFormat(src),
+    score: score
+  };
+}
+
+function assrtSearch(cfg, opts) {
+  const o = opts || {};
+  const q = String(o.q || '').trim();
+  if (q.length < 2) return Promise.resolve([]);
+  const api = '/v1/sub/search?q=' + encodeURIComponent(q) + '&cnt=15&pos=0&is_file=1';
+  return assrtGet(cfg, api).then(function (j) {
+    const list = (j && j.sub && Array.isArray(j.sub.subs)) ? j.sub.subs : [];
+    return list.map(assrtNormalizeSearch).filter(function (x) { return x.id; });
+  });
+}
+
+function assrtDetail(cfg, id) {
+  return assrtGet(cfg, '/v1/sub/detail?id=' + encodeURIComponent(String(id || ''))).then(function (j) {
+    const subs = (j && j.sub && Array.isArray(j.sub.subs)) ? j.sub.subs : [];
+    return subs[0] || null;
+  });
+}
+
+/* 从详情里挑出可下载的字幕文件（直链优先，其次压缩包） */
+function assrtFiles(detail, langs) {
+  if (!detail) return [];
+  const list = [];
+  const lang = assrtLang(detail);
+  const base = langRank(lang, langs);
+  const files = Array.isArray(detail.filelist) ? detail.filelist : [];
+  files.forEach(function (f) {
+    const name = String((f && (f.f || f.name)) || '');
+    const url = String((f && f.url) || '');
+    if (!url) return;
+    const ext = extOf(name);
+    if (!SUB_EXT.has(ext)) return;
+    const p = parseSubName(name);
+    const fl = (p && p.lang) || lang;
+    list.push({
+      name: name, url: url, ext: ext, lang: fl,
+      rank: langRank(fl, langs),
+      archive: false
+    });
+  });
+  if (detail.url) {
+    const nm = String(detail.filename || '');
+    const ext = extOf(nm);
+    list.push({ name: nm, url: String(detail.url), ext: ext, lang: lang, rank: base + 50, archive: true });
+  }
+  list.sort(function (a, b) { return a.rank - b.rank; });
+  return list;
+}
+
+function pickFromArchive(entries, langs, preferredName) {
+  const cands = [];
+  for (const ent of entries) {
+    const nm = String(ent.name || '').replace(/\\/g, '/');
+    if (nm.indexOf('/') >= 0) continue;
+    const p = parseSubName(nm);
+    if (!p) continue;
+    let rank = langRank(p.lang, langs);
+    if (preferredName && nm.toLowerCase().indexOf(String(preferredName).toLowerCase()) >= 0) rank -= 2;
+    cands.push({ name: nm, ext: p.ext, lang: p.lang, rank: rank, data: ent.data });
+  }
+  cands.sort(function (a, b) { return a.rank - b.rank; });
+  return cands[0] || null;
+}
+
+/* 下载一条字幕（按 id）：详情 → 直链/压缩包 → 解包/解码 → UTF-8 文本 */
+function assrtFetch(cfg, opts) {
+  const o = opts || {};
+  const langs = Array.isArray(o.langs) && o.langs.length ? o.langs : DEFAULT_LANGS;
+  const preferred = o.query ? guessQuery(o.query) : '';
+  return assrtDetail(cfg, o.id).then(function (detail) {
+    if (!detail) throw subError('ASSRT_NOT_FOUND', '字幕不存在', 404);
+    const files = assrtFiles(detail, langs);
+    if (!files.length) throw subError('ASSRT_NO_FILE', '该字幕没有可下载的文件', 422);
+    let lastErr = null;
+    const tries = files.slice(0, 4);
+    let idx = 0;
+    function next() {
+      if (idx >= tries.length) return Promise.reject(lastErr || subError('ASSRT_NO_FILE', '字幕下载失败', 502));
+      const f = tries[idx++];
+      return fetchBinary(f.url, { maxBytes: MAX_ARCHIVE_BYTES, timeout: 15000 }).then(function (data) {
+        if (!data || !data.length) throw subError('ASSRT_EMPTY', '字幕文件为空', 502);
+        const isZip = data.length >= 4 && data[0] === 0x50 && data[1] === 0x4B && data[2] === 0x03 && data[3] === 0x04;
+        const isRar = data.length >= 4 && data[0] === 0x52 && data[1] === 0x61 && data[2] === 0x72 && data[3] === 0x21;
+        const is7z = data.length >= 6 && data[0] === 0x37 && data[1] === 0x7A && data[2] === 0xBC && data[3] === 0xAF;
+        if (isRar || is7z) throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕', 422);
+        if (isZip) {
+          const hit = pickFromArchive(unzip(data), langs, preferred);
+          if (!hit) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+          return { name: hit.name, ext: hit.ext, lang: hit.lang || f.lang, data: hit.data };
+        }
+        /* 直链本身就是字幕文件 */
+        const name = f.name || ('subtitle.' + (f.ext || 'srt'));
+        const p = parseSubName(name);
+        const ext = (p && p.ext) || extOf(name) || f.ext || 'srt';
+        if (!SUB_EXT.has(ext)) throw subError('ASSRT_NO_FILE', '不是支持的字幕格式', 422);
+        return { name: name, ext: ext, lang: (p && p.lang) || f.lang, data: data };
+      }).then(function (r) {
+        const dec = decodeSubText(r.data);
+        const lang = r.lang || '';
+        return {
+          provider: 'assrt', providerId: String(o.id), name: r.name, ext: r.ext,
+          lang: lang, label: labelFor(lang), text: dec.text
+        };
+      }).catch(function (e) {
+        lastErr = e;
+        if (e && e.code === 'UNSUPPORTED_ARCHIVE') return next();
+        return next();
+      });
+    }
+    return next();
+  });
+}
+
+const providers = {
+  assrt: { id: 'assrt', search: assrtSearch, fetch: assrtFetch }
+};
+
+function getProvider(id) {
+  return providers[String(id || 'assrt')] || null;
+}
+
+/* 搜索关键词相似度 + 语言偏好的排序 */
+function normText(s) {
+  return String(s || '').toLowerCase().replace(/[._\-\[\]()【】（）:：,，!！?？'"“”‘’·]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function rankCandidates(list, langs, q) {
+  const nq = normText(q);
+  const toks = nq.split(' ').filter(function (t) { return t.length > 1; });
+  return (Array.isArray(list) ? list : []).map(function (c) {
+    let score = langRank(c.lang, langs) * 10;
+    const nt = normText((c.title || '') + ' ' + (c.filename || ''));
+    if (nq && nt) {
+      if (nt.indexOf(nq) >= 0 || nq.indexOf(nt) >= 0) score -= 30;
+      else if (toks.length) {
+        let hit = 0;
+        for (const t of toks) if (nt.indexOf(t) >= 0) hit++;
+        score -= Math.round(20 * hit / toks.length);
+      }
+    }
+    score -= Math.min(15, Math.log10(1 + Math.max(0, Number(c.score) || 0)) * 5);
+    /* 播放器只吃文本字幕：SUP/VobSub 这类图片字幕排后，免得自动下载先浪费一次详情配额 */
+    if (c.format && !SUB_EXT.has(c.format)) score += 40;
+    return Object.assign({}, c, { rank: score });
+  }).sort(function (a, b) { return a.rank - b.rank; });
+}
+
+/* ── 下载缓存（<dataDir>/subs/index.json + 内容文件） ── */
+function cacheKey(libId, rel) {
+  return crypto.createHash('sha1').update(String(libId || '') + '|' + String(rel || '')).digest('hex');
+}
+
+function cacheFileName(entry) {
+  return crypto.createHash('sha1').update([entry.provider || '', entry.providerId || '', entry.name || '', entry.lang || ''].join('|')).digest('hex') + '.' + (entry.ext || 'srt');
+}
+
+async function readCacheIndex(dir) {
+  try {
+    const j = JSON.parse(await fsp.readFile(path.join(dir, 'index.json'), 'utf8'));
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : {};
+  } catch (e) { return {}; }
+}
+
+async function writeCacheIndex(dir, idx) {
+  await fsp.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, 'index.json.' + process.pid + '.tmp');
+  await fsp.writeFile(tmp, JSON.stringify(idx));
+  await fsp.rename(tmp, path.join(dir, 'index.json'));
+}
+
+async function listCached(dir, libId, rel) {
+  const idx = await readCacheIndex(dir);
+  const arr = idx[cacheKey(libId, rel)];
+  return Array.isArray(arr) ? arr.filter(function (e) { return e && e.file; }) : [];
+}
+
+async function putCached(dir, libId, rel, entry) {
+  const ext = SUB_EXT.has(entry.ext) ? entry.ext : 'srt';
+  const file = cacheFileName(Object.assign({}, entry, { ext: ext }));
+  const full = path.join(dir, file);
+  await fsp.mkdir(dir, { recursive: true });
+  const tmp = full + '.' + process.pid + '.tmp';
+  await fsp.writeFile(tmp, Buffer.from(String(entry.text || ''), 'utf8'));
+  await fsp.rename(tmp, full);
+  const idx = await readCacheIndex(dir);
+  const k = cacheKey(libId, rel);
+  const arr = (Array.isArray(idx[k]) ? idx[k] : []).filter(function (e) { return e && e.file !== file; });
+  const rec = {
+    provider: entry.provider || '', providerId: String(entry.providerId || ''),
+    name: entry.name || ('subtitle.' + ext), ext: ext,
+    lang: entry.lang || '', label: entry.label || labelFor(entry.lang),
+    file: file, fetchedAt: Date.now()
+  };
+  arr.unshift(rec);
+  idx[k] = arr.slice(0, 8);
+  await writeCacheIndex(dir, idx);
+  return rec;
+}
+
+/* ── 简单频率限制（内存，按用户/全局） ── */
+const rateBuckets = new Map();
+function allowRate(key, gapMs, maxInWindow, windowMs) {
+  const now = Date.now();
+  const b = rateBuckets.get(key) || { last: 0, hits: [] };
+  if (now - b.last < (gapMs || 0)) return false;
+  b.hits = b.hits.filter(function (t) { return now - t < (windowMs || 3600e3); });
+  if (b.hits.length >= (maxInWindow || 30)) return false;
+  b.last = now;
+  b.hits.push(now);
+  rateBuckets.set(key, b);
+  if (rateBuckets.size > 256) {
+    for (const [k, v] of rateBuckets) if (now - v.last > 3600e3) rateBuckets.delete(k);
+  }
+  return true;
+}
+
+function resetRate() { rateBuckets.clear(); }
+
+module.exports = {
+  SUB_EXT: SUB_EXT,
+  DEFAULT_LANGS: DEFAULT_LANGS,
+  MAX_SUB_BYTES: MAX_SUB_BYTES,
+  subError: subError,
+  normLang: normLang,
+  labelFor: labelFor,
+  langRank: langRank,
+  extOf: extOf,
+  parseSubName: parseSubName,
+  videoBase: videoBase,
+  findLocalSubs: findLocalSubs,
+  guessQuery: guessQuery,
+  decodeSubText: decodeSubText,
+  normalizeSubText: normalizeSubText,
+  unzip: unzip,
+  fetchBinary: fetchBinary,
+  readAssrtConfig: readAssrtConfig,
+  saveAssrtConfig: saveAssrtConfig,
+  assrtConfigured: assrtConfigured,
+  providers: providers,
+  getProvider: getProvider,
+  assrtSearch: assrtSearch,
+  assrtDetail: assrtDetail,
+  assrtLang: assrtLang,
+  assrtFormat: assrtFormat,
+  assrtNormalizeSearch: assrtNormalizeSearch,
+  assrtFetch: assrtFetch,
+  rankCandidates: rankCandidates,
+  cacheKey: cacheKey,
+  readCacheIndex: readCacheIndex,
+  listCached: listCached,
+  putCached: putCached,
+  allowRate: allowRate,
+  resetRate: resetRate
+};

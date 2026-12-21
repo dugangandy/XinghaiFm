@@ -376,7 +376,9 @@ class DownloadsActivity : Activity() {
                 .put("rel", Dl.localUrl(t.rel))
                 .put("id", t.rel)
                 .put("title", t.title)
-                .put("sub", t.album))
+                .put("sub", t.album)
+                .put("libId", t.libId)
+                .put("src", t.rel))
         }
         val i = Intent(this, VideoPlayerActivity::class.java)
         i.putExtra("list", arr.toString())

@@ -56,6 +56,8 @@ const { escHtml, safeNext } = require('./safe');
 const { createWatcher } = require('../watch');
 /* Alist/OpenList 网盘对接：只做元数据与直链解析，不代理媒体字节 */
 const ALIST = require('./alist');
+/* 字幕：同名发现 / 编码转换 / Assrt 在线源 / 服务端缓存 */
+const ASSUBS = require('./subs');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -389,7 +391,7 @@ function readSession(token) {
 /* 短期票据：带 uid，只能读该用户自己的库（<audio>/<img> 带不了请求头）。
    按用途分范围、不同寿命：封面图 10 分钟就够；媒体要覆盖单集时长——整本一个文件的有声书
    可能一两个小时，签太短会让中途拖动进度条直接 403。 */
-const TICKET_TTL = { cover: 10 * 60, media: 2 * 3600, alist: 2 * 3600 };
+const TICKET_TTL = { cover: 10 * 60, media: 2 * 3600, alist: 2 * 3600, sub: 2 * 3600 };
 function makeTicket(uid, scope, ver) {
   const exp = Math.floor(Date.now() / 1000) + (TICKET_TTL[scope] || TICKET_TTL.media);
   const payload = 't.' + exp + '.' + uid + '.' + scope + '.' + (Number(ver) || 0);
@@ -1087,6 +1089,105 @@ async function serveTc(req, res, name) {
   sendRangeFile(req, res, file, st);
 }
 
+/* ── 字幕：服务端缓存与路由辅助 ───────────────────────────────
+ * 缓存目录和 tc/ 一样放在数据库旁边（fm.db 同级 subs/），不往用户媒体目录写东西。
+ * 字幕文件不进扫描结果（MEDIA_EXT 里没有 srt/ass），只有播放时按需列同目录。 */
+function subsDir() {
+  return path.join(path.dirname(dataFilePath()), 'subs');
+}
+
+/* 字幕相对路径只允许普通段：不接受绝对路径、..、空段、NUL */
+function cleanSubRel(v) {
+  const rel = String(v || '').replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  if (!rel || rel.length > 1000 || rel.indexOf('\0') >= 0 || rel.startsWith('/')) throw new Error('bad rel');
+  const segs = rel.split('/');
+  if (segs.some(function (s) { return !s || s === '.' || s === '..'; })) throw new Error('bad rel');
+  return rel;
+}
+
+function subFileUrl(libId, rel) {
+  return '/api/sub/file?libId=' + encodeURIComponent(libId || '') + '&rel=' + encodeURIComponent(rel);
+}
+
+function subCacheJson(libId, c) {
+  return {
+    id: 'cache:' + c.file, name: c.name, ext: c.ext, lang: c.lang || '',
+    label: c.label || ASSUBS.labelFor(c.lang), source: 'cache', provider: c.provider || '',
+    url: '/api/sub/file?libId=' + encodeURIComponent(libId || '') + '&src=cache&f=' + encodeURIComponent(c.file)
+  };
+}
+
+function subLabelDesc(f) {
+  return {
+    id: 'local:' + f.rel, name: f.name, ext: f.ext, lang: f.lang || '',
+    label: f.label || ASSUBS.labelFor(f.lang), source: 'local',
+    forced: !!f.forced, default: !!f.default, url: subFileUrl(f.libId, f.rel)
+  };
+}
+
+function sendSubFile(res, name, text) {
+  const ext = ASSUBS.extOf(name);
+  const ct = ext === 'vtt' ? 'text/vtt; charset=utf-8'
+    : ((ext === 'ass' || ext === 'ssa') ? 'text/x-ssa; charset=utf-8' : 'application/x-subrip; charset=utf-8');
+  return send(res, 200, String(text || ''), { 'content-type': ct, 'cache-control': 'no-store' });
+}
+
+function subFail(res, e) {
+  const code = (e && e.code) || 'SUB_ERROR';
+  const status = (e && e.status) || 502;
+  const msg = (e && e.message) || '字幕服务暂不可用';
+  return send(res, status, JSON.stringify({ error: { code: code, message: msg } }),
+    { 'content-type': 'application/json; charset=utf-8' });
+}
+
+/* 网盘库字幕目录列表：60 秒缓存，避免同目录连播每集都打一次网盘 API */
+const alistSubDirCache = new Map();
+/* 同一条视频的自动下载请求只跑一份，并发进来一起等结果，别重复消耗字幕源配额 */
+const subAutoInflight = new Map();
+async function alistSubNames(lib, dirRel) {
+  const cfg = ALIST.readConfig(db, alistOwnerId(lib));
+  if (!cfg) return [];
+  const base = String(cfg.base || lib.basePath || '/');
+  const dirPath = ALIST.joinPath(base, dirRel === '.' ? '' : dirRel);
+  const ck = alistOwnerId(lib) + '|' + dirPath;
+  const hit = alistSubDirCache.get(ck);
+  if (hit && Date.now() - hit.at < 60000) return hit.names;
+  const r = await ALIST.withToken(cfg, {}, function (token) { return ALIST.listDir(cfg, token, dirPath, {}); });
+  const names = (r.items || []).filter(function (x) { return x && !x.is_dir && x.name; }).map(function (x) { return String(x.name); });
+  alistSubDirCache.set(ck, { at: Date.now(), names: names });
+  if (alistSubDirCache.size > 128) {
+    const now = Date.now();
+    for (const [k, v] of alistSubDirCache) if (now - v.at > 60000) alistSubDirCache.delete(k);
+  }
+  return names;
+}
+
+/* 同目录同名发现：本地库读盘，网盘库列目录 */
+async function discoverLocalSubs(lib, dirRel, videoName) {
+  const names = [];
+  if (lib.type === 'alist') {
+    try { (await alistSubNames(lib, dirRel)).forEach(function (n) { names.push(n); }); } catch (e) {}
+  } else {
+    try {
+      const dirAbs = dirRel === '.' ? path.normalize(lib.path) : inside(lib.path, dirRel);
+      const ents = await fsp.readdir(dirAbs, { withFileTypes: true });
+      ents.forEach(function (x) { if (x.isFile()) names.push(x.name); });
+    } catch (e) {}
+  }
+  return ASSUBS.findLocalSubs(names, videoName).map(function (f) {
+    return Object.assign({ libId: lib.id, rel: (dirRel === '.' ? '' : dirRel + '/') + f.name }, f);
+  });
+}
+
+/* 缓存目录里的文件读取（路径二次确认只在 subs/ 下） */
+function subCachePath(file) {
+  if (!/^[a-f0-9]{40}\.(srt|ass|ssa|vtt)$/.test(String(file || ''))) return '';
+  const dir = subsDir();
+  const full = path.join(dir, file);
+  if (path.dirname(path.normalize(full)) !== path.normalize(dir)) return '';
+  return full;
+}
+
 /* ── 安卓在线更新：扫描 out/ 下的 APK ─────────────────────────
  * 手机连的就是这台机器，没必要再引第三方更新服务：npm run dist:apk 的产物留在 out/，
  * 这里按版本号挑最新的那个发出去。文件名白名单同时用于版本发现和下载，
@@ -1360,7 +1461,9 @@ const server = http.createServer(async function (req, res) {
       /* 转码缓存也是媒体，用同一张 media 票据（<audio>/<video> 带不了 Authorization 头） */
       const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0)
         ? 'media'
-        : (p.indexOf('/api/cover/') === 0 ? 'cover' : (p === '/api/alist/raw' ? 'alist' : ''));
+        : (p.indexOf('/api/cover/') === 0 ? 'cover'
+          : (p === '/api/alist/raw' ? 'alist'
+            : ((p === '/api/sub/file' || p.indexOf('/api/sub/file/') === 0) ? 'sub' : '')));
       if (scope === 'alist') {
         /* Alist 票据额外绑定 libId + rel：一张票只能换一集 */
         ticket = readAlistTicket(u.searchParams.get('t'), u.searchParams.get('libId'), u.searchParams.get('rel'));
@@ -1400,7 +1503,7 @@ const server = http.createServer(async function (req, res) {
        只有桌面端（fm://app + Bearer，没有 cookie）才需要换票据 */
     if (NO_AUTH || viaCookie) return json(res, { t: '', exp: 0, cookie: true });
     const want = u.searchParams.get('scope');
-    const scope = want === 'cover' ? 'cover' : (want === 'alist' ? 'alist' : 'media');
+    const scope = want === 'cover' ? 'cover' : (want === 'alist' ? 'alist' : (want === 'sub' ? 'sub' : 'media'));
     const exp = Math.floor(Date.now() / 1000) + TICKET_TTL[scope];
     if (scope === 'alist') {
       const t = makeAlistTicket(uid, u.searchParams.get('libId'), u.searchParams.get('rel'), me ? me.token_version : 0);
@@ -2094,6 +2197,188 @@ const server = http.createServer(async function (req, res) {
     if (!dir) return send(res, 400, 'missing dir');
     await covers.removeCover(lib.path, dir, { coverDir: coverDir });
     return json(res, { ok: true });
+  }
+
+  /* ── 字幕：同名发现 / 服务端缓存 / Assrt 在线获取 ──────────────
+     list/file 给播放器按需调用（不经过扫描快照，字幕永远不混进曲目列表）；
+     search/download/auto 给播放器面板和自动下载用。 */
+  if (p === '/api/sub/list') {
+    const lib = reqLib(uid, req, u);
+    if (!lib) return send(res, 404, 'server mode off');
+    let rel;
+    try { rel = cleanSubRel(u.searchParams.get('rel')); } catch (e) { return send(res, 400, 'bad rel'); }
+    const videoName = path.posix.basename(rel);
+    const dirRel = path.posix.dirname(rel);
+    const out = [];
+    try {
+      const cached = await ASSUBS.listCached(subsDir(), lib.id, rel);
+      cached.forEach(function (c) { out.push(subCacheJson(lib.id, c)); });
+    } catch (e) {}
+    try {
+      (await discoverLocalSubs(lib, dirRel, videoName)).forEach(function (f) { out.push(subLabelDesc(f)); });
+    } catch (e) {}
+    const langs = String(u.searchParams.get('langs') || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    out.sort(function (a, b) {
+      return ASSUBS.langRank(a.lang, langs) - ASSUBS.langRank(b.lang, langs) ||
+        (a.source === 'local' ? 0 : 1) - (b.source === 'local' ? 0 : 1);
+    });
+    return json(res, { subs: out, configured: ASSUBS.assrtConfigured(db) });
+  }
+
+  if (p === '/api/sub/file') {
+    const lib = reqLib(uid, req, u);
+    if (!lib) return send(res, 404, 'server mode off');
+    const src = String(u.searchParams.get('src') || '');
+    if (src === 'cache') {
+      const full = subCachePath(u.searchParams.get('f'));
+      if (!full) return send(res, 404, 'not found');
+      let text;
+      try { text = await fsp.readFile(full, 'utf8'); } catch (e) { return send(res, 404, 'not found'); }
+      return sendSubFile(res, full, text);
+    }
+    let rel;
+    try { rel = cleanSubRel(u.searchParams.get('rel')); } catch (e) { return send(res, 400, 'bad rel'); }
+    const ext = ASSUBS.extOf(rel);
+    if (!ASSUBS.SUB_EXT.has(ext)) return send(res, 404, 'not found');
+    if (lib.type === 'alist') {
+      try {
+        const cfg = ALIST.readConfig(db, alistOwnerId(lib));
+        if (!cfg) return send(res, 502, 'alist not configured');
+        const base = String(cfg.base || lib.basePath || '/');
+        const safe = ALIST.normalizeRel(rel);
+        const r = await ALIST.withToken(cfg, {}, function (token) {
+          return ALIST.getFile(cfg, token, ALIST.joinPath(base, safe), {});
+        });
+        const data = await ASSUBS.fetchBinary(r.rawUrl, { maxBytes: ASSUBS.MAX_SUB_BYTES, timeout: 10000 });
+        return sendSubFile(res, rel, ASSUBS.decodeSubText(data).text);
+      } catch (e) {
+        return send(res, (e && e.status) || 502, 'subtitle fetch failed');
+      }
+    }
+    let full;
+    try { full = inside(lib.path, rel); } catch (e) { return send(res, 403, 'forbidden'); }
+    let st;
+    try { st = await fsp.stat(full); } catch (e) { return send(res, 404, 'not found'); }
+    if (!st.isFile()) return send(res, 404, 'not found');
+    if (st.size > ASSUBS.MAX_SUB_BYTES) return send(res, 413, 'too large');
+    let data;
+    try { data = await fsp.readFile(full); } catch (e) { return send(res, 404, 'not found'); }
+    return sendSubFile(res, rel, ASSUBS.decodeSubText(data).text);
+  }
+
+  if (p === '/api/sub/search' || p === '/api/sub/download' || p === '/api/sub/auto') {
+    if (req.method !== 'POST') return send(res, 405, 'POST only');
+    const body = await readBody(req, 16 * 1024);
+    if (body === null) { req.destroy(); return; }
+    let b;
+    try { b = JSON.parse(body || '{}') || {}; } catch (e) { return send(res, 400, 'bad json'); }
+    if (!writeAllowed(ip, 5, 'sub')) return send(res, 429, 'too many requests');
+    const lib = reqLib(uid, req, u);
+    if (!lib) return send(res, 404, 'server mode off');
+    let rel = '';
+    if (b.rel != null) {
+      try { rel = cleanSubRel(b.rel); } catch (e) { return send(res, 400, 'bad rel'); }
+    }
+    const cfg = ASSUBS.readAssrtConfig(db);
+    const langs = Array.isArray(b.langs) && b.langs.length
+      ? b.langs.map(String).slice(0, 4) : ASSUBS.DEFAULT_LANGS;
+
+    if (p === '/api/sub/search') {
+      if (!cfg.token) return json(res, { configured: false, results: [] });
+      if (!ASSUBS.allowRate('search:' + uid, 1200, 20, 10 * 60e3)) {
+        return subFail(res, ASSUBS.subError('SUB_RATE', '字幕搜索太频繁，请稍后再试', 429));
+      }
+      const q = String(b.q || ASSUBS.guessQuery(rel)).trim();
+      try {
+        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs });
+        const ranked = ASSUBS.rankCandidates(raw, langs, q).slice(0, 12);
+        return json(res, {
+          configured: true,
+          results: ranked.map(function (c) {
+            return {
+              id: c.id, provider: c.provider, title: c.title, filename: c.filename || '',
+              lang: c.lang || '', label: c.label || ASSUBS.labelFor(c.lang),
+              format: c.format || '', score: c.score || 0
+            };
+          })
+        });
+      } catch (e) { return subFail(res, e); }
+    }
+
+    if (p === '/api/sub/download') {
+      if (!rel) return send(res, 400, 'missing rel');
+      if (!cfg.token) return subFail(res, ASSUBS.subError('ASSRT_UNCONFIGURED', '未配置字幕源', 400));
+      if (!ASSUBS.allowRate('fetch:' + uid, 800, 30, 10 * 60e3)) {
+        return subFail(res, ASSUBS.subError('SUB_RATE', '字幕下载太频繁，请稍后再试', 429));
+      }
+      try {
+        const got = await ASSUBS.getProvider(b.provider || 'assrt').fetch(cfg, {
+          id: b.id, langs: langs, query: rel
+        });
+        const rec = await ASSUBS.putCached(subsDir(), lib.id, rel, got);
+        return json(res, { ok: true, sub: subCacheJson(lib.id, rec) });
+      } catch (e) { return subFail(res, e); }
+    }
+
+    /* /api/sub/auto：先看该视频已缓存，没有就用片名搜索并自动挑最匹配的一条下载 */
+    if (!rel) return send(res, 400, 'missing rel');
+    try {
+      if (!b.force) {
+        const cached = await ASSUBS.listCached(subsDir(), lib.id, rel);
+        if (cached.length) return json(res, { ok: true, cached: true, sub: subCacheJson(lib.id, cached[0]) });
+      }
+    } catch (e) {}
+    if (!cfg.token) return json(res, { ok: false, code: 'ASSRT_UNCONFIGURED', message: '未配置字幕源' });
+    if (!ASSUBS.allowRate('auto:' + uid, 1200, 20, 10 * 60e3)) {
+      return json(res, { ok: false, code: 'SUB_RATE', message: '字幕搜索太频繁，请稍后再试' });
+    }
+    const key = ASSUBS.cacheKey(lib.id, rel);
+    let task = subAutoInflight.get(key);
+    if (!task) {
+      task = (async function () {
+        const q = ASSUBS.guessQuery(String(b.title || '').trim() || rel) || ASSUBS.guessQuery(rel);
+        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs });
+        const ranked = ASSUBS.rankCandidates(raw, langs, q);
+        if (!ranked.length) throw ASSUBS.subError('ASSRT_NOT_FOUND', '没有找到匹配的字幕', 404);
+        let lastErr = null;
+        for (const c of ranked.slice(0, 3)) {
+          try {
+            const got = await ASSUBS.getProvider(c.provider || 'assrt').fetch(cfg, {
+              id: c.id, langs: langs, query: rel
+            });
+            const rec = await ASSUBS.putCached(subsDir(), lib.id, rel, got);
+            return { ok: true, cached: false, sub: subCacheJson(lib.id, rec) };
+          } catch (e) { lastErr = e; }
+        }
+        throw lastErr || ASSUBS.subError('ASSRT_NO_FILE', '字幕下载失败', 502);
+      })();
+      task = task.finally(function () { subAutoInflight.delete(key); });
+      subAutoInflight.set(key, task);
+    }
+    try {
+      return json(res, await task);
+    } catch (e) {
+      return json(res, { ok: false, code: (e && e.code) || 'SUB_ERROR', message: (e && e.message) || '字幕获取失败' });
+    }
+  }
+
+  /* 字幕源配置（Assrt token）：和 /api/alist/config 同一套管理员闸门，永不回显凭据 */
+  if (p === '/api/subs/config') {
+    if (NO_AUTH) return send(res, 403, '--no-auth 免密模式不支持字幕源配置');
+    if (!me || me.role !== 'admin') return send(res, 403, '只有管理员可以配置字幕源');
+    if (req.method === 'GET') {
+      return json(res, { configured: ASSUBS.assrtConfigured(db), provider: 'assrt' });
+    }
+    if (req.method !== 'POST') return send(res, 405, 'GET or POST only');
+    if (!writeAllowed(ip, 5, 'subs')) return send(res, 429, 'too many requests');
+    const body = await readBody(req, 8 * 1024);
+    if (body === null) { req.destroy(); return; }
+    let b;
+    try { b = JSON.parse(body || '{}') || {}; } catch (e) { return send(res, 400, 'bad json'); }
+    try {
+      const r = ASSUBS.saveAssrtConfig(db, b.token || '');
+      return json(res, { configured: r.configured, provider: 'assrt' });
+    } catch (e) { return send(res, 400, (e && e.message) || 'bad token'); }
   }
 
   if (p.indexOf('/api/media/') === 0) {

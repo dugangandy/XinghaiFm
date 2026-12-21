@@ -163,7 +163,7 @@ function requestJson(cfg, apiPath, payload, opts) {
           let parsed = null;
           try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
           catch (e) { return fail(alistError('ALIST_BAD_RESPONSE', '响应不是 JSON', 502)); }
-          if (status >= 400) return fail(mapUpstream(status, parsed));
+          if (status >= 400 && !o.acceptErrorStatus) return fail(mapUpstream(status, parsed));
           settled = true;
           resolve(parsed);
         });

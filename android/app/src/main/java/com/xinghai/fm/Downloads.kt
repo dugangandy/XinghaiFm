@@ -21,8 +21,10 @@ import android.os.Looper
 import android.webkit.CookieManager
 import android.widget.Toast
 import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -482,6 +484,8 @@ object Dl {
             }
             failed.remove(it.rel)
             states.remove(it.rel)
+            /* 视频下完了顺手把字幕也带下来（离线播放用），失败不影响视频本身 */
+            httpWorkers.execute { runCatching { fetchSubs(base, it) } }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (cancelled.remove(it.rel)) {
@@ -559,6 +563,7 @@ object Dl {
             }
             runCatching { fileFor(it).delete() }
             runCatching { partOf(it).delete() }
+            runCatching { subEntries(it).forEach { s -> s.file.delete() } }
         }
         /* 在途任务还没进索引：只打取消标记，完成时自己删文件和 .part */
         if (it != null) states.remove(rel)
@@ -613,6 +618,7 @@ object Dl {
         for (x in gone) {
             runCatching { fileFor(x).delete() }
             runCatching { partOf(x).delete() }
+            runCatching { subEntries(x).forEach { s -> s.file.delete() } }
         }
         if (gone.isNotEmpty() || pausedGone.isNotEmpty()) notifyChange()
         return gone.size
@@ -669,6 +675,87 @@ object Dl {
         return "http://127.0.0.1:" + port + "/dl/" + pathToken + "/" + URLEncoder.encode(keyOf(currentUid(), rel), "UTF-8")
     }
 
+    /* ── 离线字幕 sidecar ─────────────────────────────────────
+       和视频同目录：<sha1(rel)>.<lang>.<ext>（如 abc123.zh-Hans.srt），UTF-8 已由服务端规范化。
+       索引结构不动，旧版本/旧记录照样能读。 */
+    data class SubEntry(val lang: String, val ext: String, val file: File)
+
+    fun subEntries(it: Item): List<SubEntry> {
+        val dir = fileFor(it).parentFile ?: return emptyList()
+        val base = sha1(it.rel) + "."
+        val out = ArrayList<SubEntry>()
+        try {
+            dir.listFiles()?.forEach { sf ->
+                val n = sf.name
+                if (!sf.isFile || !n.startsWith(base)) return@forEach
+                val rest = n.substring(base.length)
+                val ext = Subs.extOf(rest)
+                if (!Subs.SUB_EXT.contains(ext)) return@forEach
+                val lang = rest.substring(0, rest.length - ext.length - 1)
+                if (lang.isEmpty() || lang.contains('.')) return@forEach
+                out.add(SubEntry(lang, ext, sf))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    /* 已下载视频在本机有哪些字幕（离线播放/切轨用） */
+    fun localSubs(rel: String): List<SubEntry> {
+        if (rel.isEmpty()) return emptyList()
+        val it = synchronized(lock) { items[keyOf(currentUid(), rel)] } ?: return emptyList()
+        return subEntries(it)
+    }
+
+    fun localSubUrl(rel: String, lang: String, ext: String): String {
+        if (port == 0) return ""
+        val key = keyOf(currentUid(), rel) + "|" + Subs.safeLangTag(lang) + "." + ext
+        return "http://127.0.0.1:" + port + "/dls/" + pathToken + "/" + URLEncoder.encode(key, "UTF-8")
+    }
+
+    private fun saveSub(it: Item, lang: String, ext: String, bytes: ByteArray): Boolean {
+        if (!Subs.SUB_EXT.contains(ext) || bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return false
+        val dir = fileFor(it).parentFile ?: return false
+        return try {
+            dir.mkdirs()
+            val f = File(dir, sha1(it.rel) + "." + Subs.safeLangTag(lang) + "." + ext)
+            val tmp = File(dir, f.name + ".part")
+            tmp.writeBytes(bytes)
+            if (f.exists()) f.delete()
+            if (!tmp.renameTo(f)) { tmp.copyTo(f, true); tmp.delete() }
+            true
+        } catch (e: Exception) { false }
+    }
+
+    /* 下载视频完成后尽力而为：同目录同名/已缓存字幕优先，没有就按片名自动搜一条。 */
+    private fun fetchSubs(base: String, it: Item) {
+        if (base.isEmpty() || !Subs.isVideoExt(it.ext)) return
+        if (subEntries(it).isNotEmpty()) return
+        val pref = try {
+            appCtx?.getSharedPreferences("fm", Context.MODE_PRIVATE)?.getString("subLang", "zh").orEmpty()
+        } catch (e: Exception) { "" }
+        val prefs = Subs.prefsFor(pref.ifEmpty { "zh" })
+        val libQ = if (it.libId.isEmpty()) "" else "&libId=" + Uri.encode(it.libId)
+        val langsQ = "&langs=" + Uri.encode(prefs.joinToString(","))
+        var subs: List<Subs.Track> = emptyList()
+        val list = apiGet(base, "/api/sub/list?rel=" + Uri.encode(it.rel) + libQ + langsQ)
+        if (list != null) subs = parseSubTracks(list.optJSONArray("subs"), base)
+        if (subs.isEmpty()) {
+            val body = JSONObject().put("rel", it.rel).put("libId", it.libId)
+                .put("title", it.title).put("langs", JSONArray(prefs)).toString()
+            val auto = apiPost(base, "/api/sub/auto?libId=" + Uri.encode(it.libId), body)
+            if (auto != null && auto.optBoolean("ok", false)) {
+                auto.optJSONObject("sub")?.let { subs = listOf(subTrackOf(it, base)) }
+            }
+        }
+        if (subs.isEmpty()) return
+        var saved = 0
+        for (s in Subs.sortByPrefs(subs, prefs)) {
+            if (saved >= 2) break
+            val bytes = apiGetBytes(base, s.url) ?: continue
+            if (saveSub(it, s.lang.ifEmpty { "und" }, s.ext, bytes)) saved++
+        }
+    }
+
     private fun startServer() {
         pathToken = UUID.randomUUID().toString().replace("-", "").substring(0, 16)
         try {
@@ -705,16 +792,48 @@ object Dl {
             }
             val out = s.getOutputStream()
             val path = parts[1].substringBefore('?')
-            val prefix = "/dl/" + pathToken + "/"
-            if (!path.startsWith(prefix)) { writeStatus(out, 403, "forbidden"); return }
-            val key = try { URLDecoder.decode(path.substring(prefix.length), "UTF-8") } catch (e: Exception) { "" }
+            /* /dl/ 视频，/dls/ 离线字幕 sidecar；两套都只认当前登录用户 */
+            val subPrefix = "/dls/" + pathToken + "/"
+            val vidPrefix = "/dl/" + pathToken + "/"
+            val isSub = path.startsWith(subPrefix)
+            if (!isSub && !path.startsWith(vidPrefix)) { writeStatus(out, 403, "forbidden"); return }
+            val key = try { URLDecoder.decode(path.substring((if (isSub) subPrefix else vidPrefix).length), "UTF-8") } catch (e: Exception) { "" }
             val sep = key.indexOf('|')
             if (sep <= 0) { writeStatus(out, 404, "not found"); return }
             /* 只给当前登录用户放行，换账号后旧会话地址也拿不到别人下好的文件 */
             if (key.substring(0, sep) != currentUid()) { writeStatus(out, 403, "forbidden"); return }
-            val it = synchronized(lock) { items[key] }
+            var subName = ""
+            val it: Item?
+            if (isSub) {
+                val rest = key.substring(sep + 1)
+                val sp = rest.lastIndexOf('|')
+                if (sp <= 0) { writeStatus(out, 404, "not found"); return }
+                subName = rest.substring(sp + 1)
+                val rel = rest.substring(0, sp)
+                it = synchronized(lock) { items[keyOf(currentUid(), rel)] }
+            } else {
+                it = synchronized(lock) { items[key] }
+            }
             if (it == null) { writeStatus(out, 404, "not found"); return }
-            val f = fileFor(it)
+            val f: File
+            val mime: String
+            if (isSub) {
+                val ext = Subs.extOf(subName)
+                val lang = if (subName.contains('.')) subName.substringBeforeLast('.') else ""
+                if (!Subs.SUB_EXT.contains(ext) || lang.isEmpty() ||
+                    lang.contains('.') || lang.contains('/') || lang.contains('\\')) {
+                    writeStatus(out, 404, "not found"); return
+                }
+                f = File(fileFor(it).parentFile, sha1(it.rel) + "." + lang + "." + ext)
+                mime = when (ext) {
+                    "vtt" -> "text/vtt; charset=utf-8"
+                    "ass", "ssa" -> "text/x-ssa; charset=utf-8"
+                    else -> "application/x-subrip; charset=utf-8"
+                }
+            } else {
+                f = fileFor(it)
+                mime = mimeOf(it.ext)
+            }
             if (!f.exists()) { writeStatus(out, 404, "missing"); return }
 
             val total = f.length()
@@ -757,7 +876,7 @@ object Dl {
             val length = if (partial) end - start + 1 else total
             val head = StringBuilder()
             head.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-            head.append("Content-Type: ").append(mimeOf(it.ext)).append("\r\n")
+            head.append("Content-Type: ").append(mime).append("\r\n")
             head.append("Accept-Ranges: bytes\r\n")
             head.append("Content-Length: ").append(length).append("\r\n")
             if (partial) head.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\r\n")
@@ -836,6 +955,51 @@ object Dl {
             net.newCall(req).execute().use { r ->
                 lastStatus = r.code
                 if (!r.isSuccessful) null else JSONObject(r.body?.string() ?: "{}")
+            }
+        } catch (e: Exception) { null }
+    }
+
+    private fun authedBuilder(url: String): Request.Builder {
+        val b = Request.Builder().url(url)
+        val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
+        if (cookie.isNotEmpty()) b.header("Cookie", cookie)
+        /* 本机 127.0.0.1 的小服务不需要凭据，别把会话 token 发给它 */
+        if (!url.startsWith("http://127.0.0.1")) {
+            val token = try {
+                appCtx?.getSharedPreferences("fm", Context.MODE_PRIVATE)?.getString("token", "").orEmpty()
+            } catch (e: Exception) { "" }
+            if (token.isNotEmpty()) b.header("Authorization", "Bearer " + token)
+        }
+        return b
+    }
+
+    fun apiPost(base: String, path: String, json: String): JSONObject? {
+        if (base.isEmpty()) return null
+        val url = base + path
+        val req = authedBuilder(url)
+            .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return try {
+            net.newCall(req).execute().use { r ->
+                lastStatus = r.code
+                if (!r.isSuccessful) null else JSONObject(r.body?.string() ?: "{}")
+            }
+        } catch (e: Exception) { null }
+    }
+
+    /* 下载字幕文本（相对地址按服务端 base 补全），限 2MB 防异常大文件 */
+    private fun apiGetBytes(base: String, url: String): ByteArray? {
+        val target = if (url.startsWith("http://") || url.startsWith("https://")) url else base + url
+        if (target.isEmpty()) return null
+        return try {
+            net.newCall(authedBuilder(target).build()).execute().use { r ->
+                lastStatus = r.code
+                if (!r.isSuccessful) return null
+                val body = r.body ?: return null
+                val len = body.contentLength()
+                if (len > 2L * 1024 * 1024) return null
+                val bytes = body.bytes()
+                if (bytes.size > 2 * 1024 * 1024) null else bytes
             }
         } catch (e: Exception) { null }
     }

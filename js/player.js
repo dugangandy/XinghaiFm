@@ -238,7 +238,7 @@
       if (idx < 0) idx = 0;
       const list = listSrc.map(function (t) {
         const alb = FM.lib.album(t.albumId);
-        return { rel: t.rel, id: t.id, title: t.title, sub: alb ? alb.title : '' };
+        return { rel: t.rel, id: t.id, title: t.title, sub: alb ? alb.title : '', libId: FM.lib.libId || '' };
       });
       const p0 = FM.lib.progressOf(track.id);
       let start0 = o.seek;

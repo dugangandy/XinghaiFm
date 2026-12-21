@@ -1,0 +1,233 @@
+/* subs.js 纯逻辑单测：文件名/语言解析、同 stem 匹配、编码转换、zip 读取、
+   候选排序、SSRF 拦截、配置加密往返。跑法：node --test test/subs.test.js */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const zlib = require('node:zlib');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const S = require('../tools/subs');
+const DB = require('../db');
+
+/* 手工拼一个最小 zip（stored / deflate 两种方法都支持），不引第三方库 */
+function makeZip(files) {
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8');
+    const raw = Buffer.isBuffer(f.data) ? f.data : Buffer.from(String(f.data), 'utf8');
+    const method = f.deflate ? 8 : 0;
+    const comp = method === 8 ? zlib.deflateRawSync(raw) : raw;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0x800, 6);            // UTF-8 文件名
+    lh.writeUInt16LE(method, 8);
+    lh.writeUInt32LE(comp.length, 18);
+    lh.writeUInt32LE(raw.length, 22);
+    lh.writeUInt16LE(name.length, 26);
+    local.push(lh, name, comp);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0x800, 8);
+    ch.writeUInt16LE(method, 10);
+    ch.writeUInt32LE(comp.length, 20);
+    ch.writeUInt32LE(raw.length, 24);
+    ch.writeUInt16LE(name.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    central.push(ch, name);
+    offset += lh.length + name.length + comp.length;
+  }
+  const cd = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([Buffer.concat(local), cd, eocd]);
+}
+
+test('字幕文件名解析：语言 / forced / default / 分隔符', function () {
+  const a = S.parseSubName('movie.zh-Hans.forced.srt');
+  assert.equal(a.base, 'movie');
+  assert.equal(a.lang, 'zh-Hans');
+  assert.equal(a.forced, true);
+  assert.equal(a.ext, 'srt');
+
+  assert.equal(S.parseSubName('movie.chs.ass').lang, 'zh-Hans');
+  assert.equal(S.parseSubName('movie.cht.srt').lang, 'zh-Hant');
+  const en = S.parseSubName('movie.en.default.srt');
+  assert.equal(en.lang, 'en');
+  assert.equal(en.default, true);
+  assert.equal(S.parseSubName('Movie_zh_CN.srt').lang, 'zh-CN');
+  assert.equal(S.parseSubName('Movie_zh_CN.srt').base, 'movie');
+  assert.equal(S.parseSubName('movie.zh.sdh.srt').sdh, true);
+  assert.equal(S.parseSubName('movie.srt').lang, '');
+  assert.equal(S.parseSubName('movie.mp4'), null);
+  assert.equal(S.labelFor('zh-Hans'), '简体中文');
+  assert.equal(S.labelFor('zh-Hant'), '繁體中文');
+});
+
+test('同目录同 stem 匹配：只要同名主体的字幕', function () {
+  const names = ['movie.mp4', 'movie.srt', 'movie.zh.srt', 'movie.zh.ass', 'movie2.srt', 'other.srt', 'movie.en.vtt', 'movie.nfo'];
+  const subs = S.findLocalSubs(names, 'movie.mp4');
+  const got = subs.map(function (x) { return x.name; }).sort();
+  assert.deepEqual(got, ['movie.en.vtt', 'movie.srt', 'movie.zh.ass', 'movie.zh.srt']);
+  /* 带语言标记的排前面，default/forced 优先 */
+  assert.ok(subs.findIndex(function (x) { return x.lang; }) < subs.findIndex(function (x) { return !x.lang; }));
+});
+
+test('搜索关键词清洗：去掉集数、清晰度、编码和括号', function () {
+  const q = S.guessQuery('电影/Movie.2020.1080p.BluRay.x264-GROUP.mkv');
+  assert.ok(q.indexOf('Movie') >= 0);
+  assert.ok(q.indexOf('2020') >= 0);
+  assert.ok(!/1080p|bluray|x264/i.test(q));
+  assert.equal(S.guessQuery('剧集/名字.S01E02.720p.mp4').indexOf('S01E02'), -1);
+  assert.equal(S.guessQuery('动漫/第12集_片名.mp4').indexOf('第12集'), -1);
+});
+
+test('编码规范化：UTF-8 / UTF-8 BOM / UTF-16LE / GBK→UTF-8', function () {
+  assert.equal(S.decodeSubText(Buffer.from('你好', 'utf8')).text, '你好');
+  assert.equal(S.decodeSubText(Buffer.from([0xEF, 0xBB, 0xBF, 0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD])).text, '你好');
+  assert.equal(S.decodeSubText(Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from('你好', 'utf16le')])).text, '你好');
+  /* GBK 的「你好」：严格 UTF-8 解不出来，应退回 GB18030 */
+  const gbk = Buffer.from([0xC4, 0xE3, 0xBA, 0xC3]);
+  const d = S.decodeSubText(gbk);
+  assert.equal(d.text, '你好');
+  assert.equal(d.encoding, 'gb18030');
+  assert.equal(S.normalizeSubText(gbk).toString('utf8'), '你好');
+});
+
+test('zip 读取器：stored 与 deflate、跳过目录与 "__MACOSX"', function () {
+  const zip = makeZip([
+    { name: 'a.srt', data: '1\n00:00:01,000 --> 00:00:02,000\n你好\n' },
+    { name: 'sub/b.ass', data: '[Events]\nDialogue: 0,0:00:01.00,0:00:02.00\n', deflate: true },
+    { name: '__MACOSX/._a.srt', data: 'junk' },
+    { name: 'dir/', data: '' }
+  ]);
+  const out = S.unzip(zip);
+  const byName = {};
+  out.forEach(function (e) { byName[e.name] = e.data.toString('utf8'); });
+  assert.ok(byName['a.srt'].indexOf('你好') >= 0);
+  assert.ok(byName['sub/b.ass'].indexOf('[Events]') >= 0);
+  assert.equal(byName['__MACOSX/._a.srt'], undefined);
+  assert.equal(byName['dir/'], undefined);
+  assert.throws(function () { S.unzip(Buffer.from('not a zip at all')); }, /压缩包|无效/);
+});
+
+test('候选排序：语言偏好优先，其次标题匹配与热度', function () {
+  const list = [
+    { id: '1', title: 'Movie', lang: 'en', score: 999 },
+    { id: '2', title: 'Other', lang: 'zh-Hans', score: 1 },
+    { id: '3', title: 'Movie 2020', lang: 'zh-Hans', score: 50 }
+  ];
+  const ranked = S.rankCandidates(list, ['zh-Hans', 'zh-Hant', 'en'], 'Movie 2020');
+  assert.equal(ranked[0].id, '3', '简中 + 标题匹配应排第一');
+  assert.equal(ranked[ranked.length - 1].id, '1', '英文即使热度高也排在中文之后');
+  assert.equal(S.langRank('zh-Hant', ['zh-Hans', 'zh-Hant']), 10);
+});
+
+test('Assrt 搜索结果归一化：新版 id/lang 映射与旧版 fileid/m_* 两种格式', function () {
+  /* 新版（人人影视）：id + native_name + subtype + lang.langlist 对象 */
+  const newer = S.assrtNormalizeSearch({
+    id: 715078, native_name: '黑客帝国 The Matrix (1999)', videoname: 'The.Matrix.1999.1080p',
+    subtype: 'Subrip(srt)', vote_score: 0, lang: { desc: '简', langlist: { langchs: true } }
+  });
+  assert.equal(newer.id, '715078');
+  assert.equal(newer.title, '黑客帝国 The Matrix (1999)');
+  assert.equal(newer.lang, 'zh-Hans');
+  assert.equal(newer.format, 'srt');
+  assert.equal(newer.label, '简');
+
+  /* 旧版：fileid + sub_name + m_langn 数组 + 数字 subtype（文本在 m_subtype） */
+  const older = S.assrtNormalizeSearch({
+    fileid: '660639', sub_name: 'Interstellar.2014.PROPER.1080p.BluRay.rar',
+    m_title: '星际穿越/Interstellar.2014.PROPER.1080p.BluRay', m_lang: '简&nbsp;繁',
+    m_langn: ['langchs', 'langcht'], subtype: '2', m_subtype: 'Subrip(srt)',
+    score: '0', down_count: '7462'
+  });
+  assert.equal(older.id, '660639');
+  assert.equal(older.filename, 'Interstellar.2014.PROPER.1080p.BluRay.rar');
+  assert.equal(older.lang, 'zh-Hans');
+  assert.equal(older.format, 'srt');
+  assert.equal(older.label, '简 繁');
+  assert.equal(older.score, 7462);
+
+  /* 双语 / SUP 图片字幕 / 繁体 */
+  assert.equal(S.assrtLang({ lang: { langlist: { langdou: true, langeng: true, langchs: true } } }), 'zh-Hans');
+  assert.equal(S.assrtLang({ m_langn: ['langcht'], m_lang: '繁' }), 'zh-Hant');
+  assert.equal(S.assrtFormat({ m_subtype: 'SUP', subtype: '5' }), 'sup');
+  assert.equal(S.assrtFormat({ subtype: 'SSA' }), 'ssa');
+});
+
+test('候选排序：SUP 图片字幕排在文本字幕之后', function () {
+  const list = [
+    { id: '1', title: 'Interstellar', lang: 'zh-Hans', format: 'sup', score: 5000 },
+    { id: '2', title: 'Interstellar', lang: 'zh-Hans', format: 'srt', score: 0 }
+  ];
+  const ranked = S.rankCandidates(list, ['zh-Hans', 'en'], 'Interstellar');
+  assert.equal(ranked[0].id, '2', '文本字幕应优先于 SUP');
+});
+
+test('SSRF：内网/回环地址拒绝，不发起请求', async function () {
+  await assert.rejects(
+    function () { return S.fetchBinary('http://127.0.0.1:1/a.srt'); },
+    function (e) { return e && e.code === 'BAD_HOST'; }
+  );
+  await assert.rejects(
+    function () { return S.fetchBinary('http://169.254.169.254/latest'); },
+    function (e) { return e && e.code === 'BAD_HOST'; }
+  );
+});
+
+test('配置加密往返：只回 configured，不落明文 token', function () {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-subs-cfg-'));
+  const db = DB.open(path.join(dir, 'fm.db'));
+  try {
+    DB.ensureSchema(db);
+    assert.equal(S.assrtConfigured(db), false);
+    S.saveAssrtConfig(db, 'tok-abc-123');
+    assert.equal(S.assrtConfigured(db), true);
+    assert.equal(S.readAssrtConfig(db).token, 'tok-abc-123');
+    const raw = DB.getSetting(db, 'subs:assrt:token', '');
+    assert.ok(raw && raw.indexOf('tok-abc-123') < 0, 'settings 里不能出现明文 token');
+    S.saveAssrtConfig(db, '');
+    assert.equal(S.assrtConfigured(db), false);
+  } finally {
+    try { db.close(); } catch (e) {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+  }
+});
+
+test('频率限制：间隔内拒绝，窗口内次数封顶', function () {
+  S.resetRate();
+  assert.equal(S.allowRate('k', 1000, 2, 60000), true);
+  assert.equal(S.allowRate('k', 1000, 2, 60000), false, '间隔内应拒绝');
+  S.resetRate();
+});
+
+test('下载缓存：按 libId|rel 归档、同文件去重、内容 UTF-8', async function () {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-subs-cache-'));
+  try {
+    const a = await S.putCached(dir, 'l1', 'dir/movie.mp4', {
+      provider: 'assrt', providerId: '123', name: 'movie.chs.srt', ext: 'srt', lang: 'zh-Hans', text: '1\n你好\n'
+    });
+    const b = await S.putCached(dir, 'l1', 'dir/movie.mp4', {
+      provider: 'assrt', providerId: '123', name: 'movie.chs.srt', ext: 'srt', lang: 'zh-Hans', text: '1\n更新\n'
+    });
+    assert.equal(a.file, b.file, '同一字幕再次下载应复用同一个文件');
+    const list = await S.listCached(dir, 'l1', 'dir/movie.mp4');
+    assert.equal(list.length, 1);
+    assert.equal(list[0].lang, 'zh-Hans');
+    assert.equal(fs.readFileSync(path.join(dir, list[0].file), 'utf8'), '1\n更新\n');
+    assert.equal((await S.listCached(dir, 'l1', 'dir/other.mp4')).length, 0, '不同视频互不串');
+    assert.equal((await S.listCached(dir, 'l2', 'dir/movie.mp4')).length, 0, '不同库互不串');
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+  }
+});

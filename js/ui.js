@@ -5978,6 +5978,51 @@
   /* ── 设置（顶栏齿轮，三端共用）──
      侧栏在手机上不出现，资源库 / 扫描 / 服务器入口全部收进这个菜单；
      资源 / 维护 / 其他三段只用分隔线隔开，不加分组标题（手机上标题太占高度） */
+  /* 字幕源（Assrt）配置：仅服务端管理员，token 只写不读，接口只回 configured */
+  function openSubsConfigDialog() {
+    if (!canConfigAlist()) { toast('只有服务端管理员可以配置字幕源', 'warn'); return; }
+    const token = U.el('input', { class: 'input', type: 'password', placeholder: 'Assrt API Token（留空保存 = 清除）', autocomplete: 'off', spellcheck: false });
+    const state = U.el('small', { class: 'drawer-sub', text: '读取中…' });
+    const err = U.el('small', { class: 'drawer-sub' });
+    const body = U.el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } }, [
+      U.el('div', { class: 'field' }, [U.el('label', { text: 'Assrt Token' }), token]),
+      U.el('small', { class: 'drawer-sub', text: '在 assrt.net 账号里生成 API Token。只加密保存在服务端，页面不再回显；配置后播放器找不到本地字幕时会自动按片名搜索下载，也可在播放器里手动搜索。' }),
+      state, err
+    ]);
+    async function save() {
+      err.textContent = '';
+      try {
+        const r = await FM.fs.apiFetch('/api/subs/config', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: token.value.trim() })
+        });
+        if (!r.ok) { err.textContent = r.status === 403 ? '当前账号无权配置字幕源' : '保存失败（' + r.status + '）'; return false; }
+        const j = await r.json();
+        state.textContent = j.configured ? '字幕源已配置（Assrt）' : '字幕源未配置';
+        token.value = '';
+        err.textContent = j.configured ? '已保存' : '已清除';
+        toast(j.configured ? '字幕源已保存' : '字幕源已清除', 'ok');
+        return false;
+      } catch (e) { err.textContent = U.NET_FAIL; return false; }
+    }
+    openModal({
+      title: '字幕源设置',
+      body: body,
+      actions: [
+        { label: '取消', cls: 'btn-ghost' },
+        { label: '保存', cls: 'btn-primary', onClick: save }
+      ]
+    });
+    (async function () {
+      try {
+        const r = await FM.fs.apiFetch('/api/subs/config', { cache: 'no-store' });
+        if (!r.ok) { state.textContent = r.status === 403 ? '当前账号无权配置字幕源' : '读取配置失败（' + r.status + '）'; return; }
+        const j = await r.json();
+        state.textContent = j.configured ? '字幕源已配置（Assrt）' : '字幕源未配置';
+      } catch (e) { state.textContent = U.NET_FAIL; }
+    })();
+  }
+
   function openSettingsMenu() {
     const resource = [];
     if (canManageLib()) resource.push({ label: '资源库设置', icon: 'library', onClick: openLibDrawer });
@@ -6005,6 +6050,10 @@
         resource.push({ label: '服务器设置…', icon: 'server', onClick: function () { FM.android.openSettings(); } });
         resource.push({ label: '外观…', icon: 'settings', onClick: function () { FM.android.openAppearance(); } });
       }
+    }
+    /* 字幕源和 Alist 配置同一道闸门：服务端管理员 + 非免密。手机/网页都能配 */
+    if (canConfigAlist()) {
+      resource.push({ label: '字幕源设置…', icon: 'settings', onClick: openSubsConfigDialog });
     }
 
     const maintenance = [];
