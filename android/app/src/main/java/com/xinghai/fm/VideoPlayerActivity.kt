@@ -130,6 +130,7 @@ class VideoPlayerActivity : Activity() {
     private lateinit var playPauseBtn: ImageButton
     private lateinit var nextBtn: ImageButton
     private lateinit var speedBtn: TextView
+    private lateinit var subBtn: TextView
     private lateinit var episodeBtn: TextView
     private lateinit var episodeIcon: ImageButton    // 窄屏（竖屏）代替文字版「选集」
     private lateinit var fullscreenBtn: ImageButton
@@ -191,6 +192,7 @@ class VideoPlayerActivity : Activity() {
     private var subAttachedUrl: String? = null
     private var subRecovered = false            // 字幕加载失败后是否已经降级重试过一次
     private val subMixCalls = ArrayList<Call>() // 中英双语合并时在途的字幕文本请求
+    private var subMixGen = 0                   // 作废在途双语合并回调：取消请求不代表读响应的线程已经停下
 
     /* 画面尺寸：满屏（拉伸铺满全屏）／原比例（保持宽高比，留黑边） */
     private val SCALE_NAMES = arrayOf("满屏", "原比例", "4:3", "16:9")
@@ -418,6 +420,7 @@ class VideoPlayerActivity : Activity() {
         seek.onSeek = { ratio -> player?.let { if (it.duration > 0) it.seekTo((ratio * it.duration).toLong()) } ; showControls() }
         durView = timeText()
         speedBtn = textBtn(fmtRate(rate) + "x") { showSpeedPanel() }
+        subBtn = textBtn("字幕") { showSubtitlePanel() }
         episodeBtn = textBtn("选集") { showEpisodeDrawer() }
         episodeIcon = iconBtn(R.drawable.ic_list, 40) { showEpisodeDrawer() }.apply {
             contentDescription = "选集"
@@ -432,6 +435,7 @@ class VideoPlayerActivity : Activity() {
         row.addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10); marginEnd = dp(10) })
         row.addView(durView)
         row.addView(speedBtn)
+        row.addView(subBtn)
         row.addView(episodeBtn)
         row.addView(episodeIcon)
         if (!audioOnly) row.addView(fullscreenBtn)
@@ -498,7 +502,7 @@ class VideoPlayerActivity : Activity() {
             }
         }
         /* 文字键：字号提到 15sp，高度跟图标键对齐成 40dp 并居中 */
-        listOf(speedBtn, episodeBtn).forEach { b ->
+        listOf(speedBtn, subBtn, episodeBtn).forEach { b ->
             b.textSize = 15f
             b.gravity = Gravity.CENTER
             b.minWidth = dp(52)
@@ -511,9 +515,10 @@ class VideoPlayerActivity : Activity() {
         /* 竖屏窄，选集也用图标；横屏恢复文字，认起来更清楚 */
         episodeBtn.visibility = if (wide) View.VISIBLE else View.GONE
         episodeIcon.visibility = if (wide) View.GONE else View.VISIBLE
-        /* 竖屏底栏只留 播放/暂停 · 进度条（带当前时间/总时长）· 列表 · 最大化，下一集和倍速收掉 */
+        /* 竖屏底栏只留 播放/暂停 · 进度条（带当前时间/总时长）· 列表 · 最大化，下一集/倍速/字幕收掉 */
         nextBtn.visibility = if (wide) View.VISIBLE else View.GONE
         speedBtn.visibility = if (wide) View.VISIBLE else View.GONE
+        subBtn.visibility = if (wide) View.VISIBLE else View.GONE
         syncSpeedBtn()
         (seek.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
             lp.marginStart = dp(if (wide) 10 else 8)
@@ -668,14 +673,10 @@ class VideoPlayerActivity : Activity() {
     private fun showSettingsPanel() {
         openPanel(0) {
             if (!audioOnly) {
-                addView(subRow())
-                addView(divider())
-                addView(subLangRow())
-                addView(divider())
-                addView(subSizeRow())
-                addView(subColorRow())
-                addView(divider())
-                addView(subSearchRow())
+                /* 字幕开关：开着才在下面露出「字幕设置」入口，关掉就收起来 */
+                val settingsRow = subSettingsRow()
+                addView(subToggleRow { on -> settingsRow.visibility = if (on) View.VISIBLE else View.GONE })
+                addView(settingsRow)
                 addView(divider())
             }
             addView(rateRow())
@@ -715,64 +716,171 @@ class VideoPlayerActivity : Activity() {
         return if (l == "未标注字幕" && s.lang.isEmpty()) l + " · " + s.ext.uppercase() else l
     }
 
-    private fun subRow(): LinearLayout {
-        val names = ArrayList<String>()
-        names.add("关闭")
-        subTracks.forEach { names.add(subLabel(it)) }
-        if (subTracks.isEmpty()) names.add("未找到字幕")
-        val sel = {
-            if (!subOn || subTracks.isEmpty()) 0
-            else {
-                val idx = subTracks.indexOfFirst { it.id == subActive }
-                if (idx >= 0) idx + 1 else -1   // 中英双语合并态不属于单条轨道，不选任何单轨
+    private fun subCardSurface(): GradientDrawable =
+        themeSolid(if (themeDark()) 0x14FFFFFF else 0x0A0F172A, 12)
+
+    private fun cardParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(8) }
+
+    /* 菜单里的字幕总开关：关=卸载文本轨并清画面，开=按当前语言模式重新匹配挂载 */
+    private fun setSubtitleEnabled(on: Boolean, fromUser: Boolean = true) {
+        if (subOn == on) return
+        subOn = on
+        saveSubPrefs()
+        if (!on) {
+            cancelMixCalls()
+            player?.let { p ->
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
             }
+            subtitleOverlay.clear()
+            if (fromUser) { showHud("字幕已关闭"); hideHudSoon() }
+            return
         }
-        return chipGridRow("字幕", names.toTypedArray(), sel) { i ->
-            if (i == 0) {
-                subOn = false
-                saveSubPrefs()
-                cancelMixCalls()
-                player?.let { p ->
-                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-                }
-                subtitleOverlay.clear()
-                showHud("字幕已关闭"); hideHudSoon()
-            } else {
-                val s = subTracks.getOrNull(i - 1) ?: return@chipGridRow
-                /* 手动选了具体某条字幕：退出双语合并，并记住这条的语言 */
-                val nextMode = if (Subs.isEn(s.lang)) "en" else "zh"
-                if (subLangPref != nextMode) {
-                    subLangPref = nextMode
-                    saveSubPrefs()
-                }
-                pickSubtitle(s)
-            }
+        /* 重新打开：清掉旧的挂载标记，让 applySubMode 真正重新挂上轨道 */
+        subActive = null
+        subAttachedUrl = null
+        subRecovered = false
+        val t = tracks.getOrNull(index)
+        if (t != null && player != null && !audioOnly) {
+            applySubMode(subGen, t, allowFetch = true, fromUser = fromUser)
         }
     }
 
-    private fun subLangRow(): LinearLayout =
-        chipGridRow("字幕语言", Subs.LANG_NAMES, { Subs.LANG_MODES.indexOf(subLangPref).coerceAtLeast(0) }) { i ->
+    private fun subToggleRow(onToggle: (Boolean) -> Unit = {}): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(12), 0, dp(12))
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = "字幕"
+            setTextColor(themePrimary())
+            textSize = 13f
+        })
+        texts.addView(TextView(this).apply {
+            text = "自动匹配本机或字幕源字幕"
+            setTextColor(themeSecondary())
+            textSize = 11f
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Switch(this).apply {
+            isChecked = subOn
+            showText = false
+            contentDescription = "字幕开关"
+            setPadding(0, 0, 0, 0)
+            setOnCheckedChangeListener { _, on ->
+                setSubtitleEnabled(on)
+                onToggle(on)
+            }
+        })
+        return row
+    }
+
+    private fun subToggleCard(onToggle: (Boolean) -> Unit = {}): LinearLayout {
+        val row = subToggleRow(onToggle)
+        row.setPadding(dp(12), dp(11), dp(8), dp(11))
+        row.background = subCardSurface()
+        row.layoutParams = cardParams()
+        return row
+    }
+
+    private fun subSettingsRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(12), 0, dp(12))
+            isClickable = true
+            setOnClickListener { showSubtitlePanel() }
+            visibility = if (subOn) View.VISIBLE else View.GONE
+        }
+        row.addView(TextView(this).apply {
+            text = "字幕设置"
+            setTextColor(themePrimary())
+            textSize = 13f
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply {
+            text = "›"
+            setTextColor(themeSecondary())
+            textSize = 16f
+        })
+        return row
+    }
+
+    /* 字幕设置面板：搜索字幕 + 字幕显示设置（轨道 / 语言 / 字号 / 颜色），卡片式行样式。
+       开关/切轨/切语言会改变其他行的选中态，重建 body 让高亮与开关状态立刻跟上 */
+    private fun showSubtitlePanel() {
+        openPanel(0) {
+            addView(sheetTitle("字幕设置"))
+            val body = LinearLayout(this@VideoPlayerActivity).apply { orientation = LinearLayout.VERTICAL }
+            addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            fun rebuild() {
+                body.removeAllViews()
+                body.addView(subToggleCard { body.post { rebuild() } })
+                body.addView(subSearchRow())
+                body.addView(subTrackRow(card = true) { body.post { rebuild() } })
+                body.addView(subLangRow(card = true) { body.post { rebuild() } })
+                body.addView(subSizeRow(card = true))
+                body.addView(subColorRow(card = true))
+            }
+            rebuild()
+        }
+    }
+
+    private fun subTrackRow(card: Boolean = false, onPicked: () -> Unit = {}): LinearLayout {
+        val names = ArrayList<String>()
+        subTracks.forEach { names.add(subLabel(it)) }
+        if (names.isEmpty()) names.add("未找到字幕")
+        val sel = {
+            if (!subOn || subTracks.isEmpty()) -1
+            else {
+                val idx = subTracks.indexOfFirst { it.id == subActive }
+                if (idx >= 0) idx else -1   // 中英双语合并态不属于单条轨道，不选任何单轨
+            }
+        }
+        return chipGridRow("字幕轨道", names.toTypedArray(), sel, card = card) { i ->
+            val s = subTracks.getOrNull(i) ?: return@chipGridRow
+            if (!subOn) {
+                showHud("请先开启字幕"); hideHudSoon()
+                return@chipGridRow
+            }
+            /* 手动选了具体某条字幕：退出双语合并，并记住这条的语言 */
+            val nextMode = if (Subs.isEn(s.lang)) "en" else "zh"
+            if (subLangPref != nextMode) {
+                subLangPref = nextMode
+                saveSubPrefs()
+            }
+            pickSubtitle(s)
+            onPicked()
+        }
+    }
+
+    private fun subLangRow(card: Boolean = false, onPicked: () -> Unit = {}): LinearLayout =
+        chipGridRow("字幕语言", Subs.LANG_NAMES, { Subs.LANG_MODES.indexOf(subLangPref).coerceAtLeast(0) }, card = card) { i ->
             subLangPref = Subs.LANG_MODES[i]
             saveSubPrefs()
             subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
             val t = tracks.getOrNull(index)
-            if (t != null && !audioOnly) {
+            if (subOn && t != null && !audioOnly) {
                 applySubMode(subGen, t, allowFetch = true, fromUser = true)
             } else {
                 showHud(Subs.LANG_NAMES[i]); hideHudSoon()
             }
+            onPicked()
         }
 
-    private fun subSizeRow(): LinearLayout =
-        chipGridRow("字幕字号", Subs.SIZE_NAMES, { subSize }) { i ->
+    private fun subSizeRow(card: Boolean = false): LinearLayout =
+        chipGridRow("字幕字号", Subs.SIZE_NAMES, { subSize }, card = card) { i ->
             subSize = i
             saveSubPrefs()
             applySubStyle()
         }
 
-    private fun subColorRow(): LinearLayout =
-        chipGridRow("字幕颜色", Subs.COLOR_NAMES, { subColor }) { i ->
+    private fun subColorRow(card: Boolean = false): LinearLayout =
+        chipGridRow("字幕颜色", Subs.COLOR_NAMES, { subColor }, card = card) { i ->
             subColor = i
             saveSubPrefs()
             applySubStyle()
@@ -782,13 +890,15 @@ class VideoPlayerActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(12), 0, dp(12))
+            setPadding(dp(12), dp(11), dp(10), dp(11))
+            background = subCardSurface()
+            layoutParams = cardParams()
             isClickable = true
             setOnClickListener { showSubSearchPanel() }
         }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(TextView(this).apply {
-            text = "搜索字幕…"
+            text = "搜索字幕"
             setTextColor(themePrimary())
             textSize = 13f
         })
@@ -799,6 +909,11 @@ class VideoPlayerActivity : Activity() {
             setPadding(0, dp(3), 0, 0)
         })
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(TextView(this).apply {
+            text = "›"
+            setTextColor(themeSecondary())
+            textSize = 16f
+        })
         return row
     }
 
@@ -820,6 +935,7 @@ class VideoPlayerActivity : Activity() {
     }
 
     private fun cancelMixCalls() {
+        subMixGen++
         val list = synchronized(subMixCalls) {
             val copy = subMixCalls.toList()
             subMixCalls.clear()
@@ -922,6 +1038,8 @@ class VideoPlayerActivity : Activity() {
         if (gen != subGen) return false
         val p = player ?: return false
         if (audioOnly) return false
+        /* 字幕总开关关着：在途的自动下载/搜索回调回来也不能偷偷把字幕重新挂上 */
+        if (!subOn) return false
         val srel = serverRel(t)
         val canFetch = allowFetch && base.isNotEmpty() && srel.isNotEmpty()
         fun noSubHint() {
@@ -1007,6 +1125,7 @@ class VideoPlayerActivity : Activity() {
     /* 中英双语：拉下中英两条字幕文本，按时间轴合并成一条 SRT 再挂到播放器 */
     private fun attachBilingual(zh: Subs.Track, en: Subs.Track, t: Track, gen: Int, p: ExoPlayer) {
         cancelMixCalls()
+        val mixGen = subMixGen
         val cl = client ?: return
         val mixId = "mix:" + zh.id + "|" + en.id
         val callZh = cl.newCall(authedBuilder(zh.url).build())
@@ -1017,7 +1136,9 @@ class VideoPlayerActivity : Activity() {
             val textEn = fetchCallText(callEn)
             synchronized(subMixCalls) { subMixCalls.remove(callZh); subMixCalls.remove(callEn) }
             ui.post {
-                if (gen != subGen || player !== p || isFinishing || isDestroyed) return@post
+                if (mixGen != subMixGen || gen != subGen || player !== p || isFinishing || isDestroyed) return@post
+                /* 加载期间用户关掉了字幕：别再把结果挂回去或弹失败提示 */
+                if (!subOn) return@post
                 val merged = if (!textZh.isNullOrBlank() && !textEn.isNullOrBlank()) {
                     Subs.mergeBilingual(textZh, zh.ext, textEn, en.ext)
                 } else ""
@@ -1335,10 +1456,10 @@ class VideoPlayerActivity : Activity() {
     }
 
     /* 一行设置：标题在左，选项在右；放不下时单行左右滑动，不换行
-     * visible 用来按当前状态藏掉没意义的选项 */
+     * visible 用来按当前状态藏掉没意义的选项；card=true 时按字幕设置面板的卡片样式渲染 */
     private fun chipGridRow(label: String, names: Array<String>,
                             selectedOf: () -> Int, visible: (Int) -> Boolean = { true },
-                            onPick: (Int) -> Unit): LinearLayout {
+                            card: Boolean = false, onPick: (Int) -> Unit): LinearLayout {
         val chips = ArrayList<Pair<Int, TextView>>()
         val opts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         names.forEachIndexed { i, name ->
@@ -1354,8 +1475,14 @@ class VideoPlayerActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(13), 0, dp(13))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (card) {
+                setPadding(dp(12), dp(11), dp(8), dp(11))
+                background = subCardSurface()
+                layoutParams = cardParams()
+            } else {
+                setPadding(dp(2), dp(13), 0, dp(13))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
         row.addView(TextView(this).apply {
             text = label

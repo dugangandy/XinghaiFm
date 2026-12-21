@@ -365,7 +365,7 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         fill.textSize = sizePx
         stroke.textSize = sizePx
         stroke.strokeWidth = Math.max(3f * density, sizePx * 0.09f)
-        val pad = 14f * density
+        val pad = 10f * density
         val maxW = w - pad * 2
         if (maxW <= 0) return
 
@@ -386,7 +386,8 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         val fm = fill.fontMetrics
         val lineH = fm.bottom - fm.top + 2f * density
         val totalH = lineH * lines.size
-        val bottomInset = Math.max(58f * density, h * 0.10f)
+        /* 字幕贴底一些：原来 58dp/10% 偏高，压到 50dp/7%；底栏控件约 54dp，仍留出约 8dp 间隙 */
+        val bottomInset = Math.max(50f * density, h * 0.07f)
         var baseline = h - bottomInset - pad - totalH - fm.top
         for (line in lines) {
             canvas.drawText(line, w / 2f, baseline, stroke)
