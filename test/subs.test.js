@@ -120,6 +120,34 @@ test('zip 读取器：stored 与 deflate、跳过目录与 "__MACOSX"', function
   assert.throws(function () { S.unzip(Buffer.from('not a zip at all')); }, /压缩包|无效/);
 });
 
+test('压缩包挑选：支持子目录字幕，跳过 __MACOSX 与隐藏文件', function () {
+  const entries = [
+    { name: 'pack/Sub/movie.zh-Hans.srt', data: Buffer.from('zh') },
+    { name: 'pack/movie.en.srt', data: Buffer.from('en') },
+    { name: '__MACOSX/pack/._movie.zh-Hans.srt', data: Buffer.from('junk') },
+    { name: 'pack/._movie.zh-Hans.srt', data: Buffer.from('junk') }
+  ];
+  const one = S.pickFromArchive(entries, ['zh-Hans', 'en'], 'movie');
+  assert.equal(one.name, 'movie.zh-Hans.srt');
+  assert.equal(one.path, 'pack/Sub/movie.zh-Hans.srt');
+  const dual = S.pickDualFromArchive(entries, ['zh-Hans', 'en'], 'movie');
+  assert.deepEqual(dual.map(function (x) { return x.name; }), ['movie.zh-Hans.srt', 'movie.en.srt']);
+});
+
+test('rar/7z：魔数识别、工具输出解析与候选工具列表', function () {
+  assert.equal(S.archiveKindOf(Buffer.from([0x50, 0x4B, 0x03, 0x04])), 'zip');
+  assert.equal(S.archiveKindOf(Buffer.from('Rar!\x1a\x07\x00', 'latin1')), 'rar');
+  assert.equal(S.archiveKindOf(Buffer.from([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])), '7z');
+  assert.equal(S.archiveKindOf(Buffer.from('not archive')), '');
+  assert.deepEqual(
+    S.parseToolList('7z', 'Path = movie.zh.srt\nSize = 10\n\nPath = Sub/movie.en.srt\n'),
+    ['movie.zh.srt', 'Sub/movie.en.srt']
+  );
+  assert.deepEqual(S.parseToolList('bsdtar', 'movie.zh.srt\r\nSub/movie.en.srt\r\n'), ['movie.zh.srt', 'Sub/movie.en.srt']);
+  const tools = S.extractToolCandidates('rar');
+  assert.ok(tools.length > 0 && tools.every(function (x) { return x.bin; }));
+});
+
 test('候选排序：语言偏好优先，其次标题匹配与热度', function () {
   const list = [
     { id: '1', title: 'Movie', lang: 'en', score: 999 },

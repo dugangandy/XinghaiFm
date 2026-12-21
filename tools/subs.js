@@ -4,7 +4,7 @@
  *    - 字幕文件名解析：movie.zh-Hans.forced.srt → { base:'movie', lang:'zh-Hans', forced:true }
  *    - 同目录同 stem 匹配、按语言偏好排序
  *    - 文本规范化：UTF-8 / UTF-16 / GB18030 → UTF-8（Media3 字幕解析器只吃 UTF-8）
- *    - 内置 zip 读取器（stored/deflate，不引第三方依赖；rar/7z 明确不支持）
+ *    - 内置 zip 读取器（stored/deflate，不引第三方依赖）；rar/7z 交给系统解压工具（7z/unrar/bsdtar）
  *    - Assrt provider：搜索 / 详情 / 下载；出站请求复用 alist.js 的公网校验 + 固定 IP
  *    - 下载缓存：<dataDir>/subs/<sha1(libId|rel)> 索引 + 内容文件
  *    - Assrt token 走 AES-GCM 加密存 settings，读写接口永不回显明文
@@ -17,8 +17,10 @@ const https = require('node:https');
 const net = require('node:net');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const DB = require('../db');
 const ALIST = require('./alist');
 
@@ -271,6 +273,186 @@ function unzip(buf) {
     out.push({ name: e.name, data });
   }
   return out;
+}
+
+/* ── rar / 7z：内置解析器只认 zip，其余压缩包交给系统解压工具 ──
+ * 候选顺序：7z / unrar / bsdtar（macOS 自带 /usr/bin/tar、Windows 自带 System32\tar.exe）。
+ * 只把选中的字幕成员输出到 stdout，不把整个压缩包落盘，避免目录穿越和解压炸弹。
+ * 可用 FM_7Z_BIN / FM_UNRAR_BIN 指定工具路径。 */
+const ARCHIVE_TOOL_TIMEOUT = 15000;
+
+function toolError(code, message) {
+  const e = new Error(message || code);
+  e.code = code;
+  return e;
+}
+
+function execExtractTool(bin, args, maxBytes, timeout) {
+  return new Promise(function (resolve, reject) {
+    let child;
+    try {
+      child = spawn(bin, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { reject(e); return; }
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      try { child.kill(); } catch (e) {}
+      reject(toolError('EXTRACT_TIMEOUT', '解压超时'));
+    }, timeout || ARCHIVE_TOOL_TIMEOUT);
+    function fail(e) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    }
+    child.stdout.on('data', function (c) {
+      if (settled) return;
+      size += c.length;
+      if (size > maxBytes) {
+        try { child.kill(); } catch (e) {}
+        fail(toolError('EXTRACT_TOO_LARGE', '字幕文件过大'));
+        return;
+      }
+      chunks.push(c);
+    });
+    child.stderr.on('data', function () {});   // 排空 stderr，避免管道堵住
+    child.on('error', function (e) { fail(e); });
+    child.on('close', function (code) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(toolError('EXTRACT_FAILED', '解压工具返回 ' + code));
+    });
+  });
+}
+
+function archiveKindOf(data) {
+  if (!data || data.length < 4) return '';
+  if (data[0] === 0x50 && data[1] === 0x4B && data[2] === 0x03 && data[3] === 0x04) return 'zip';
+  if (data[0] === 0x52 && data[1] === 0x61 && data[2] === 0x72 && data[3] === 0x21) return 'rar';
+  if (data.length >= 6 && data[0] === 0x37 && data[1] === 0x7A && data[2] === 0xBC &&
+      data[3] === 0xAF && data[4] === 0x27 && data[5] === 0x1C) return '7z';
+  return '';
+}
+
+function extractToolCandidates(kind) {
+  const list = [];
+  const seen = new Set();
+  function add(type, bin) {
+    if (!bin) return;
+    const key = type + '\u0000' + bin;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push({ type: type, bin: String(bin) });
+  }
+  const env = process.env || {};
+  if (env.FM_7Z_BIN) add('7z', env.FM_7Z_BIN);
+  if (kind === 'rar') {
+    if (env.FM_UNRAR_BIN) add('unrar', env.FM_UNRAR_BIN);
+    add('unrar', 'unrar');
+  }
+  ['7z', '7zz', '7za'].forEach(function (b) { add('7z', b); });
+  if (process.platform === 'win32') {
+    add('7z', 'C:\\Program Files\\7-Zip\\7z.exe');
+    add('7z', 'C:\\Program Files (x86)\\7-Zip\\7z.exe');
+    const root = env.SystemRoot || env.WINDIR || 'C:\\Windows';
+    add('bsdtar', path.join(root, 'System32', 'tar.exe'));
+  } else if (process.platform === 'darwin') {
+    /* launchd/Finder 启动时 PATH 很短，Homebrew 的工具要显式补上 */
+    if (kind === 'rar') {
+      add('unrar', '/opt/homebrew/bin/unrar');
+      add('unrar', '/usr/local/bin/unrar');
+    }
+    add('7z', '/opt/homebrew/bin/7zz');
+    add('7z', '/opt/homebrew/bin/7z');
+    add('7z', '/usr/local/bin/7zz');
+    add('7z', '/usr/local/bin/7z');
+    add('bsdtar', '/usr/bin/tar');
+  }
+  add('bsdtar', 'bsdtar');
+  return list;
+}
+
+function parseToolList(type, buf) {
+  const text = String(buf || '').replace(/^\uFEFF/, '');
+  const out = [];
+  if (type === '7z') {
+    for (const line of text.split(/\r?\n/)) {
+      if (line.indexOf('Path = ') === 0) {
+        const name = line.slice(7).trim();
+        if (name) out.push(name);
+      }
+    }
+    return out;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const name = line.replace(/\r$/, '').trim();
+    if (name) out.push(name);
+  }
+  return out;
+}
+
+function listArchiveWithTool(tool, archive) {
+  const args = tool.type === '7z'
+    ? ['l', '-slt', '-ba', '-sccUTF-8', archive]
+    : tool.type === 'unrar'
+      ? ['lb', archive]
+      : ['-tf', archive];
+  return execExtractTool(tool.bin, args, 1024 * 1024, 12000).then(function (buf) {
+    return parseToolList(tool.type, buf);
+  });
+}
+
+function readArchiveMemberWithTool(tool, archive, member) {
+  const args = tool.type === '7z'
+    ? ['e', '-so', '-sccUTF-8', archive, member]
+    : tool.type === 'unrar'
+      ? ['p', '-inul', archive, member]
+      : ['-xOf', archive, member];
+  return execExtractTool(tool.bin, args, MAX_SUB_BYTES, ARCHIVE_TOOL_TIMEOUT);
+}
+
+/* 列出压缩包成员 → 按语言/关键词挑条目 → 只解出选中的字幕文本 */
+async function extractArchiveEntries(data, kind, langs, preferredName, dual, toolsOverride) {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'fm-subs-'));
+  const archive = path.join(tmpDir, 'sub.' + kind);
+  try {
+    await fsp.writeFile(archive, data);
+    const tools = Array.isArray(toolsOverride) && toolsOverride.length
+      ? toolsOverride : extractToolCandidates(kind);
+    let listed = false;
+    let noFile = false;
+    for (const tool of tools) {
+      let names;
+      try {
+        names = await listArchiveWithTool(tool, archive);
+        listed = true;
+      } catch (e) { continue; }
+      const entries = names.map(function (n) { return { name: n }; });
+      const picks = dual
+        ? pickDualFromArchive(entries, langs, preferredName)
+        : [pickFromArchive(entries, langs, preferredName)].filter(Boolean);
+      if (!picks.length) { noFile = true; continue; }
+      try {
+        const hits = [];
+        for (const hit of picks) {
+          const member = hit.path || hit.name;
+          const buf = await readArchiveMemberWithTool(tool, archive, member);
+          hits.push({ name: hit.name, ext: hit.ext, lang: hit.lang, data: buf });
+        }
+        if (hits.length) return hits;
+      } catch (e) { /* 该工具解不出来，换下一个候选 */ }
+    }
+    if (listed && noFile) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+    if (listed) throw subError('EXTRACT_FAILED', '压缩包解压失败', 422);
+    throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕（服务器未找到可用的解压工具）', 422);
+  } finally {
+    try { await fsp.rm(tmpDir, { recursive: true, force: true }); } catch (e) {}
+  }
 }
 
 /* ── 配置（Assrt token，AES-GCM 加密存 settings，永不回显） ── */
@@ -564,13 +746,16 @@ function assrtFiles(detail, langs) {
 function pickArchiveCandidates(entries, langs, preferredName) {
   const cands = [];
   for (const ent of entries) {
-    const nm = String(ent.name || '').replace(/\\/g, '/');
-    if (nm.indexOf('/') >= 0) continue;
+    const full = String(ent.name || '').replace(/\\/g, '/');
+    if (!full || /\/$/.test(full)) continue;
+    if (/(^|\/)__MACOSX\//.test(full)) continue;
+    const nm = full.slice(full.lastIndexOf('/') + 1);
+    if (!nm || nm.charAt(0) === '.' || nm.charAt(0) === '-') continue;   // 跳过隐藏文件/系统垃圾/以 - 开头的怪异名字
     const p = parseSubName(nm);
     if (!p) continue;
     let rank = langRank(p.lang, langs);
     if (preferredName && nm.toLowerCase().indexOf(String(preferredName).toLowerCase()) >= 0) rank -= 2;
-    cands.push({ name: nm, ext: p.ext, lang: p.lang, rank: rank, data: ent.data });
+    cands.push({ name: nm, path: full, ext: p.ext, lang: p.lang, rank: rank, data: ent.data });
   }
   cands.sort(function (a, b) { return a.rank - b.rank; });
   return cands;
@@ -629,11 +814,17 @@ function assrtFetchCore(cfg, opts, dual) {
       const f = tries[idx++];
       return fetchBinary(f.url, { maxBytes: MAX_ARCHIVE_BYTES, timeout: 15000 }).then(function (data) {
         if (!data || !data.length) throw subError('ASSRT_EMPTY', '字幕文件为空', 502);
-        const isZip = data.length >= 4 && data[0] === 0x50 && data[1] === 0x4B && data[2] === 0x03 && data[3] === 0x04;
-        const isRar = data.length >= 4 && data[0] === 0x52 && data[1] === 0x61 && data[2] === 0x72 && data[3] === 0x21;
-        const is7z = data.length >= 6 && data[0] === 0x37 && data[1] === 0x7A && data[2] === 0xBC && data[3] === 0xAF;
-        if (isRar || is7z) throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕', 422);
-        if (isZip) {
+        const kind = archiveKindOf(data);
+        if (kind === 'rar' || kind === '7z') {
+          return extractArchiveEntries(data, kind, langs, preferred, dual).then(function (hits) {
+            if (!hits.length) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+            for (const hit of hits) {
+              collect({ name: hit.name, ext: hit.ext, lang: hit.lang || f.lang, data: hit.data });
+            }
+            return next();
+          });
+        }
+        if (kind === 'zip') {
           const entries = unzip(data);
           if (dual) {
             const picks = pickDualFromArchive(entries, langs, preferred);
@@ -824,6 +1015,10 @@ module.exports = {
   decodeSubText: decodeSubText,
   normalizeSubText: normalizeSubText,
   unzip: unzip,
+  archiveKindOf: archiveKindOf,
+  extractToolCandidates: extractToolCandidates,
+  parseToolList: parseToolList,
+  extractArchiveEntries: extractArchiveEntries,
   fetchBinary: fetchBinary,
   readAssrtConfig: readAssrtConfig,
   saveAssrtConfig: saveAssrtConfig,
@@ -838,6 +1033,9 @@ module.exports = {
   assrtNormalizeSearch: assrtNormalizeSearch,
   assrtFetch: assrtFetch,
   assrtFetchBilingual: assrtFetchBilingual,
+  pickArchiveCandidates: pickArchiveCandidates,
+  pickFromArchive: pickFromArchive,
+  pickDualFromArchive: pickDualFromArchive,
   rankCandidates: rankCandidates,
   cacheKey: cacheKey,
   readCacheIndex: readCacheIndex,
