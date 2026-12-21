@@ -47,13 +47,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
-import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -163,6 +161,7 @@ class VideoPlayerActivity : Activity() {
     private var locked = false
     private var sheet: View? = null
     private var sheetBottom = false       // 当前面板是从底部弹出来的（竖屏），关闭时往下收
+    private var sheetBack: (() -> Unit)? = null   // 子面板的返回动作：字幕设置 → 播放设置、搜索字幕 → 字幕设置
     private var scaleMode = 1                 // 0 满屏 1 原比例 2 4:3 3 16:9 4 21:9
     private var loopOne = false            // 单集循环
     private var bgAudio = false            // 锁屏/切后台后继续播放声音
@@ -189,10 +188,10 @@ class VideoPlayerActivity : Activity() {
     private var subCall: Call? = null
     private var subAutoCall: Call? = null
     private var subSearchCall: Call? = null
+    private var subDownloadCall: Call? = null
     private var subAttachedUrl: String? = null
-    private var subRecovered = false            // 字幕加载失败后是否已经降级重试过一次
-    private val subMixCalls = ArrayList<Call>() // 中英双语合并时在途的字幕文本请求
-    private var subMixGen = 0                   // 作废在途双语合并回调：取消请求不代表读响应的线程已经停下
+    private val subLoadCalls = ArrayList<Call>() // 在途的字幕文本请求（单条 / 中英双语共用）
+    private var subLoadGen = 0                   // 作废在途字幕加载回调：取消请求不代表读响应的线程已经停下
 
     /* 画面尺寸：满屏（拉伸铺满全屏）／原比例（保持宽高比，留黑边） */
     private val SCALE_NAMES = arrayOf("满屏", "原比例", "4:3", "16:9")
@@ -245,8 +244,24 @@ class VideoPlayerActivity : Activity() {
             }
             emitTime()
             publish()
+            if (::subtitleOverlay.isInitialized) subtitleOverlay.updatePosition(p.currentPosition)
             ui.postDelayed(this, 1000)
         }
+    }
+
+    /* 字幕显示按播放进度驱动：只管当前是否该显示某几条字幕，不动播放器/视频源 */
+    private val subCueTicker = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            if (!::subtitleOverlay.isInitialized) return
+            subtitleOverlay.updatePosition(p.currentPosition)
+            if (p.isPlaying && subtitleOverlay.hasCues()) ui.postDelayed(this, 80)
+        }
+    }
+
+    private fun startSubCueTicker() {
+        ui.removeCallbacks(subCueTicker)
+        ui.post(subCueTicker)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -567,15 +582,28 @@ class VideoPlayerActivity : Activity() {
         sheet?.let { (it.parent as? ViewGroup)?.removeView(it) }
         sheet = null
         sheetBottom = false
+        sheetBack = null
+    }
+
+    /* 面板内返回：有父面板就回到父面板，没有就收掉当前面板 */
+    private fun sheetBackOrClose() {
+        val back = sheetBack
+        if (back != null) {
+            sheetBack = null
+            back()
+        } else {
+            closeSheetAnimated()
+        }
     }
 
     /* 面板按方向换形态：竖屏从底部弹（主流播放器做法），横屏仍从右侧抽屉滑出。
-       heightPx > 0 用固定高度，否则按内容贴合 —— 倍速/设置贴合，选集给 0.6 屏高。 */
-    private fun openPanel(heightPx: Int, fill: LinearLayout.() -> Unit) {
-        if (isFullscreen) openRightPanel(fill) else openBottomSheet(heightPx, fill)
+       heightPx > 0 用固定高度，否则按内容贴合 —— 倍速/设置贴合，选集给 0.6 屏高。
+       onBack 非空时系统返回键和标题栏返回箭头会回到父面板。 */
+    private fun openPanel(heightPx: Int, onBack: (() -> Unit)? = null, fill: LinearLayout.() -> Unit) {
+        if (isFullscreen) openRightPanel(onBack, fill) else openBottomSheet(heightPx, onBack, fill)
     }
 
-    private fun openBottomSheet(heightPx: Int, fill: LinearLayout.() -> Unit) {
+    private fun openBottomSheet(heightPx: Int, onBack: (() -> Unit)? = null, fill: LinearLayout.() -> Unit) {
         closeSheet()
         val dim = FrameLayout(this).apply {
             setBackgroundColor(if (themeDark()) 0x66000000 else 0x400F172A)
@@ -604,6 +632,7 @@ class VideoPlayerActivity : Activity() {
         rootLayout.addView(dim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         sheet = dim
         sheetBottom = true
+        sheetBack = onBack
         panel.post {
             if (sheet !== dim) return@post
             panel.translationY = panel.height.toFloat()
@@ -620,8 +649,34 @@ class VideoPlayerActivity : Activity() {
         setPadding(dp(2), dp(14), 0, dp(10))
     }
 
+    /* 带返回箭头的标题（字幕设置 / 搜索字幕）：点击返回上一级设置面板 */
+    private fun sheetTitleWithBack(text: String, onBack: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        row.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_back)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setColorFilter(themePrimary())
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            val bg = rippleBg()
+            if (bg != 0) setBackgroundResource(bg)
+            contentDescription = "返回"
+            setOnClickListener { onBack() }
+        }, LinearLayout.LayoutParams(dp(32), dp(32)))
+        row.addView(TextView(this).apply {
+            this.text = text
+            setTextColor(themePrimary())
+            textSize = 15f
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = dp(4) })
+        return row
+    }
+
     /* ── 右侧设置面板（倍速 / 播放方式 / 定时关闭共用）：占屏宽 30%，从右滑出 ── */
-    private fun openRightPanel(fill: LinearLayout.() -> Unit) {
+    private fun openRightPanel(onBack: (() -> Unit)?, fill: LinearLayout.() -> Unit) {
         closeSheet()
         val dim = FrameLayout(this).apply {
             setBackgroundColor(0x66000000)
@@ -649,6 +704,7 @@ class VideoPlayerActivity : Activity() {
         rootLayout.addView(dim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         sheet = dim
         sheetBottom = false
+        sheetBack = onBack
         panel.translationX = panelW.toFloat()
         panel.animate().translationX(0f).setDuration(200).start()
     }
@@ -738,7 +794,8 @@ class VideoPlayerActivity : Activity() {
         subOn = on
         saveSubPrefs()
         if (!on) {
-            cancelMixCalls()
+            cancelSubLoads()
+            ui.removeCallbacks(subCueTicker)
             player?.let { p ->
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
@@ -750,7 +807,6 @@ class VideoPlayerActivity : Activity() {
         /* 重新打开：清掉旧的挂载标记，让 applySubMode 真正重新挂上轨道 */
         subActive = null
         subAttachedUrl = null
-        subRecovered = false
         val t = tracks.getOrNull(index)
         if (t != null && player != null && !audioOnly) {
             applySubMode(subGen, t, allowFetch = true, fromUser = fromUser)
@@ -805,7 +861,7 @@ class VideoPlayerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), dp(12), 0, dp(12))
             isClickable = true
-            setOnClickListener { showSubtitlePanel() }
+            setOnClickListener { showSubtitlePanel(parent = { showSettingsPanel() }) }
             visibility = if (subOn) View.VISIBLE else View.GONE
         }
         row.addView(rowIcon(R.drawable.ic_tune), LinearLayout.LayoutParams(dp(18), dp(18)))
@@ -824,16 +880,17 @@ class VideoPlayerActivity : Activity() {
     }
 
     /* 字幕设置面板：搜索字幕 + 字幕显示设置（轨道 / 语言 / 字号 / 颜色），卡片式行样式。
-       开关/切轨/切语言会改变其他行的选中态，重建 body 让高亮与开关状态立刻跟上 */
-    private fun showSubtitlePanel() {
-        openPanel(0) {
-            addView(sheetTitle("字幕设置"))
+       开关/切轨/切语言会改变其他行的选中态，重建 body 让高亮与开关状态立刻跟上。
+       parent 非空时（从播放设置进入）返回键回到播放设置。 */
+    private fun showSubtitlePanel(parent: (() -> Unit)? = null) {
+        openPanel(0, onBack = parent) {
+            addView(sheetTitleWithBack("字幕设置") { sheetBackOrClose() })
             val body = LinearLayout(this@VideoPlayerActivity).apply { orientation = LinearLayout.VERTICAL }
             addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             fun rebuild() {
                 body.removeAllViews()
                 body.addView(subToggleCard { body.post { rebuild() } })
-                body.addView(subSearchRow())
+                body.addView(subSearchRow { showSubSearchPanel(onBack = { showSubtitlePanel(parent) }) })
                 body.addView(subTrackRow(card = true) { body.post { rebuild() } })
                 body.addView(subLangRow(card = true) { body.post { rebuild() } })
                 body.addView(subSizeRow(card = true))
@@ -899,7 +956,7 @@ class VideoPlayerActivity : Activity() {
             applySubStyle()
         }
 
-    private fun subSearchRow(): LinearLayout {
+    private fun subSearchRow(onClick: () -> Unit = { showSubSearchPanel() }): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -907,7 +964,7 @@ class VideoPlayerActivity : Activity() {
             background = subCardSurface()
             layoutParams = cardParams()
             isClickable = true
-            setOnClickListener { showSubSearchPanel() }
+            setOnClickListener { onClick() }
         }
         row.addView(rowIcon(R.drawable.ic_search), LinearLayout.LayoutParams(dp(18), dp(18)))
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -949,11 +1006,11 @@ class VideoPlayerActivity : Activity() {
         return b
     }
 
-    private fun cancelMixCalls() {
-        subMixGen++
-        val list = synchronized(subMixCalls) {
-            val copy = subMixCalls.toList()
-            subMixCalls.clear()
+    private fun cancelSubLoads() {
+        subLoadGen++
+        val list = synchronized(subLoadCalls) {
+            val copy = subLoadCalls.toList()
+            subLoadCalls.clear()
             copy
         }
         list.forEach { try { it.cancel() } catch (e: Exception) {} }
@@ -964,30 +1021,19 @@ class VideoPlayerActivity : Activity() {
         try { subCall?.cancel() } catch (e: Exception) {}
         try { subAutoCall?.cancel() } catch (e: Exception) {}
         try { subSearchCall?.cancel() } catch (e: Exception) {}
-        subCall = null; subAutoCall = null; subSearchCall = null
-        cancelMixCalls()
+        try { subDownloadCall?.cancel() } catch (e: Exception) {}
+        subCall = null; subAutoCall = null; subSearchCall = null; subDownloadCall = null
+        cancelSubLoads()
         subTracks = emptyList()
         subActive = null
         subAttachedUrl = null
-        subRecovered = false
         subConfigured = false
+        ui.removeCallbacks(subCueTicker)
         if (::subtitleOverlay.isInitialized) subtitleOverlay.clear()
     }
 
-    private fun buildMediaItem(url: String, sub: Subs.Track?): MediaItem {
-        val b = MediaItem.Builder().setUri(url)
-        if (sub != null) {
-            val cfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                .setMimeType(Subs.mimeOf(sub.ext))
-                .setLanguage(sub.lang.ifEmpty { "und" })
-                .setLabel(subLabel(sub))
-                .setId(sub.id)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            b.setSubtitleConfigurations(listOf(cfg))
-        }
-        return b.build()
-    }
+    /* 字幕不再写进 MediaItem：只给播放器视频地址，文本由 App 拉取/解析后交给 SubtitleOverlay 绘制 */
+    private fun buildMediaItem(url: String): MediaItem = MediaItem.Builder().setUri(url).build()
 
     private fun localSubTracks(srel: String): List<Subs.Track> {
         if (srel.isEmpty()) return emptyList()
@@ -1000,26 +1046,6 @@ class VideoPlayerActivity : Activity() {
         }.getOrDefault(emptyList())
     }
 
-    private fun applyTextParams(p: ExoPlayer, sub: Subs.Track?) {
-        val b = p.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, sub == null)
-            .setSelectUndeterminedTextLanguage(true)
-        if (sub != null && sub.lang.isNotEmpty()) b.setPreferredTextLanguage(sub.lang)
-        p.trackSelectionParameters = b.build()
-    }
-
-    /* 重建 MediaItem 以换字幕轨道（保留当前进度和播放态）。只在字幕到达/切轨/降级时调用 */
-    private fun applySubtitleItem(p: ExoPlayer, t: Track, sub: Subs.Track?) {
-        val pos = p.currentPosition.coerceAtLeast(0L)
-        val play = p.playWhenReady
-        subtitleOverlay.clear()   // 切轨/降级时先别留着上一条字幕的残留
-        p.setMediaItem(buildMediaItem(mediaUrl(t.rel), sub), pos)
-        p.prepare()
-        p.playWhenReady = play
-        subAttachedUrl = sub?.url
-        applyTextParams(p, sub)
-    }
-
     private fun bestSubOf(pred: (Subs.Track) -> Boolean, mode: String): Subs.Track? {
         val prefs = Subs.prefsFor(mode)
         return Subs.sortByPrefs(subTracks.filter(pred), prefs).firstOrNull()
@@ -1028,21 +1054,55 @@ class VideoPlayerActivity : Activity() {
     private fun bestZhSub(): Subs.Track? = bestSubOf({ Subs.isZh(it.lang) }, "zh")
     private fun bestEnSub(): Subs.Track? = bestSubOf({ Subs.isEn(it.lang) }, "en")
 
-    /* 挂单条字幕（不重建 UI 面板） */
+    /* 挂单条字幕：文本拉取与解析都在后台线程，回到主线程只换 Overlay 的 cue 列表，不碰播放器 */
     private fun attachSingle(p: ExoPlayer, t: Track, sub: Subs.Track, hud: Boolean = true) {
         subActive = sub.id
         subOn = true
-        subRecovered = false
+        subAttachedUrl = sub.url
         saveSubPrefs()
         applySubStyle()
-        applySubtitleItem(p, t, sub)
-        if (hud) { showHud("字幕：" + subLabel(sub)); hideHudSoon() }
+        subtitleOverlay.clear()
+        loadSingleCues(p, sub, hud)
+    }
+
+    private fun loadSingleCues(p: ExoPlayer, sub: Subs.Track, hud: Boolean) {
+        cancelSubLoads()
+        val token = subLoadGen
+        val subId = sub.id
+        val isFile = sub.url.startsWith("file://")
+        val call = if (isFile) null else (client?.newCall(authedBuilder(sub.url).build()) ?: return)
+        if (call != null) synchronized(subLoadCalls) { subLoadCalls.add(call) }
+        Thread {
+            val text = fetchCueText(sub.url, call)
+            if (call != null) synchronized(subLoadCalls) { subLoadCalls.remove(call) }
+            val cues = if (text.isNullOrBlank()) emptyList() else Subs.parseCues(text, sub.ext)
+            ui.post {
+                if (token != subLoadGen || player !== p || isFinishing || isDestroyed) return@post
+                if (!subOn || subActive != subId) return@post
+                if (cues.isEmpty()) {
+                    subAttachedUrl = null
+                    if (hud) { showHud("字幕加载失败"); hideHudSoon() }
+                    return@post
+                }
+                subtitleOverlay.setTimedCues(cues)
+                subtitleOverlay.updatePosition(p.currentPosition)
+                startSubCueTicker()
+                if (hud) { showHud("字幕：" + subLabel(sub)); hideHudSoon() }
+            }
+        }.start()
+    }
+
+    private fun fetchCueText(url: String, call: Call?): String? {
+        if (url.startsWith("file://")) {
+            val path = Uri.parse(url).path ?: return null
+            return try { java.io.File(path).readText(Charsets.UTF_8) } catch (e: Exception) { null }
+        }
+        return if (call != null) fetchCallText(call) else null
     }
 
     private fun pickSubtitle(sub: Subs.Track) {
         val p = player ?: return
         val t = tracks.getOrNull(index) ?: return
-        cancelMixCalls()
         attachSingle(p, t, sub, true)
     }
 
@@ -1067,7 +1127,6 @@ class VideoPlayerActivity : Activity() {
             "en" -> {
                 val en = bestEnSub()
                 if (en != null) {
-                    cancelMixCalls()
                     if (!subOn || subActive != en.id || subAttachedUrl != en.url) attachSingle(p, t, en, fromUser)
                     return true
                 }
@@ -1077,7 +1136,6 @@ class VideoPlayerActivity : Activity() {
                 }
                 val fallback = bestZhSub() ?: subTracks.firstOrNull()
                 if (fallback != null) {
-                    cancelMixCalls()
                     if (!subOn || subActive != fallback.id || subAttachedUrl != fallback.url) attachSingle(p, t, fallback, false)
                 }
                 if (fromUser) {
@@ -1105,7 +1163,6 @@ class VideoPlayerActivity : Activity() {
                 }
                 val one = zh ?: en
                 if (one != null) {
-                    cancelMixCalls()
                     if (!subOn || subActive != one.id || subAttachedUrl != one.url) attachSingle(p, t, one, false)
                 }
                 if (fromUser) {
@@ -1117,7 +1174,6 @@ class VideoPlayerActivity : Activity() {
             else -> {
                 val zh = bestZhSub() ?: subTracks.firstOrNull()
                 if (zh != null) {
-                    cancelMixCalls()
                     if (!subOn || subActive != zh.id || subAttachedUrl != zh.url) attachSingle(p, t, zh, fromUser)
                     return true
                 }
@@ -1137,54 +1193,53 @@ class VideoPlayerActivity : Activity() {
         } catch (e: Exception) { null }
     }
 
-    /* 中英双语：拉下中英两条字幕文本，按时间轴合并成一条 SRT 再挂到播放器 */
+    /* 中英双语：后台拉取并解析中英两条字幕，按时间轴合并 cue 列表后交给 Overlay 绘制 */
     private fun attachBilingual(zh: Subs.Track, en: Subs.Track, t: Track, gen: Int, p: ExoPlayer) {
-        cancelMixCalls()
-        val mixGen = subMixGen
-        val cl = client ?: return
+        val callZh = if (zh.url.startsWith("file://")) null else client?.newCall(authedBuilder(zh.url).build())
+        val callEn = if (en.url.startsWith("file://")) null else client?.newCall(authedBuilder(en.url).build())
+        if (callZh == null && !zh.url.startsWith("file://")) return
+        if (callEn == null && !en.url.startsWith("file://")) return
+        cancelSubLoads()
+        val token = subLoadGen
         val mixId = "mix:" + zh.id + "|" + en.id
-        val callZh = cl.newCall(authedBuilder(zh.url).build())
-        val callEn = cl.newCall(authedBuilder(en.url).build())
-        synchronized(subMixCalls) { subMixCalls.add(callZh); subMixCalls.add(callEn) }
+        subActive = mixId
+        subAttachedUrl = mixId
+        subtitleOverlay.clear()
+        synchronized(subLoadCalls) {
+            callZh?.let { subLoadCalls.add(it) }
+            callEn?.let { subLoadCalls.add(it) }
+        }
         Thread {
-            val textZh = fetchCallText(callZh)
-            val textEn = fetchCallText(callEn)
-            synchronized(subMixCalls) { subMixCalls.remove(callZh); subMixCalls.remove(callEn) }
+            val textZh = fetchCueText(zh.url, callZh)
+            val textEn = fetchCueText(en.url, callEn)
+            synchronized(subLoadCalls) {
+                callZh?.let { subLoadCalls.remove(it) }
+                callEn?.let { subLoadCalls.remove(it) }
+            }
+            val zhCues = if (textZh.isNullOrBlank()) emptyList() else Subs.parseCues(textZh, zh.ext)
+            val enCues = if (textEn.isNullOrBlank()) emptyList() else Subs.parseCues(textEn, en.ext)
+            val merged = Subs.mergeCueLists(zhCues, enCues)
+            val fallback = if (zhCues.isNotEmpty()) zh to zhCues else if (enCues.isNotEmpty()) en to enCues else null
             ui.post {
-                if (mixGen != subMixGen || gen != subGen || player !== p || isFinishing || isDestroyed) return@post
+                if (token != subLoadGen || gen != subGen || player !== p || isFinishing || isDestroyed) return@post
                 /* 加载期间用户关掉了字幕：别再把结果挂回去或弹失败提示 */
-                if (!subOn) return@post
-                val merged = if (!textZh.isNullOrBlank() && !textEn.isNullOrBlank()) {
-                    Subs.mergeBilingual(textZh, zh.ext, textEn, en.ext)
-                } else ""
-                if (merged.isBlank()) {
-                    val one = if (!textZh.isNullOrBlank()) zh else if (!textEn.isNullOrBlank()) en else null
-                    if (one != null) {
-                        attachSingle(p, t, one, false)
-                        showHud("字幕：" + subLabel(one)); hideHudSoon()
+                if (!subOn || subActive != mixId) return@post
+                if (merged.isEmpty()) {
+                    if (fallback != null) {
+                        attachSingle(p, t, fallback.first, false)
+                        showHud("字幕：" + subLabel(fallback.first)); hideHudSoon()
                     } else {
+                        subActive = null
+                        subAttachedUrl = null
                         showHud("中英字幕加载失败"); hideHudSoon()
                     }
                     return@post
                 }
-                val file = java.io.File(filesDir, "sub-bilingual.srt")
-                try {
-                    file.writeText(merged, Charsets.UTF_8)
-                } catch (e: Exception) {
-                    showHud("中英字幕保存失败"); hideHudSoon()
-                    return@post
-                }
-                val mix = Subs.Track(
-                    id = mixId, name = "bilingual.srt", ext = "srt",
-                    lang = zh.lang.ifEmpty { "zh-Hans" }, label = "中英双语",
-                    url = Uri.fromFile(file).toString(), source = "mix"
-                )
-                subActive = mixId
-                subOn = true
-                subRecovered = false
                 saveSubPrefs()
                 applySubStyle()
-                applySubtitleItem(p, t, mix)
+                subtitleOverlay.setTimedCues(merged)
+                subtitleOverlay.updatePosition(p.currentPosition)
+                startSubCueTicker()
                 showHud("字幕：中英双语"); hideHudSoon()
             }
         }.start()
@@ -1291,7 +1346,7 @@ class VideoPlayerActivity : Activity() {
     }
 
     /* 手动搜索字幕：可改关键词，点结果下载并挂载 */
-    private fun showSubSearchPanel() {
+    private fun showSubSearchPanel(onBack: (() -> Unit)? = null) {
         val t = tracks.getOrNull(index) ?: return
         val srel = serverRel(t)
         if (base.isEmpty() || srel.isEmpty()) { toast("当前不可搜索字幕"); return }
@@ -1311,7 +1366,6 @@ class VideoPlayerActivity : Activity() {
         val langArr = JSONArray(Subs.prefsFor(subLangPref))
 
         fun download(item: JSONObject) {
-            status.text = "下载中…"
             val itemLang = item.optString("lang")
             val itemLangs = item.optJSONArray("langs")
             var hasEn = Subs.isEn(itemLang)
@@ -1335,9 +1389,22 @@ class VideoPlayerActivity : Activity() {
                 .put("langs", JSONArray(langs)).put("dual", dual).toString()
             val req = authedBuilder(base + "/api/sub/download?libId=" + Uri.encode(t.libId))
                 .post(body.toRequestBody(JSON_MEDIA)).build()
-            client?.newCall(req)?.enqueue(object : Callback {
+            val call = client?.newCall(req) ?: return
+            try { subDownloadCall?.cancel() } catch (e: Exception) {}
+            subDownloadCall = call
+            /* 点完就退回视频，下载在后台继续，完成后再自动挂上 */
+            closeSheetAnimated()
+            showHud("字幕后台自动下载中，下载后将自动加载")
+            hideHudAfter(2500)
+            call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    ui.post { if (gen == subGen) status.text = "下载失败，请稍后再试" }
+                    if (call.isCanceled()) return
+                    ui.post {
+                        if (subDownloadCall !== call) return@post
+                        subDownloadCall = null
+                        if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
+                        showHud("字幕下载失败，请稍后再试"); hideHudSoon()
+                    }
                 }
                 override fun onResponse(call: Call, response: Response) {
                     val text = try { response.use { it.body?.string().orEmpty() } } catch (e: Exception) { "" }
@@ -1349,10 +1416,13 @@ class VideoPlayerActivity : Activity() {
                         if (got.isEmpty()) o.optJSONObject("sub")?.let { got.add(subTrackOf(it, base)) }
                     }
                     ui.post {
+                        if (subDownloadCall !== call) return@post
+                        subDownloadCall = null
                         if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
                         if (got.isEmpty()) {
                             val msg = o?.optJSONObject("error")?.optString("message").orEmpty()
-                            status.text = if (msg.isNotEmpty()) msg else "下载失败，请稍后再试"
+                            showHud(if (msg.isNotEmpty()) msg else "字幕下载失败，请稍后再试")
+                            hideHudSoon()
                             return@post
                         }
                         for (sub in got) {
@@ -1360,8 +1430,15 @@ class VideoPlayerActivity : Activity() {
                         }
                         subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
                         subOn = true
-                        applySubMode(gen, t, allowFetch = true, fromUser = false)
-                        closeSheetAnimated()
+                        val applied = applySubMode(gen, t, allowFetch = true, fromUser = false)
+                        if (applied) {
+                            val msg = if (subActive?.startsWith("mix:") == true) "字幕：中英双语"
+                                else subTracks.firstOrNull { it.id == subActive }?.let { "字幕：" + subLabel(it) }
+                                    ?: "字幕已加载"
+                            showHud(msg); hideHudSoon()
+                        } else {
+                            showHud("字幕下载完成，正在加载"); hideHudSoon()
+                        }
                     }
                 }
             })
@@ -1436,8 +1513,8 @@ class VideoPlayerActivity : Activity() {
             })
         }
 
-        openPanel(0) {
-            addView(sheetTitle("搜索字幕"))
+        openPanel(0, onBack = onBack) {
+            addView(sheetTitleWithBack("搜索字幕") { sheetBackOrClose() })
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             val bar = LinearLayout(this@VideoPlayerActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1736,6 +1813,7 @@ class VideoPlayerActivity : Activity() {
     private fun closeSheetAnimated() {
         val d = sheet ?: return
         sheet = null
+        sheetBack = null
         val panel = (d as? ViewGroup)?.getChildAt(0)
         val parent = d.parent as? ViewGroup
         if (panel != null && parent != null) {
@@ -1945,9 +2023,11 @@ class VideoPlayerActivity : Activity() {
         fadeHud(true)
     }
 
-    private fun hideHudSoon() {
+    private fun hideHudSoon() = hideHudAfter(700)
+
+    private fun hideHudAfter(ms: Long) {
         ui.removeCallbacks(hudRunnable)
-        ui.postDelayed(hudRunnable, 700)
+        ui.postDelayed(hudRunnable, ms)
     }
 
     /* ── 播放 ── */
@@ -1966,23 +2046,8 @@ class VideoPlayerActivity : Activity() {
         titleView.text = t.title
         subView.text = if (t.sub.isNotEmpty()) t.sub + "  ·  " + (index + 1) + "/" + tracks.size else (index + 1).toString() + "/" + tracks.size
 
-        /* 已下载视频的本机字幕同步挂上：不用等网络，也避免起播后再重建一次 MediaItem */
-        var preSub: Subs.Track? = null
-        if (!audioOnly) {
-            val preLocal = localSubTracks(serverRel(t))
-            if (preLocal.isNotEmpty()) {
-                subTracks = Subs.sortByPrefs(preLocal, Subs.prefsFor(subLangPref))
-                if (subOn) {
-                    preSub = subTracks.firstOrNull()
-                    subActive = preSub?.id
-                    subAttachedUrl = preSub?.url
-                }
-            }
-        }
-
         val url = mediaUrl(t.rel)
-        /* 字幕和视频共用这个 DataSource：即使视频走本机离线文件，服务端字幕也要带凭据。
-           Cookie 按服务端域名取（本机 127.0.0.1 的 Cookie 对服务端没用） */
+        /* 视频走这个 DataSource；字幕由 OkHttp 单独拉取，不再拼进 MediaItem */
         val cookieUrl = if (url.startsWith("http://127.0.0.1")) base else url
         val cookie = if (cookieUrl.isNotEmpty()) CookieManager.getInstance().getCookie(cookieUrl) ?: "" else ""
         val dsProps = HashMap<String, String>()
@@ -1991,8 +2056,7 @@ class VideoPlayerActivity : Activity() {
         if (tok.isNotEmpty()) dsProps["Authorization"] = "Bearer " + tok
         val dsBase = OkHttpDataSource.Factory(client!!).setDefaultRequestProperties(dsProps)
         val ds = DefaultDataSource.Factory(this, dsBase)
-        val msf = DefaultMediaSourceFactory(ds).setSubtitleParserFactory(DefaultSubtitleParserFactory())
-        msf.experimentalParseSubtitlesDuringExtraction(true)
+        val msf = DefaultMediaSourceFactory(ds)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(30000, 120000, 5000, 10000)
             .build()
@@ -2004,6 +2068,8 @@ class VideoPlayerActivity : Activity() {
             .build()
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
+                subtitleOverlay.updatePosition(p.currentPosition)
+                if (playing) startSubCueTicker()
                 /* 横滑拖动期间的暂停只是预览手段：不弹中央播放键、不推暂停态给网页/通知栏 */
                 if (seekDragging) {
                     syncKeepScreenOn()
@@ -2016,6 +2082,13 @@ class VideoPlayerActivity : Activity() {
                 publish()
                 syncKeepScreenOn()
                 if (playing) scheduleHide() else showControls()
+            }
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (player === p) subtitleOverlay.updatePosition(p.currentPosition)
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 var w = videoSize.width * videoSize.pixelWidthHeightRatio
@@ -2031,21 +2104,7 @@ class VideoPlayerActivity : Activity() {
                 syncKeepScreenOn()
                 if (state == Player.STATE_ENDED) ui.post { onEnded() }
             }
-            override fun onCues(cueGroup: CueGroup) {
-                if (player !== p) return
-                if (!subOn || subActive == null || audioOnly || subAttachedUrl == null) subtitleOverlay.clear()
-                else subtitleOverlay.setCues(cueGroup.cues)
-            }
             override fun onPlayerError(error: PlaybackException) {
-                /* 字幕文件拉取失败不能把视频一起拖垮：去掉字幕原位置重试一次 */
-                if (player === p && subAttachedUrl != null && !subRecovered) {
-                    subRecovered = true
-                    Log.w("VideoPlayer", "subtitle failed, retry without subtitle")
-                    subAttachedUrl = null
-                    subtitleOverlay.clear()
-                    applySubtitleItem(p, t, null)
-                    return
-                }
                 Log.w("VideoPlayer", "error: " + error.errorCodeName + " " + (error.message ?: ""))
                 /* 断网/连不上服务器统一文案；其它错误也不暴露原生 code */
                 val net = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
@@ -2057,10 +2116,9 @@ class VideoPlayerActivity : Activity() {
         p.setVideoTextureView(tex)
         /* 后台自动下一集时窗口不可见，surface 挂不上：留标记，回前台由 reattachVideo 补挂 */
         if (!tex.isAvailable) videoDetached = true
-        p.setMediaItem(buildMediaItem(url, preSub), startMs.coerceAtLeast(0))
+        p.setMediaItem(buildMediaItem(url), startMs.coerceAtLeast(0))
         p.setPlaybackSpeed(rate)
         p.prepare()
-        if (preSub != null) applyTextParams(p, preSub)
         /* playWhenReady 在部分机型上要等一次 play() 才真正落地，两个都设，避免打开后停在 0:00 */
         p.playWhenReady = auto
         if (auto) p.play() else p.pause()
@@ -2414,8 +2472,8 @@ class VideoPlayerActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        /* 面板开着先收面板；横屏全屏再退回竖屏；最后才关播放器 */
-        if (sheet != null) { closeSheetAnimated(); return }
+        /* 面板开着先回上一级面板/收面板；横屏全屏再退回竖屏；最后才关播放器 */
+        if (sheet != null) { sheetBackOrClose(); return }
         if (isFullscreen) { setFullscreen(false); return }
         finishWithClosed()
     }

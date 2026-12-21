@@ -9,7 +9,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.View
-import androidx.media3.common.text.Cue
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -303,9 +302,14 @@ fun parseSubTracks(arr: JSONArray?, base: String): List<Subs.Track> {
 }
 
 /* 视频上方的字幕层：单个 View 自绘多行文本，居中贴底（留出控制栏高度）。
-   注意：不能可点击/可聚焦，否则会把全屏手势层的触摸吃掉。 */
+   注意：不能可点击/可聚焦，否则会把全屏手势层的触摸吃掉。
+   字幕文本由 App 自己解析后按播放进度喂进来，不再挂 ExoPlayer 文本轨，换字幕无需重建视频源；
+   折行结果会缓存，只有当前显示内容/字号/宽度变化时才重新排版。 */
 class SubtitleOverlay(ctx: Context) : View(ctx) {
-    private var cues: List<Cue> = emptyList()
+    private var cues: List<Subs.TimedCue> = emptyList()
+    private var prefixMaxEnd: LongArray = LongArray(0)   // 前缀最大结束时间：倒扫定位重叠字幕时的剪枝依据
+    private var activeIdx: IntArray = IntArray(0)       // 当前时间点命中的字幕下标（升序）
+    private var scratchIdx: IntArray = IntArray(4)
     private var textSizeSp = 19f
     private var textColor = 0xFFFFFFFF.toInt()
     private val density = resources.displayMetrics.density
@@ -320,6 +324,11 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         strokeJoin = Paint.Join.ROUND
         color = 0xE6000000.toInt()
     }
+    private var lines: List<String> = emptyList()
+    private var linesDirty = true
+    private var cachedMaxW = -1f
+    private var lineH = 0f
+    private var fontTop = 0f
 
     init {
         isClickable = false
@@ -332,66 +341,117 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         if (textSizeSp == sizeSp && textColor == color) return
         textSizeSp = sizeSp
         textColor = color
+        linesDirty = true
         invalidate()
     }
 
-    fun setCues(list: List<Cue>) {
+    fun hasCues(): Boolean = cues.isNotEmpty()
+
+    /* 整轨替换（解析好的时间轴列表，按 start 升序） */
+    fun setTimedCues(list: List<Subs.TimedCue>) {
         if (list.isEmpty() && cues.isEmpty()) return
         cues = list
+        val pm = LongArray(list.size)
+        var m = 0L
+        for (i in list.indices) {
+            if (list[i].end > m) m = list[i].end
+            pm[i] = m
+        }
+        prefixMaxEnd = pm
+        activeIdx = IntArray(0)
+        lines = emptyList()
+        linesDirty = true
         invalidate()
     }
 
     fun clear() {
-        if (cues.isEmpty()) return
+        if (cues.isEmpty() && activeIdx.isEmpty()) return
         cues = emptyList()
+        prefixMaxEnd = LongArray(0)
+        activeIdx = IntArray(0)
+        lines = emptyList()
+        linesDirty = true
         invalidate()
+    }
+
+    /* 播放进度驱动：只在「当前该显示哪几条」变化时才重绘 */
+    fun updatePosition(ms: Long) {
+        if (cues.isEmpty()) {
+            if (activeIdx.isNotEmpty()) clear()
+            return
+        }
+        var lo = 0
+        var hi = cues.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cues[mid].start <= ms) lo = mid + 1 else hi = mid
+        }
+        var count = 0
+        var i = lo - 1
+        while (i >= 0 && prefixMaxEnd[i] > ms) {
+            if (cues[i].end > ms) {
+                if (count == scratchIdx.size) scratchIdx = scratchIdx.copyOf(count * 2)
+                scratchIdx[count++] = i
+            }
+            i--
+        }
+        /* 倒序扫描得到的是从晚到早，反转后与 activeIdx 比较 */
+        var same = count == activeIdx.size
+        if (same) {
+            for (k in 0 until count) {
+                if (scratchIdx[count - 1 - k] != activeIdx[k]) { same = false; break }
+            }
+        }
+        if (same) return
+        activeIdx = IntArray(count) { scratchIdx[count - 1 - it] }
+        linesDirty = true
+        invalidate()
+    }
+
+    private fun buildLines(maxW: Float) {
+        val sizePx = textSizeSp * scaled
+        fill.textSize = sizePx
+        stroke.textSize = sizePx
+        stroke.strokeWidth = Math.max(3f * density, sizePx * 0.09f)
+        val out = ArrayList<String>(activeIdx.size * 2)
+        for (idx in activeIdx) {
+            val block = cues[idx].text
+            if (block.isEmpty()) continue
+            for (raw in block.split('\n')) {
+                var s = raw.trim()
+                while (s.isNotEmpty()) {
+                    val n = Math.max(1, fill.breakText(s, true, maxW, null))
+                    out.add(s.substring(0, n))
+                    s = s.substring(n).trimStart()
+                }
+            }
+        }
+        val fm = fill.fontMetrics
+        lineH = fm.bottom - fm.top + 2f * density
+        fontTop = fm.top
+        lines = out
+        cachedMaxW = maxW
+        linesDirty = false
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width
         val h = height
-        if (w <= 0 || h <= 0 || cues.isEmpty()) return
-        val blocks = ArrayList<String>()
-        for (c in cues) {
-            val t = c.text?.toString() ?: continue
-            if (t.isBlank()) continue
-            val cleaned = Subs.cleanCueText(t)
-            if (cleaned.isNotEmpty()) blocks.add(cleaned)
-        }
-        if (blocks.isEmpty()) return
-
-        val sizePx = textSizeSp * scaled
-        fill.textSize = sizePx
-        stroke.textSize = sizePx
-        stroke.strokeWidth = Math.max(3f * density, sizePx * 0.09f)
+        if (w <= 0 || h <= 0 || activeIdx.isEmpty()) return
         val pad = 10f * density
         val maxW = w - pad * 2
         if (maxW <= 0) return
-
-        /* 按宽度折行（中文逐字折，英文按单词尽量不切断——breakText 给的就是边界） */
-        val lines = ArrayList<String>()
-        for (block in blocks) {
-            for (raw in block.split('\n')) {
-                var s = raw.trim()
-                while (s.isNotEmpty()) {
-                    val n = Math.max(1, fill.breakText(s, true, maxW, null))
-                    lines.add(s.substring(0, n))
-                    s = s.substring(n).trimStart()
-                }
-            }
-        }
+        if (linesDirty || maxW != cachedMaxW) buildLines(maxW)
         if (lines.isEmpty()) return
 
-        val fm = fill.fontMetrics
-        val lineH = fm.bottom - fm.top + 2f * density
         val totalH = lineH * lines.size
         /* 字幕贴底一些：原来 58dp/10% 偏高，压到 50dp/7%；底栏控件约 54dp，仍留出约 8dp 间隙 */
         val bottomInset = Math.max(50f * density, h * 0.07f)
-        var baseline = h - bottomInset - pad - totalH - fm.top
+        var baseline = h - bottomInset - pad - totalH - fontTop
+        fill.color = textColor
         for (line in lines) {
             canvas.drawText(line, w / 2f, baseline, stroke)
-            fill.color = textColor
             canvas.drawText(line, w / 2f, baseline, fill)
             baseline += lineH
         }
