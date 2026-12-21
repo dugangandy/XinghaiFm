@@ -61,6 +61,14 @@
   let pendingId = '';
   let srcUrl = '';
 
+  /* 原生回推的归属校验：带 id 字段的必须正好是当前这条（空串也算——原生刚 stop 的
+     迟到回推 id 为空，不能拿它把刚换上的新曲目状态冲掉）；旧 APK 的回推没带 id 字段，
+     保留旧行为放行。没有源（已 stop）的回推由调用处的 !srcUrl 挡住。 */
+  function foreignPush(d) {
+    if (!d || !Object.prototype.hasOwnProperty.call(d, 'id')) return false;
+    return String(d.id || '') !== pendingId;
+  }
+
   /* 原生把播放状态推回来：更新影子状态并派发对应事件 */
   function onNativeState(json) {
     let d = null;
@@ -68,11 +76,15 @@
     if (!d) return;
     const pos = (Number(d.pos) || 0) / 1000;
     const dur = (Number(d.dur) || 0) / 1000;
+    /* 已经 stop/清空（没有当前源）：原生延迟回推的旧曲目状态一律不认。
+       切库时 P.stop() 只是把「停」的指令丢给原生主线程，主线程处理完之前可能还有
+       一帧旧曲目 playing=true 的回推；认了它就会把旧曲目重新画回底栏、甚至重新起播。 */
+    if (!srcUrl) return;
     const wasPlaying = st.playing;
     const wasLoaded = st.loaded;
 
     /* 只认当前这条的状态：切集过渡期旧曲目的回推不能污染新曲目 */
-    if (d.id && pendingId && d.id !== pendingId) return;
+    if (foreignPush(d)) return;
 
     st.id = d.id ? String(d.id) : '';
     st.playing = !!d.playing;
@@ -102,8 +114,10 @@
   function onNativeError(json) {
     let d = null;
     try { d = json ? JSON.parse(json) : null; } catch (e) {}
+    /* 已 stop / 无当前源时的迟到错误不属于任何一集，别弹「播放失败」 */
+    if (!srcUrl) return;
     /* 错误归属：原生 onError 已经带了 id，旧曲目的错误不能污染新曲目的状态 */
-    if (d && d.id && pendingId && d.id !== pendingId) return;
+    if (foreignPush(d)) return;
     st.err = { code: 2, message: (d && d.msg) || '媒体加载失败，请重试或重新扫描' };
     st.playing = false;
     /* 先派发 pause：此时仍是 loaded 态，currentTime 还是出错前的位置，
@@ -118,9 +132,11 @@
   }
 
   function onNativeEnded(id) {
+    /* 已经 stop / 换库清空：旧集迟到的 ended 不能再触发「下一集」 */
+    if (!srcUrl) return;
     /* 快切集时旧集的 ended 可能晚到：只让当前这条触发 ended，
        否则旧集播完会把新集跳到下一集 */
-    if (id && pendingId && String(id) !== pendingId) return;
+    if (id && String(id) !== pendingId) return;
     st.playing = false;
     bus.emit('ended');
     bus.emit('pause');
@@ -234,12 +250,16 @@
          以前这里是空操作，原生里旧曲目一直挂着，切库/清队列后还能被通知栏误播 */
       if (String(name || '').toLowerCase() !== 'src') return;
       srcUrl = '';
+      st.id = '';
       st.loaded = false;
       st.playing = false;
       st.pos = 0;
       st.dur = 0;
       st.err = null;
       pendingAutoplay = false;
+      /* 当前曲目已作废：清掉「接下来是哪条」的归属，之后原生再回推旧 id 会被直接丢掉 */
+      pendingId = '';
+      pendingStart = 0;
       try { if (NATIVE.audioStop) NATIVE.audioStop(); } catch (e) {}
       bus.emit('emptied');
     },

@@ -1052,16 +1052,20 @@
 
   /* 上次收听的那一集：优先按资源库取（lastTracks[libId]）。
      只存一份全局 lastTrackId 时，在 A 库听完切到 B 库再切回来，记的已经是 B 库那一集，
-     A 库的底栏就恢复不出来了。全局那份留着兜底（老数据、按库记录失效时用）。
+     A 库的底栏就恢复不出来了。全局那份只在按库表整体为空（老版本数据）时才兜底。
 
      这里只认「本用户自己」的记录：本机没有时由服务端按用户下发（fs.applyMeta 落到
      state.lastTracks）。不要退回去看 progress —— 进度是库属性（多用户共享），
      拿它当上次收听会让新登录的用户一进来就看到别人听过的节目。 */
   function lastTrackOf(libId) {
     const s = FM.db.state();
-    const byLib = libId && s.lastTracks ? s.lastTracks[libId] : '';
+    const map = s.lastTracks || {};
+    const byLib = libId ? map[libId] : '';
     let t = byLib ? FM.lib.track(byLib) : null;
-    if (!t && s.lastTrackId) t = FM.lib.track(s.lastTrackId);
+    /* 只有「还停留在老版本、压根没有按库记录」时才用全局 lastTrackId 兜底。
+       按库表已经存在、只是这个库还没有记录时，绝不能用全局那份——
+       那是上一个库正在听的曲目，切到新库会把别人/上一个库的节目塞进底栏。 */
+    if (!t && !Object.keys(map).length && s.lastTrackId) t = FM.lib.track(s.lastTrackId);
     return t || null;
   }
 

@@ -19,8 +19,16 @@
   /* push() 实际会推给壳里的状态：原生在播而网页还没挂上这一集时以原生为准 */
   function effectiveState() {
     const p = FM.player;
+    /* 切库过渡期网页刚 P.stop()，原生那边的状态快照可能还停在旧曲目（playing=true）。
+       这段时间绝不能把它当成「原生在播」，否则通知栏/底栏会被旧库曲目顶回去。 */
+    const switching = !!(FM.ui && typeof FM.ui.isLibSwitching === 'function' && FM.ui.isLibSwitching());
     const ns = nativeAudioState();
-    const nativeOwns = !p.nativeVideo && !!(ns && ns.playing &&
+    /* 原生快照也带资源库归属：切库后旧库的迟到快照即使还标着 playing，
+       也不能拿来当当前库的在播（两个库有同路径曲目时 id 还会撞） */
+    const curLib = FM.lib && FM.lib.libId;
+    const nsLib = ns && ns.libId;
+    const sameLib = !nsLib || !curLib || String(nsLib) === String(curLib);
+    const nativeOwns = !switching && sameLib && !p.nativeVideo && !!(ns && ns.playing &&
       !(p.loaded && p.current && p.current.id === ns.id));
     let t = p.current;
     if (nativeOwns && ns.id && (!t || t.id !== ns.id) && FM.lib && FM.lib.track) {
@@ -98,6 +106,9 @@
      把网页播放器接回这一集，避免界面停在旧的暂停态与旧进度 */
   let nativeAdopted = false;
   function adoptNative() {
+    /* 切库期间网页已经主动停播：此时读到原生旧状态（还没停干净）不能把旧曲目接回来，
+       否则切过去底栏会显示上一个库正在播放的那一集，原生还会被重新拉起出声。 */
+    if (FM.ui && typeof FM.ui.isLibSwitching === 'function' && FM.ui.isLibSwitching()) return false;
     const st = syncNativeProgress();
     if (nativeAdopted) return false;
     /* 原生没在播不算「已接管」：之后它从通知栏/耳机键开始播时还要能再接上 */
@@ -188,6 +199,8 @@
     let d = null;
     try { d = json ? JSON.parse(json) : null; } catch (e) {}
     if (!d || !d.playing) { lastNativeAutoAdoptId = ''; return; }
+    /* 切库期间不做自动接管：这一秒内的原生回推很可能是刚停掉的旧库曲目 */
+    if (FM.ui && typeof FM.ui.isLibSwitching === 'function' && FM.ui.isLibSwitching()) return;
     if (nativeAdopted || (FM.player && FM.player.nativeVideo)) return;
     const id = d.id ? String(d.id) : '';
     if (!id || id === lastNativeAutoAdoptId) return;

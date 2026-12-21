@@ -7395,6 +7395,14 @@
     });
   }
 
+  /* ── 切库门控（移除 / 重定位 / 加库 / 切库共用）──
+     Android 的原生音频状态回推是异步的，从停播到出库完成的这段窗口里不能拿旧状态去
+     「接管播放」，否则会把上一个库正在播的曲目接回来（底栏串台 + 旧音频重新出声）。
+     用计数而不是布尔：万一有流程重叠/嵌套，先结束的那条不能把还在进行中的门控提前解掉。 */
+  let libSwitchDepth = 0;
+  function holdLibSwitch() { libSwitchDepth++; }
+  function releaseLibSwitch() { if (libSwitchDepth > 0) libSwitchDepth--; }
+
   async function removeLibFlow(l, after) {
     const ok = await confirmModal({
       title: '移除资源库',
@@ -7406,37 +7414,44 @@
     });
     if (!ok) return;
     try {
+      holdLibSwitch();
       const wasActive = l.id === FM.fs.activeId;
       if (wasActive) P.stop();
       const next = await FM.fs.remove(l.id);
       if (wasActive) {
         resetView();
-        if (next) await enterLib({ force: true });
-        else { L.clear(); renderAll(); renderWelcome(); }
+        if (next) await enterLib({ force: true, deferRender: true });
+        else L.clear();
       }
       renderAll();
+      if (wasActive && !next) renderWelcome();
       toast('已移除资源库');
       if (after) after();
     } catch (e) {
       toast(e.message || '移除失败', 'warn');
+    } finally {
+      releaseLibSwitch();
     }
   }
 
   async function relocateFlow(l, after) {
     if (!l || !FM.fs.native) { toast('当前模式不支持重新定位', 'warn'); return; }
     try {
+      holdLibSwitch();
       const wasActive = l.id === FM.fs.activeId;
       const v = await FM.fs.relocate(l.id);
       if (!v) return;
       toast('已重新定位到 ' + v.path);
       if (wasActive) {
         resetView();
-        await enterLib({ force: true });
+        await enterLib({ force: true, deferRender: true });
       }
       renderAll();
       if (after) after();
     } catch (e) {
       toast(e.message || '重新定位失败', 'warn');
+    } finally {
+      releaseLibSwitch();
     }
   }
 
@@ -7486,6 +7501,7 @@
   async function runAddLib(path, dirMode) {
     try {
       setScanBusy(true, '添加资源库…');
+      holdLibSwitch();
       const lib = await FM.fs.add(path || undefined);
       if (!lib) return;
       /* 口径只写元数据，失败不该拦住添加流程 */
@@ -7493,13 +7509,14 @@
       if (m !== 'flat') { try { await FM.fs.setDirMode(lib.id, m); lib.dirMode = m; lib.dirGroup = true; } catch (e) {} }
       P.stop();
       resetView();
-      await enterLib({ force: true });
+      await enterLib({ force: true, deferRender: true });
       renderAll();
       toast('已添加资源库「' + lib.name + '」' + (m === 'flat' ? '' : '（目录结构：' + DIR_MODE_LABEL[m][0] + '）'));
     } catch (e) {
       if (e && e.name === 'AbortError') return;
       toast(e.message || '添加资源库失败', 'warn');
     } finally {
+      releaseLibSwitch();
       setScanBusy(false);
     }
   }
@@ -7590,6 +7607,7 @@
     const started = Date.now();
     setScanBusy(true, '切换资源库…');
     try {
+      holdLibSwitch();
       /* 先停播再切通道：activate() 之后 activeId 立刻变成新库，
          而 stop() 里的 saveProgress 是按「当前库」上报的，
          曲目 id 又只由库内相对路径派生 —— 两库有同名目录时，旧库这一集的位置会写进新库 */
@@ -7600,11 +7618,13 @@
       resetView();
       /* 服务端模式：切库时强制从服务端扫描缓存重建，不用手机本地索引——
          本地索引一旦串过库，切过去会一直显示错的专辑列表；服务端缓存读取很快，不重扫盘。
-         桌面本地库仍用本地缓存秒切。 */
-      await enterLib(FM.fs.server ? { force: true } : {});
-      renderAll();
-      /* 切库会 P.stop() 清空播放器：回到这个库时把上次听到的那集放回底栏（不自动播放） */
+         桌面本地库仍用本地缓存秒切。
+         deferRender：进库过程中先别整页重绘，统一在下面 renderAll 一次，避免切库时连画两遍。 */
+      await enterLib(FM.fs.server ? { force: true, deferRender: true } : { deferRender: true });
+      /* 切库会 P.stop() 清空播放器：先把上次听到的那集放回底栏（不自动播放），
+         再整页重绘一次，底栏和列表的播放标记一次画好，不来回刷两遍 */
       restorePlayerBar();
+      renderAll();
       await endLibSwitch(seq, started);
       /* 占一个槽位：这条还挂着的时候缓存写失败，会把它换成合并文案（见 cacheBroken） */
       toast('已切换到「' + lib.name + '」', null, { key: TOAST_SWITCH });
@@ -7612,6 +7632,7 @@
       await endLibSwitch(seq, started);
       toast(e.message || '切换资源库失败', 'warn');
     } finally {
+      releaseLibSwitch();
       setScanBusy(false);
     }
   }
@@ -7714,8 +7735,11 @@
   /* 进入当前库：有缓存直接秒出，不再后台补扫 */
   async function enterLib(opts) {
     const o = opts || {};
+    /* deferRender：调用方（切库 / 添加库）会在进库完成后自己统一 renderAll 一次，
+       这里就不再中途整页重绘，减少切库时连画两遍造成的卡顿 */
+    const defer = !!o.deferRender;
     const id = FM.fs.activeId;
-    if (!id) { L.clear(); renderAll(); renderWelcome(); return; }
+    if (!id) { L.clear(); if (!defer) { renderAll(); renderWelcome(); } return; }
     /* 先把库模块的上下文切到当前库：pullMeta 的 applyMeta 用 rootKey 当前缀，
        不能等后面的 restore 才切，否则整理会写到上一个库的键下 */
     try { L.prime(id); } catch (e) {}
@@ -7726,7 +7750,7 @@
        直接 restore 会显示错的专辑数，重扫一遍（读宿主扫描缓存，不走盘） */
     const cachedMode = cached && (cached.dirMode === undefined ? (cached.dirGroup ? 'cat' : 'flat') : cached.dirMode);
     if (cached && cached.albums && cached.albums.length && cachedMode !== libDirMode(FM.fs.active())) {
-      await runScan({ silent: true, libId: id });
+      await runScan({ silent: true, libId: id, deferRender: defer });
       return;
     }
     if (cached && cached.albums && cached.albums.length) {
@@ -7736,7 +7760,7 @@
       L.restore(id);
       FM.store.write('lastLib', id);
       FM.store.touch('lastLib');
-      renderAll();
+      if (!defer) renderAll();
       /* 切库后顺手把这库的元数据落一份，远程那边才有东西可读 */
       if (FM.app && FM.app.scheduleMetaWrite) FM.app.scheduleMetaWrite(1500, true);
       /* 只有这库完全没有缓存时才补扫；期间已经切走就不扫了 */
@@ -7745,7 +7769,7 @@
       else syncScanIfNewer();
       return;
     }
-    await runScan({ silent: true });
+    await runScan({ silent: true, deferRender: defer });
   }
 
   function resetView() {
@@ -7891,8 +7915,10 @@
         FM.store.write('lastLib', FM.fs.activeId);
         FM.store.touch('lastLib');
       }
-      if (!o.silent) renderAll();
-      else if (libSignature() !== before) renderAll({ quiet: true });
+      if (!o.deferRender) {
+        if (!o.silent) renderAll();
+        else if (libSignature() !== before) renderAll({ quiet: true });
+      }
       if (scan.failed) {
         /* 后台那次扫描已经失败（不是超时）：不能把旧结果当成「扫描完成」 */
         if (!o.silent) toast('扫描失败（' + (scan.error || '网盘异常') + '），先显示上次的结果，请稍后重试', 'warn');
@@ -8034,6 +8060,7 @@
     init, renderAll, flushBootRender, paintTrack, syncMode, downloadsChanged,
     closeTopLayer,
     autoRescan, runScan, enterLib, switchLib, addLibFlow, needRescan, syncScanIfNewer,
+    isLibSwitching: function () { return libSwitchDepth > 0; },
     openLibMenu, openLibDrawer, renderStat, renderWelcome, renderBrokenLib,
     restorePlayerBar, refreshBarTime, applyPrefs,
     toast, cacheBroken, clearLocalCache, openSheet, closeSheet,
