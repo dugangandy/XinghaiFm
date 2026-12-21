@@ -48,6 +48,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -180,7 +181,7 @@ class VideoPlayerActivity : Activity() {
     private var subOn = true                    // 字幕开关（跨视频记住）
     private var subSize = 1                     // 字号档
     private var subColor = 0                    // 颜色档
-    private var subLangPref = "zh"              // 语言偏好：zh 中文优先 / en 英文优先
+    private var subLangPref = "zh"              // 语言模式：zh 中文 / en 英文 / both 中英双语
     private var subAuto = true                  // 没找到字幕时自动从字幕源下载
     private var subConfigured = false           // 服务端是否配置了在线字幕源
     private var subGen = 0                      // 换集/销毁时作废在途字幕回调
@@ -189,6 +190,7 @@ class VideoPlayerActivity : Activity() {
     private var subSearchCall: Call? = null
     private var subAttachedUrl: String? = null
     private var subRecovered = false            // 字幕加载失败后是否已经降级重试过一次
+    private val subMixCalls = ArrayList<Call>() // 中英双语合并时在途的字幕文本请求
 
     /* 画面尺寸：满屏（拉伸铺满全屏）／原比例（保持宽高比，留黑边） */
     private val SCALE_NAMES = arrayOf("满屏", "原比例", "4:3", "16:9")
@@ -719,13 +721,17 @@ class VideoPlayerActivity : Activity() {
         subTracks.forEach { names.add(subLabel(it)) }
         if (subTracks.isEmpty()) names.add("未找到字幕")
         val sel = {
-            if (!subOn || subActive == null || subTracks.isEmpty()) 0
-            else (subTracks.indexOfFirst { it.id == subActive } + 1).coerceAtLeast(1)
+            if (!subOn || subTracks.isEmpty()) 0
+            else {
+                val idx = subTracks.indexOfFirst { it.id == subActive }
+                if (idx >= 0) idx + 1 else -1   // 中英双语合并态不属于单条轨道，不选任何单轨
+            }
         }
         return chipGridRow("字幕", names.toTypedArray(), sel) { i ->
             if (i == 0) {
                 subOn = false
                 saveSubPrefs()
+                cancelMixCalls()
                 player?.let { p ->
                     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
@@ -734,6 +740,12 @@ class VideoPlayerActivity : Activity() {
                 showHud("字幕已关闭"); hideHudSoon()
             } else {
                 val s = subTracks.getOrNull(i - 1) ?: return@chipGridRow
+                /* 手动选了具体某条字幕：退出双语合并，并记住这条的语言 */
+                val nextMode = if (Subs.isEn(s.lang)) "en" else "zh"
+                if (subLangPref != nextMode) {
+                    subLangPref = nextMode
+                    saveSubPrefs()
+                }
                 pickSubtitle(s)
             }
         }
@@ -744,7 +756,12 @@ class VideoPlayerActivity : Activity() {
             subLangPref = Subs.LANG_MODES[i]
             saveSubPrefs()
             subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
-            showHud(Subs.LANG_NAMES[i]); hideHudSoon()
+            val t = tracks.getOrNull(index)
+            if (t != null && !audioOnly) {
+                applySubMode(subGen, t, allowFetch = true, fromUser = true)
+            } else {
+                showHud(Subs.LANG_NAMES[i]); hideHudSoon()
+            }
         }
 
     private fun subSizeRow(): LinearLayout =
@@ -802,12 +819,22 @@ class VideoPlayerActivity : Activity() {
         return b
     }
 
+    private fun cancelMixCalls() {
+        val list = synchronized(subMixCalls) {
+            val copy = subMixCalls.toList()
+            subMixCalls.clear()
+            copy
+        }
+        list.forEach { try { it.cancel() } catch (e: Exception) {} }
+    }
+
     private fun stopSubtitleWork() {
         subGen++
         try { subCall?.cancel() } catch (e: Exception) {}
         try { subAutoCall?.cancel() } catch (e: Exception) {}
         try { subSearchCall?.cancel() } catch (e: Exception) {}
         subCall = null; subAutoCall = null; subSearchCall = null
+        cancelMixCalls()
         subTracks = emptyList()
         subActive = null
         subAttachedUrl = null
@@ -845,6 +872,7 @@ class VideoPlayerActivity : Activity() {
     private fun applyTextParams(p: ExoPlayer, sub: Subs.Track?) {
         val b = p.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, sub == null)
+            .setSelectUndeterminedTextLanguage(true)
         if (sub != null && sub.lang.isNotEmpty()) b.setPreferredTextLanguage(sub.lang)
         p.trackSelectionParameters = b.build()
     }
@@ -861,16 +889,224 @@ class VideoPlayerActivity : Activity() {
         applyTextParams(p, sub)
     }
 
-    private fun pickSubtitle(sub: Subs.Track) {
-        val p = player ?: return
-        val t = tracks.getOrNull(index) ?: return
+    private fun bestSubOf(pred: (Subs.Track) -> Boolean, mode: String): Subs.Track? {
+        val prefs = Subs.prefsFor(mode)
+        return Subs.sortByPrefs(subTracks.filter(pred), prefs).firstOrNull()
+    }
+
+    private fun bestZhSub(): Subs.Track? = bestSubOf({ Subs.isZh(it.lang) }, "zh")
+    private fun bestEnSub(): Subs.Track? = bestSubOf({ Subs.isEn(it.lang) }, "en")
+
+    /* 挂单条字幕（不重建 UI 面板） */
+    private fun attachSingle(p: ExoPlayer, t: Track, sub: Subs.Track, hud: Boolean = true) {
         subActive = sub.id
         subOn = true
         subRecovered = false
         saveSubPrefs()
         applySubStyle()
         applySubtitleItem(p, t, sub)
-        showHud("字幕：" + subLabel(sub)); hideHudSoon()
+        if (hud) { showHud("字幕：" + subLabel(sub)); hideHudSoon() }
+    }
+
+    private fun pickSubtitle(sub: Subs.Track) {
+        val p = player ?: return
+        val t = tracks.getOrNull(index) ?: return
+        cancelMixCalls()
+        attachSingle(p, t, sub, true)
+    }
+
+    /* 按当前「字幕语言」模式真正切换当前字幕（中文 / 英文 / 中英双语）。
+       allowFetch=true 时目标语言缺失会自动向字幕源补下载；fromUser 时给出提示。
+       返回 true 表示目标模式已落实。 */
+    private fun applySubMode(gen: Int, t: Track, allowFetch: Boolean, fromUser: Boolean): Boolean {
+        if (gen != subGen) return false
+        val p = player ?: return false
+        if (audioOnly) return false
+        val srel = serverRel(t)
+        val canFetch = allowFetch && base.isNotEmpty() && srel.isNotEmpty()
+        fun noSubHint() {
+            if (fromUser) {
+                val what = when (subLangPref) { "en" -> "英文字幕"; "both" -> "中英字幕"; else -> "字幕" }
+                showHud("没有找到" + what + "，可点「搜索字幕」手动下载"); hideHudSoon()
+            }
+        }
+        when (subLangPref) {
+            "en" -> {
+                val en = bestEnSub()
+                if (en != null) {
+                    cancelMixCalls()
+                    if (!subOn || subActive != en.id || subAttachedUrl != en.url) attachSingle(p, t, en, fromUser)
+                    return true
+                }
+                if (canFetch) {
+                    autoFetchSubtitle(t, gen, dual = false, langs = Subs.prefsFor("en"), hintOnFail = fromUser)
+                    return false
+                }
+                val fallback = bestZhSub() ?: subTracks.firstOrNull()
+                if (fallback != null) {
+                    cancelMixCalls()
+                    if (!subOn || subActive != fallback.id || subAttachedUrl != fallback.url) attachSingle(p, t, fallback, false)
+                }
+                if (fromUser) {
+                    showHud(if (fallback != null) "未找到英文字幕，可点「搜索字幕」下载" else "未找到字幕，可点「搜索字幕」搜索")
+                    hideHudSoon()
+                }
+                return false
+            }
+            "both" -> {
+                val zh = bestZhSub() ?: subTracks.firstOrNull { !Subs.isEn(it.lang) }
+                val en = bestEnSub()
+                if (zh != null && en != null) {
+                    val mixId = "mix:" + zh.id + "|" + en.id
+                    if (subOn && subActive == mixId && subAttachedUrl != null) return true
+                    attachBilingual(zh, en, t, gen, p)
+                    return true
+                }
+                if (canFetch) {
+                    if (zh == null) {
+                        autoFetchSubtitle(t, gen, dual = true, langs = Subs.prefsFor("both"), hintOnFail = fromUser)
+                    } else {
+                        autoFetchSubtitle(t, gen, dual = false, langs = Subs.prefsFor("en"), hintOnFail = fromUser)
+                    }
+                    return false
+                }
+                val one = zh ?: en
+                if (one != null) {
+                    cancelMixCalls()
+                    if (!subOn || subActive != one.id || subAttachedUrl != one.url) attachSingle(p, t, one, false)
+                }
+                if (fromUser) {
+                    showHud(if (one != null) "未找到另一种语言字幕，可点「搜索字幕」下载" else "未找到字幕，可点「搜索字幕」搜索")
+                    hideHudSoon()
+                }
+                return false
+            }
+            else -> {
+                val zh = bestZhSub() ?: subTracks.firstOrNull()
+                if (zh != null) {
+                    cancelMixCalls()
+                    if (!subOn || subActive != zh.id || subAttachedUrl != zh.url) attachSingle(p, t, zh, fromUser)
+                    return true
+                }
+                if (canFetch) {
+                    autoFetchSubtitle(t, gen, dual = false, langs = Subs.prefsFor("zh"), hintOnFail = fromUser)
+                    return false
+                }
+                noSubHint()
+                return false
+            }
+        }
+    }
+
+    private fun fetchCallText(call: Call): String? {
+        return try {
+            call.execute().use { r -> if (!r.isSuccessful) null else r.body?.string() }
+        } catch (e: Exception) { null }
+    }
+
+    /* 中英双语：拉下中英两条字幕文本，按时间轴合并成一条 SRT 再挂到播放器 */
+    private fun attachBilingual(zh: Subs.Track, en: Subs.Track, t: Track, gen: Int, p: ExoPlayer) {
+        cancelMixCalls()
+        val cl = client ?: return
+        val mixId = "mix:" + zh.id + "|" + en.id
+        val callZh = cl.newCall(authedBuilder(zh.url).build())
+        val callEn = cl.newCall(authedBuilder(en.url).build())
+        synchronized(subMixCalls) { subMixCalls.add(callZh); subMixCalls.add(callEn) }
+        Thread {
+            val textZh = fetchCallText(callZh)
+            val textEn = fetchCallText(callEn)
+            synchronized(subMixCalls) { subMixCalls.remove(callZh); subMixCalls.remove(callEn) }
+            ui.post {
+                if (gen != subGen || player !== p || isFinishing || isDestroyed) return@post
+                val merged = if (!textZh.isNullOrBlank() && !textEn.isNullOrBlank()) {
+                    Subs.mergeBilingual(textZh, zh.ext, textEn, en.ext)
+                } else ""
+                if (merged.isBlank()) {
+                    val one = if (!textZh.isNullOrBlank()) zh else if (!textEn.isNullOrBlank()) en else null
+                    if (one != null) {
+                        attachSingle(p, t, one, false)
+                        showHud("字幕：" + subLabel(one)); hideHudSoon()
+                    } else {
+                        showHud("中英字幕加载失败"); hideHudSoon()
+                    }
+                    return@post
+                }
+                val file = java.io.File(filesDir, "sub-bilingual.srt")
+                try {
+                    file.writeText(merged, Charsets.UTF_8)
+                } catch (e: Exception) {
+                    showHud("中英字幕保存失败"); hideHudSoon()
+                    return@post
+                }
+                val mix = Subs.Track(
+                    id = mixId, name = "bilingual.srt", ext = "srt",
+                    lang = zh.lang.ifEmpty { "zh-Hans" }, label = "中英双语",
+                    url = Uri.fromFile(file).toString(), source = "mix"
+                )
+                subActive = mixId
+                subOn = true
+                subRecovered = false
+                saveSubPrefs()
+                applySubStyle()
+                applySubtitleItem(p, t, mix)
+                showHud("字幕：中英双语"); hideHudSoon()
+            }
+        }.start()
+    }
+
+    private fun showNoSubHint() {
+        val what = when (subLangPref) { "en" -> "英文字幕"; "both" -> "中英字幕"; else -> "字幕" }
+        showHud("没有找到" + what + "，可点「搜索字幕」手动下载")
+        hideHudSoon()
+    }
+
+    /* 按语言从字幕源自动补下载。dual=true 时尽量一次把中英两条都备齐 */
+    private fun autoFetchSubtitle(t: Track, gen: Int, dual: Boolean, langs: List<String>, hintOnFail: Boolean = false) {
+        val srel = serverRel(t)
+        fun finishFail() {
+            if (gen != subGen || player == null || isFinishing || isDestroyed) return
+            applySubMode(gen, t, allowFetch = false, fromUser = false)
+            if (hintOnFail) showNoSubHint()
+        }
+        if (base.isEmpty() || srel.isEmpty()) { if (hintOnFail) finishFail(); return }
+        try { subAutoCall?.cancel() } catch (e: Exception) {}
+        val o = JSONObject().put("rel", srel).put("libId", t.libId).put("title", t.title)
+            .put("langs", JSONArray(langs)).put("dual", dual)
+        val req = authedBuilder(base + "/api/sub/auto?libId=" + Uri.encode(t.libId))
+            .post(o.toString().toRequestBody(JSON_MEDIA)).build()
+        val call = client?.newCall(req) ?: return
+        subAutoCall = call
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!call.isCanceled()) ui.post { finishFail() }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val body = try { response.use { if (!it.isSuccessful) "" else it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                val list = ArrayList<Subs.Track>()
+                var ok = false
+                try {
+                    val jo = JSONObject(body)
+                    ok = jo.optBoolean("ok", false)
+                    if (ok) {
+                        val arr = jo.optJSONArray("subs")
+                        if (arr != null) list.addAll(parseSubTracks(arr, base))
+                        else jo.optJSONObject("sub")?.let { list.add(subTrackOf(it, base)) }
+                    }
+                } catch (e: Exception) {}
+                ui.post {
+                    if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
+                    if (!ok || list.isEmpty()) { finishFail(); return@post }
+                    for (sub in list) {
+                        if (subTracks.none { it.id == sub.id || it.url == sub.url }) {
+                            subTracks = subTracks + sub
+                        }
+                    }
+                    subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
+                    val applied = applySubMode(gen, t, allowFetch = false, fromUser = false)
+                    if (!applied && hintOnFail) showNoSubHint()
+                }
+            }
+        })
     }
 
     private fun loadSubtitles(t: Track) {
@@ -881,11 +1117,11 @@ class VideoPlayerActivity : Activity() {
         val local = localSubTracks(srel)
         if (local.isNotEmpty()) {
             subTracks = Subs.sortByPrefs(local, Subs.prefsFor(subLangPref))
-            if (subOn && subActive == null) subTracks.firstOrNull()?.let { pickSubtitle(it) }
+            if (subOn) applySubMode(gen, t, allowFetch = false, fromUser = false)
             return
         }
         if (srel.isEmpty() || base.isEmpty()) return
-        val langs = Uri.encode(Subs.prefsFor(subLangPref).joinToString(","))
+        val langs = Uri.encode(Subs.prefsFor(if (subLangPref == "en") "en" else "zh").joinToString(","))
         val url = base + "/api/sub/list?libId=" + Uri.encode(t.libId) + "&rel=" + Uri.encode(srel) + "&langs=" + langs
         val call = client?.newCall(authedBuilder(url).build()) ?: return
         subCall = call
@@ -906,40 +1142,13 @@ class VideoPlayerActivity : Activity() {
                     subConfigured = configured
                     subTracks = list
                     if (list.isNotEmpty()) {
-                        if (subOn) pickSubtitle(list.first())
+                        if (subOn) applySubMode(gen, t, allowFetch = subAuto && configured, fromUser = false)
                     } else if (subAuto && configured) {
-                        autoFetchSubtitle(t, gen)
+                        autoFetchSubtitle(
+                            t, gen, dual = subLangPref == "both",
+                            langs = Subs.prefsFor(if (subLangPref == "en") "en" else "zh")
+                        )
                     }
-                }
-            }
-        })
-    }
-
-    private fun autoFetchSubtitle(t: Track, gen: Int) {
-        val srel = serverRel(t)
-        if (!subAuto || !subConfigured || base.isEmpty() || srel.isEmpty()) return
-        val o = JSONObject().put("rel", srel).put("libId", t.libId).put("title", t.title)
-            .put("langs", JSONArray(Subs.prefsFor(subLangPref)))
-        val req = authedBuilder(base + "/api/sub/auto?libId=" + Uri.encode(t.libId))
-            .post(o.toString().toRequestBody(JSON_MEDIA)).build()
-        val call = client?.newCall(req) ?: return
-        subAutoCall = call
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {}
-            override fun onResponse(call: Call, response: Response) {
-                val body = try { response.use { if (!it.isSuccessful) "" else it.body?.string().orEmpty() } } catch (e: Exception) { "" }
-                if (body.isEmpty()) return
-                val sub = try {
-                    val o = JSONObject(body)
-                    if (!o.optBoolean("ok", false)) null else o.optJSONObject("sub")?.let { subTrackOf(it, base) }
-                } catch (e: Exception) { null }
-                if (sub == null) return
-                ui.post {
-                    if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
-                    if (subTracks.none { it.id == sub.id || it.url == sub.url }) {
-                        subTracks = Subs.sortByPrefs(subTracks + sub, Subs.prefsFor(subLangPref))
-                    }
-                    if (subOn) pickSubtitle(sub)
                 }
             }
         })
@@ -967,9 +1176,27 @@ class VideoPlayerActivity : Activity() {
 
         fun download(item: JSONObject) {
             status.text = "下载中…"
+            val itemLang = item.optString("lang")
+            val itemLangs = item.optJSONArray("langs")
+            var hasEn = Subs.isEn(itemLang)
+            var hasZh = Subs.isZh(itemLang)
+            if (itemLangs != null) {
+                for (j in 0 until itemLangs.length()) {
+                    val l = itemLangs.optString(j)
+                    if (Subs.isEn(l)) hasEn = true
+                    if (Subs.isZh(l)) hasZh = true
+                }
+            }
+            /* 点的是英文条目或当前是英文模式且该条目含英文，就按英文优先取文件 */
+            val preferEn = when (subLangPref) {
+                "en" -> hasEn
+                else -> !hasZh && hasEn
+            }
+            val langs = if (preferEn) listOf("en", "zh-Hans", "zh-Hant", "zh") else Subs.prefsFor("zh")
+            val dual = subLangPref == "both"
             val body = JSONObject().put("rel", srel).put("libId", t.libId)
                 .put("id", item.optString("id")).put("provider", item.optString("provider", "assrt"))
-                .put("langs", langArr).toString()
+                .put("langs", JSONArray(langs)).put("dual", dual).toString()
             val req = authedBuilder(base + "/api/sub/download?libId=" + Uri.encode(t.libId))
                 .post(body.toRequestBody(JSON_MEDIA)).build()
             client?.newCall(req)?.enqueue(object : Callback {
@@ -979,16 +1206,25 @@ class VideoPlayerActivity : Activity() {
                 override fun onResponse(call: Call, response: Response) {
                     val text = try { response.use { it.body?.string().orEmpty() } } catch (e: Exception) { "" }
                     val o = try { JSONObject(text) } catch (e: Exception) { null }
-                    val sub = if (o != null && o.optBoolean("ok", false)) o.optJSONObject("sub")?.let { subTrackOf(it, base) } else null
+                    val got = ArrayList<Subs.Track>()
+                    if (o != null && o.optBoolean("ok", false)) {
+                        val arr = o.optJSONArray("subs")
+                        if (arr != null) got.addAll(parseSubTracks(arr, base))
+                        if (got.isEmpty()) o.optJSONObject("sub")?.let { got.add(subTrackOf(it, base)) }
+                    }
                     ui.post {
                         if (gen != subGen || player == null || isFinishing || isDestroyed) return@post
-                        if (sub == null) {
+                        if (got.isEmpty()) {
                             val msg = o?.optJSONObject("error")?.optString("message").orEmpty()
                             status.text = if (msg.isNotEmpty()) msg else "下载失败，请稍后再试"
                             return@post
                         }
-                        subTracks = Subs.sortByPrefs(subTracks.filter { it.id != sub.id && it.url != sub.url } + sub, Subs.prefsFor(subLangPref))
-                        pickSubtitle(sub)
+                        for (sub in got) {
+                            subTracks = subTracks.filter { it.id != sub.id && it.url != sub.url } + sub
+                        }
+                        subTracks = Subs.sortByPrefs(subTracks, Subs.prefsFor(subLangPref))
+                        subOn = true
+                        applySubMode(gen, t, allowFetch = true, fromUser = false)
                         closeSheetAnimated()
                     }
                 }
@@ -1005,7 +1241,8 @@ class VideoPlayerActivity : Activity() {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val title = item.optString("title")
-                val label = item.optString("label")
+                val rawLabel = item.optString("label")
+                val label = rawLabel.ifEmpty { Subs.labelFor(item.optString("lang")) }
                 val fmt = item.optString("format").uppercase()
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
@@ -1605,7 +1842,8 @@ class VideoPlayerActivity : Activity() {
         if (cookie.isNotEmpty()) dsProps["Cookie"] = cookie
         val tok = try { getSharedPreferences("fm", MODE_PRIVATE).getString("token", "").orEmpty() } catch (e: Exception) { "" }
         if (tok.isNotEmpty()) dsProps["Authorization"] = "Bearer " + tok
-        val ds = OkHttpDataSource.Factory(client!!).setDefaultRequestProperties(dsProps)
+        val dsBase = OkHttpDataSource.Factory(client!!).setDefaultRequestProperties(dsProps)
+        val ds = DefaultDataSource.Factory(this, dsBase)
         val msf = DefaultMediaSourceFactory(ds).setSubtitleParserFactory(DefaultSubtitleParserFactory())
         msf.experimentalParseSubtitlesDuringExtraction(true)
         val loadControl = DefaultLoadControl.Builder()

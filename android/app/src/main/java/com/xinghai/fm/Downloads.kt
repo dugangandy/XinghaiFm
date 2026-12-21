@@ -741,18 +741,32 @@ object Dl {
         if (list != null) subs = parseSubTracks(list.optJSONArray("subs"), base)
         if (subs.isEmpty()) {
             val body = JSONObject().put("rel", it.rel).put("libId", it.libId)
-                .put("title", it.title).put("langs", JSONArray(prefs)).toString()
+                .put("title", it.title).put("langs", JSONArray(prefs))
+                .put("dual", pref == "both").toString()
             val auto = apiPost(base, "/api/sub/auto?libId=" + Uri.encode(it.libId), body)
             if (auto != null && auto.optBoolean("ok", false)) {
-                auto.optJSONObject("sub")?.let { subs = listOf(subTrackOf(it, base)) }
+                val arr = auto.optJSONArray("subs")
+                subs = if (arr != null) parseSubTracks(arr, base)
+                else listOfNotNull(auto.optJSONObject("sub")?.let { subTrackOf(it, base) })
             }
         }
         if (subs.isEmpty()) return
-        var saved = 0
-        for (s in Subs.sortByPrefs(subs, prefs)) {
-            if (saved >= 2) break
+        val sorted = Subs.sortByPrefs(subs, prefs)
+        val picks = ArrayList<Subs.Track>()
+        if (pref == "both") {
+            /* 双语离线：优先各存一条中文和英文 */
+            Subs.sortByPrefs(subs.filter { Subs.isZh(it.lang) }, Subs.prefsFor("zh")).firstOrNull()?.let { picks.add(it) }
+            Subs.sortByPrefs(subs.filter { Subs.isEn(it.lang) }, Subs.prefsFor("en")).firstOrNull()?.let { en ->
+                if (picks.none { it.id == en.id }) picks.add(en)
+            }
+        }
+        for (s in sorted) {
+            if (picks.size >= 2) break
+            if (picks.none { it.id == s.id }) picks.add(s)
+        }
+        for (s in picks) {
             val bytes = apiGetBytes(base, s.url) ?: continue
-            if (saveSub(it, s.lang.ifEmpty { "und" }, s.ext, bytes)) saved++
+            saveSub(it, s.lang.ifEmpty { "und" }, s.ext, bytes)
         }
     }
 

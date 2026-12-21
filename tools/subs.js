@@ -73,6 +73,11 @@ function normLang(l) {
   return s;
 }
 
+function langFamily(lang) {
+  const l = normLang(lang);
+  return l ? l.split('-')[0] : '';
+}
+
 function labelFor(lang) {
   const l = normLang(lang);
   if (LABELS[l]) return LABELS[l];
@@ -437,6 +442,35 @@ function assrtLang(x, fallback) {
   return l2 && l2.length <= 5 ? l2 : '';
 }
 
+/* 一个条目可能同时包含多种语言（双语/中英）：返回全部语言，主语言排最前 */
+function assrtLangs(x) {
+  const out = [];
+  let dou = false;
+  function add(l) { if (l && out.indexOf(l) < 0) out.push(l); }
+  for (const t of assrtLangTokens(x)) {
+    const key = t.replace(/^lang/, '');
+    if (key === 'dou') { dou = true; continue; }
+    add(LANG[t] || ASSRT_LANG_TOKEN[key]);
+  }
+  const d = String((x && x.lang && x.lang.desc) || (x && x.m_lang) || '').replace(/&nbsp;/gi, ' ');
+  if (/简/.test(d)) add('zh-Hans');
+  if (/繁/.test(d)) add('zh-Hant');
+  if (/英|english/i.test(d)) add('en');
+  if (/日|japanese|日本語/i.test(d)) add('ja');
+  if (/韩|韓|korean/i.test(d)) add('ko');
+  if (dou) {
+    if (!out.some(function (l) { return langFamily(l) === 'zh'; })) add('zh-Hans');
+    if (!out.some(function (l) { return langFamily(l) === 'en'; })) add('en');
+  }
+  const primary = assrtLang(x);
+  if (primary) {
+    const i = out.indexOf(primary);
+    if (i > 0) { out.splice(i, 1); out.unshift(primary); }
+    else if (i < 0) out.unshift(primary);
+  }
+  return out;
+}
+
 /* 搜索结果的类型字段（新版给文本 subtype，旧版给数字 subtype + m_subtype 文本） */
 function assrtSubtype(x) {
   const a = x && x.subtype != null ? String(x.subtype) : '';
@@ -461,7 +495,8 @@ function assrtFormat(x) {
 function assrtNormalizeSearch(s) {
   const src = s || {};
   const id = src.id != null && src.id !== '' ? src.id : src.fileid;
-  const lang = assrtLang(src);
+  const langs = assrtLangs(src);
+  const lang = langs[0] || assrtLang(src);
   const title = String(src.native_name || src.m_title || src.m_videoname || src.videoname || src.sub_name || src.filename || '');
   const filename = String(src.filename || src.sub_name || '');
   const score = Number(src.down_count || src.vote_score || src.score || 0) || 0;
@@ -471,6 +506,7 @@ function assrtNormalizeSearch(s) {
     title: title,
     filename: filename,
     lang: lang,
+    langs: langs,
     label: String((src.lang && src.lang.desc) || src.m_lang || labelFor(lang)).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim(),
     format: assrtFormat(src),
     score: score
@@ -525,7 +561,7 @@ function assrtFiles(detail, langs) {
   return list;
 }
 
-function pickFromArchive(entries, langs, preferredName) {
+function pickArchiveCandidates(entries, langs, preferredName) {
   const cands = [];
   for (const ent of entries) {
     const nm = String(ent.name || '').replace(/\\/g, '/');
@@ -537,11 +573,30 @@ function pickFromArchive(entries, langs, preferredName) {
     cands.push({ name: nm, ext: p.ext, lang: p.lang, rank: rank, data: ent.data });
   }
   cands.sort(function (a, b) { return a.rank - b.rank; });
+  return cands;
+}
+
+function pickFromArchive(entries, langs, preferredName) {
+  const cands = pickArchiveCandidates(entries, langs, preferredName);
   return cands[0] || null;
 }
 
-/* 下载一条字幕（按 id）：详情 → 直链/压缩包 → 解包/解码 → UTF-8 文本 */
-function assrtFetch(cfg, opts) {
+/* 双语：从压缩包里的候选挑出中文和英文各一条（只有一条时原样返回） */
+function pickDualFromArchive(entries, langs, preferredName) {
+  const cands = pickArchiveCandidates(entries, langs, preferredName);
+  if (!cands.length) return [];
+  const zh = cands.find(function (c) { return langFamily(c.lang) === 'zh'; });
+  const en = cands.find(function (c) { return langFamily(c.lang) === 'en'; });
+  const out = [];
+  if (zh) out.push(zh);
+  if (en && en !== zh) out.push(en);
+  if (!out.length) out.push(cands[0]);
+  return out;
+}
+
+/* 下载字幕（按 id）：详情 → 直链/压缩包 → 解包/解码 → UTF-8 文本。
+   dual=true 时尽量从同一条目里同时取回中文和英文两条字幕。 */
+function assrtFetchCore(cfg, opts, dual) {
   const o = opts || {};
   const langs = Array.isArray(o.langs) && o.langs.length ? o.langs : DEFAULT_LANGS;
   const preferred = o.query ? guessQuery(o.query) : '';
@@ -550,10 +605,27 @@ function assrtFetch(cfg, opts) {
     const files = assrtFiles(detail, langs);
     if (!files.length) throw subError('ASSRT_NO_FILE', '该字幕没有可下载的文件', 422);
     let lastErr = null;
-    const tries = files.slice(0, 4);
+    const tries = files.slice(0, dual ? 6 : 4);
+    const candidates = [];
+    const seen = new Set();
     let idx = 0;
+
+    function wantMore() {
+      if (!dual) return candidates.length === 0 && idx < tries.length;
+      const hasZh = candidates.some(function (c) { return langFamily(c.lang) === 'zh'; });
+      const hasEn = candidates.some(function (c) { return langFamily(c.lang) === 'en'; });
+      return !(hasZh && hasEn) && idx < tries.length;
+    }
+
+    function collect(entry) {
+      const key = [entry.name, entry.ext, entry.lang, entry.data.length].join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push(entry);
+    }
+
     function next() {
-      if (idx >= tries.length) return Promise.reject(lastErr || subError('ASSRT_NO_FILE', '字幕下载失败', 502));
+      if (!wantMore()) return Promise.resolve();
       const f = tries[idx++];
       return fetchBinary(f.url, { maxBytes: MAX_ARCHIVE_BYTES, timeout: 15000 }).then(function (data) {
         if (!data || !data.length) throw subError('ASSRT_EMPTY', '字幕文件为空', 502);
@@ -562,35 +634,72 @@ function assrtFetch(cfg, opts) {
         const is7z = data.length >= 6 && data[0] === 0x37 && data[1] === 0x7A && data[2] === 0xBC && data[3] === 0xAF;
         if (isRar || is7z) throw subError('UNSUPPORTED_ARCHIVE', '暂不支持 rar/7z 压缩包字幕', 422);
         if (isZip) {
-          const hit = pickFromArchive(unzip(data), langs, preferred);
-          if (!hit) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
-          return { name: hit.name, ext: hit.ext, lang: hit.lang || f.lang, data: hit.data };
+          const entries = unzip(data);
+          if (dual) {
+            const picks = pickDualFromArchive(entries, langs, preferred);
+            if (!picks.length) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+            for (const hit of picks) {
+              collect({ name: hit.name, ext: hit.ext, lang: hit.lang || f.lang, data: hit.data });
+            }
+          } else {
+            const hit = pickFromArchive(entries, langs, preferred);
+            if (!hit) throw subError('ASSRT_NO_FILE', '压缩包里没有可用字幕', 422);
+            collect({ name: hit.name, ext: hit.ext, lang: hit.lang || f.lang, data: hit.data });
+          }
+        } else {
+          /* 直链本身就是字幕文件 */
+          const name = f.name || ('subtitle.' + (f.ext || 'srt'));
+          const p = parseSubName(name);
+          const ext = (p && p.ext) || extOf(name) || f.ext || 'srt';
+          if (!SUB_EXT.has(ext)) throw subError('ASSRT_NO_FILE', '不是支持的字幕格式', 422);
+          collect({ name: name, ext: ext, lang: (p && p.lang) || f.lang, data: data });
         }
-        /* 直链本身就是字幕文件 */
-        const name = f.name || ('subtitle.' + (f.ext || 'srt'));
-        const p = parseSubName(name);
-        const ext = (p && p.ext) || extOf(name) || f.ext || 'srt';
-        if (!SUB_EXT.has(ext)) throw subError('ASSRT_NO_FILE', '不是支持的字幕格式', 422);
-        return { name: name, ext: ext, lang: (p && p.lang) || f.lang, data: data };
-      }).then(function (r) {
+        return next();
+      }).catch(function (e) {
+        lastErr = e;
+        return next();
+      });
+    }
+
+    return next().then(function () {
+      if (!candidates.length) throw lastErr || subError('ASSRT_NO_FILE', '字幕下载失败', 502);
+      let chosen;
+      if (!dual) {
+        chosen = [candidates[0]];
+      } else {
+        const zhList = candidates.filter(function (c) { return langFamily(c.lang) === 'zh'; });
+        const enList = candidates.filter(function (c) { return langFamily(c.lang) === 'en'; });
+        const byPref = function (a, b) { return langRank(a.lang, langs) - langRank(b.lang, langs); };
+        zhList.sort(byPref);
+        enList.sort(byPref);
+        chosen = [];
+        if (zhList.length) chosen.push(zhList[0]);
+        if (enList.length && enList[0] !== zhList[0]) chosen.push(enList[0]);
+        if (!chosen.length) chosen = [candidates.slice().sort(byPref)[0]];
+        chosen.sort(byPref);
+      }
+      return chosen.map(function (r) {
         const dec = decodeSubText(r.data);
         const lang = r.lang || '';
         return {
           provider: 'assrt', providerId: String(o.id), name: r.name, ext: r.ext,
           lang: lang, label: labelFor(lang), text: dec.text
         };
-      }).catch(function (e) {
-        lastErr = e;
-        if (e && e.code === 'UNSUPPORTED_ARCHIVE') return next();
-        return next();
       });
-    }
-    return next();
+    });
   });
 }
 
+function assrtFetch(cfg, opts) {
+  return assrtFetchCore(cfg, opts, false).then(function (list) { return list[0]; });
+}
+
+function assrtFetchBilingual(cfg, opts) {
+  return assrtFetchCore(cfg, opts, true);
+}
+
 const providers = {
-  assrt: { id: 'assrt', search: assrtSearch, fetch: assrtFetch }
+  assrt: { id: 'assrt', search: assrtSearch, fetch: assrtFetch, fetchBilingual: assrtFetchBilingual }
 };
 
 function getProvider(id) {
@@ -606,7 +715,11 @@ function rankCandidates(list, langs, q) {
   const nq = normText(q);
   const toks = nq.split(' ').filter(function (t) { return t.length > 1; });
   return (Array.isArray(list) ? list : []).map(function (c) {
-    let score = langRank(c.lang, langs) * 10;
+    let lr = langRank(c.lang, langs);
+    if (Array.isArray(c.langs)) {
+      for (const l of c.langs) lr = Math.min(lr, langRank(l, langs));
+    }
+    let score = lr * 10;
     const nt = normText((c.title || '') + ' ' + (c.filename || ''));
     if (nq && nt) {
       if (nt.indexOf(nq) >= 0 || nq.indexOf(nt) >= 0) score -= 30;
@@ -700,6 +813,7 @@ module.exports = {
   MAX_SUB_BYTES: MAX_SUB_BYTES,
   subError: subError,
   normLang: normLang,
+  langFamily: langFamily,
   labelFor: labelFor,
   langRank: langRank,
   extOf: extOf,
@@ -719,9 +833,11 @@ module.exports = {
   assrtSearch: assrtSearch,
   assrtDetail: assrtDetail,
   assrtLang: assrtLang,
+  assrtLangs: assrtLangs,
   assrtFormat: assrtFormat,
   assrtNormalizeSearch: assrtNormalizeSearch,
   assrtFetch: assrtFetch,
+  assrtFetchBilingual: assrtFetchBilingual,
   rankCandidates: rankCandidates,
   cacheKey: cacheKey,
   readCacheIndex: readCacheIndex,

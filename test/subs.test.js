@@ -174,6 +174,24 @@ test('候选排序：SUP 图片字幕排在文本字幕之后', function () {
   assert.equal(ranked[0].id, '2', '文本字幕应优先于 SUP');
 });
 
+test('双语条目：解析全部语言，英文偏好时也能命中', function () {
+  assert.deepEqual(
+    S.assrtLangs({ lang: { langlist: { langchs: true, langeng: true, langdou: true } } }),
+    ['zh-Hans', 'en']
+  );
+  const bi = S.assrtNormalizeSearch({
+    id: 1, native_name: 'Movie', subtype: 'Subrip(srt)',
+    lang: { desc: '中英双语', langlist: { langchs: true, langeng: true } }
+  });
+  assert.equal(bi.lang, 'zh-Hans');
+  assert.ok(bi.langs.indexOf('en') >= 0);
+  const zhOnly = { id: 'zh', title: 'Movie', lang: 'zh-Hans', langs: ['zh-Hans'] };
+  const ranked = S.rankCandidates([zhOnly, bi], ['en', 'zh-Hans', 'zh-Hant', 'zh'], 'Movie');
+  assert.equal(ranked[0].id, '1', '英文偏好时双语条目应排在纯中文字幕前面');
+  assert.equal(S.langFamily('zh-Hant'), 'zh');
+  assert.equal(S.langFamily('en-US'), 'en');
+});
+
 test('SSRF：内网/回环地址拒绝，不发起请求', async function () {
   await assert.rejects(
     function () { return S.fetchBinary('http://127.0.0.1:1/a.srt'); },

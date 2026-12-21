@@ -80,4 +80,71 @@ class SubsTest {
         assertEquals("srt", Subs.extOf("a.srt"))
         assertEquals("", Subs.extOf("noext"))
     }
+
+    @Test
+    fun `字幕语言模式：中文 英文 中英双语`() {
+        assertEquals(listOf("zh", "en", "both"), Subs.LANG_MODES.toList())
+        assertEquals(listOf("中文", "英文", "中英双语"), Subs.LANG_NAMES.toList())
+        assertEquals(listOf("zh-Hans", "zh-Hant", "zh", "en"), Subs.prefsFor("both"))
+        assertEquals(listOf("en", "zh-Hans", "zh-Hant", "zh"), Subs.prefsFor("en"))
+        assertEquals("zh", Subs.langFamily("zh-Hant"))
+        assertEquals("en", Subs.langFamily("en-US"))
+        assertEquals("", Subs.langFamily(""))
+        assertTrue(Subs.isZh("zh-Hans"))
+        assertFalse(Subs.isZh("en"))
+        assertTrue(Subs.isEn("en"))
+        assertFalse(Subs.isEn("zh-Hans"))
+    }
+
+    @Test
+    fun `字幕解析：SRT VTT ASS 时间戳与文本清理`() {
+        val srt = "1\n00:00:01,500 --> 00:00:02,000\n你好\n\n2\n00:00:03,000 --> 00:00:04,000\n再见\n"
+        val sc = Subs.parseCues(srt, "srt")
+        assertEquals(2, sc.size)
+        assertEquals(1500L, sc[0].start)
+        assertEquals(2000L, sc[0].end)
+        assertEquals("你好", sc[0].text)
+
+        val vtt = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\n<i>Hi</i>\n"
+        val vc = Subs.parseCues(vtt, "vtt")
+        assertEquals(1, vc.size)
+        assertEquals(1000L, vc[0].start)
+        assertEquals("Hi", vc[0].text)
+
+        val ass = "[Script Info]\nScriptType: v4.00+\n\n[Events]\n" +
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\an8}中文\\N第二行\n"
+        val ac = Subs.parseCues(ass, "ass")
+        assertEquals(1, ac.size)
+        assertEquals(1500L, ac[0].start)
+        assertEquals(3000L, ac[0].end)
+        assertEquals("中文\n第二行", ac[0].text)
+    }
+
+    @Test
+    fun `中英双语合并：同时间轴中文在上英文在下`() {
+        val zh = "1\n00:00:01,000 --> 00:00:02,000\n你好\n\n2\n00:00:03,000 --> 00:00:04,000\n再见\n"
+        val en = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n2\n00:00:03,000 --> 00:00:04,000\nBye\n"
+        val merged = Subs.mergeBilingual(zh, "srt", en, "srt")
+        val cues = Subs.parseCues(merged, "srt")
+        assertEquals(2, cues.size)
+        assertEquals("你好\nHello", cues[0].text)
+        assertEquals("再见\nBye", cues[1].text)
+        assertEquals(1000L, cues[0].start)
+        assertEquals(2000L, cues[0].end)
+    }
+
+    @Test
+    fun `中英双语合并：ASS 与 VTT 跨格式、对不上的条目保留`() {
+        val zh = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,中文一\n" +
+            "Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,中文二\n"
+        val en = "WEBVTT\n\n00:01.000 --> 00:02.500\nOne\n\n00:08.000 --> 00:09.000\nTwo\n"
+        val merged = Subs.mergeBilingual(zh, "ass", en, "vtt")
+        val cues = Subs.parseCues(merged, "srt")
+        assertEquals(3, cues.size)
+        assertEquals("中文一\nOne", cues[0].text)
+        assertEquals("中文二", cues[1].text)
+        assertEquals("Two", cues[2].text)
+    }
 }

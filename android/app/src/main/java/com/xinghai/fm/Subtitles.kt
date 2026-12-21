@@ -12,6 +12,7 @@ import android.view.View
 import androidx.media3.common.text.Cue
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 object Subs {
     const val MIME_SRT = "application/x-subrip"
@@ -23,8 +24,8 @@ object Subs {
     val SIZE_SP = floatArrayOf(15f, 19f, 24f, 30f)
     val COLOR_NAMES = arrayOf("白", "黄", "青", "绿")
     val COLOR_VALUES = intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFEB3B.toInt(), 0xFF4DD0E1.toInt(), 0xFF81C784.toInt())
-    val LANG_MODES = arrayOf("zh", "en")
-    val LANG_NAMES = arrayOf("中文优先", "英文优先")
+    val LANG_MODES = arrayOf("zh", "en", "both")
+    val LANG_NAMES = arrayOf("中文", "英文", "中英双语")
     val VIDEO_EXT = setOf("mp4", "m4v", "mov", "webm", "ogv", "flv")
 
     data class Track(
@@ -51,10 +52,19 @@ object Subs {
 
     fun isVideoExt(ext: String): Boolean = VIDEO_EXT.contains(ext.lowercase())
 
-    /* 中文优先 / 英文优先：两种模式都给中文兜底，只是先后不同 */
-    fun prefsFor(mode: String): List<String> =
-        if (mode == "en") listOf("en", "zh-Hans", "zh-Hant", "zh")
-        else listOf("zh-Hans", "zh-Hant", "zh", "en")
+    /* 中文 / 英文 / 中英双语：各模式都给另一种语言兜底，只是先后不同 */
+    fun prefsFor(mode: String): List<String> = when (mode) {
+        "en" -> listOf("en", "zh-Hans", "zh-Hant", "zh")
+        else -> listOf("zh-Hans", "zh-Hant", "zh", "en")
+    }
+
+    fun langFamily(lang: String): String {
+        val n = normLang(lang)
+        return if (n.isEmpty()) "" else n.substringBefore('-')
+    }
+
+    fun isZh(lang: String): Boolean = langFamily(lang) == "zh"
+    fun isEn(lang: String): Boolean = langFamily(lang) == "en"
 
     fun normLang(lang: String): String {
         val s = lang.trim().lowercase().replace('_', '-')
@@ -121,6 +131,149 @@ object Subs {
         val ext = extOf(name)
         return if (ext.isNotEmpty()) name.substring(0, name.length - ext.length - 1) else name
     }
+
+    /* ── 字幕文本解析 / 中英双语合并（纯 JVM，供离线与在线字幕共用） ── */
+    data class TimedCue(val start: Long, val end: Long, val text: String)
+
+    private fun fracMs(frac: String): Long {
+        val f = frac.filter(Char::isDigit)
+        if (f.isEmpty()) return 0
+        return when (f.length) {
+            1 -> (f.toIntOrNull() ?: 0) * 100L
+            2 -> (f.toIntOrNull() ?: 0) * 10L
+            else -> f.take(3).toIntOrNull() ?: 0
+        }.toLong()
+    }
+
+    /* 支持 HH:MM:SS,mmm / H:MM:SS.cc / MM:SS.mmm（SRT、VTT、ASS 时间戳） */
+    fun parseTimeToken(raw: String): Long? {
+        val s = raw.trim().replace(',', '.')
+        if (s.isEmpty()) return null
+        val parts = s.split(':')
+        if (parts.size !in 2..3) return null
+        val secParts = parts.last().split('.')
+        val sec = secParts[0].toIntOrNull() ?: return null
+        val ms = if (secParts.size > 1) fracMs(secParts[1]) else 0L
+        val min = parts[parts.size - 2].toIntOrNull() ?: return null
+        val hr = if (parts.size == 3) (parts[0].toIntOrNull() ?: return null) else 0
+        return ((hr * 60L + min) * 60L + sec) * 1000L + ms
+    }
+
+    private fun parseBlockCues(text: String, isVtt: Boolean): List<TimedCue> {
+        val norm = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
+        val out = ArrayList<TimedCue>()
+        for (block in norm.split(Regex("\n\\s*\n"))) {
+            val lines = block.lines().map { it.trimEnd() }
+            val ti = lines.indexOfFirst { it.contains("-->") }
+            if (ti < 0) continue
+            val timing = lines[ti]
+            val arrow = timing.indexOf("-->")
+            val left = timing.substring(0, arrow).trim()
+            val right = timing.substring(arrow + 3).trim().split(Regex("\\s+")).firstOrNull() ?: continue
+            val start = parseTimeToken(left) ?: continue
+            val end = parseTimeToken(right) ?: continue
+            if (end <= start) continue
+            var body = cleanCueText(lines.drop(ti + 1).joinToString("\n") { it.trim() }.trim())
+            if (isVtt) body = body.replace(Regex("<[^>]*>"), "").trim()
+            if (body.isNotEmpty()) out.add(TimedCue(start, end, body))
+        }
+        return out.sortedBy { it.start }
+    }
+
+    private fun parseAssCues(text: String): List<TimedCue> {
+        val norm = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
+        var inEvents = false
+        var fields: List<String> = emptyList()
+        val out = ArrayList<TimedCue>()
+        for (line in norm.lines()) {
+            val s = line.trim()
+            if (s.startsWith("[") && s.endsWith("]")) {
+                inEvents = s.equals("[Events]", ignoreCase = true)
+                continue
+            }
+            if (!inEvents) continue
+            if (s.startsWith("Format:", ignoreCase = true)) {
+                fields = s.substringAfter(':').split(',').map { it.trim().lowercase(Locale.ROOT) }
+                continue
+            }
+            if (!s.startsWith("Dialogue:", ignoreCase = true)) continue
+            val rest = s.substringAfter(':').trimStart()
+            val parts = rest.split(',', limit = if (fields.isNotEmpty()) fields.size.coerceAtLeast(3) else 10)
+            val startIdx = fields.indexOf("start").let { if (it >= 0) it else 1 }
+            val endIdx = fields.indexOf("end").let { if (it >= 0) it else 2 }
+            val textIdx = fields.indexOf("text").let { if (it >= 0) it else parts.size - 1 }
+            if (startIdx >= parts.size || endIdx >= parts.size || textIdx >= parts.size) continue
+            val start = parseTimeToken(parts[startIdx]) ?: continue
+            val end = parseTimeToken(parts[endIdx]) ?: continue
+            if (end <= start) continue
+            val body = cleanCueText(parts[textIdx])
+            if (body.isNotEmpty()) out.add(TimedCue(start, end, body))
+        }
+        return out.sortedBy { it.start }
+    }
+
+    fun parseCues(text: String, ext: String): List<TimedCue> {
+        val body = text.removePrefix("\uFEFF")
+        val e = ext.lowercase(Locale.ROOT)
+        return when {
+            e == "ass" || e == "ssa" || body.contains("[Events]", ignoreCase = true) -> parseAssCues(body)
+            else -> parseBlockCues(body, e == "vtt" || body.startsWith("WEBVTT", ignoreCase = true))
+        }
+    }
+
+    private fun fmtSrtTime(ms: Long): String {
+        val v = ms.coerceAtLeast(0L)
+        val h = v / 3600000
+        val m = (v % 3600000) / 60000
+        val s = (v % 60000) / 1000
+        val r = v % 1000
+        return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, r)
+    }
+
+    fun toSrt(cues: List<TimedCue>): String {
+        val sb = StringBuilder()
+        var idx = 1
+        for (c in cues) {
+            if (c.end <= c.start || c.text.isBlank()) continue
+            sb.append(idx++).append('\n')
+                .append(fmtSrtTime(c.start)).append(" --> ").append(fmtSrtTime(c.end)).append('\n')
+                .append(c.text).append('\n').append('\n')
+        }
+        return sb.toString()
+    }
+
+    /* 按时间轴对齐：时间重叠或起点接近的中英两条合并成一块（中文在上、英文在下），
+       对不上的各自单独显示。两条时间完全一致时就是标准的双语字幕格式。 */
+    fun mergeCueLists(zh: List<TimedCue>, en: List<TimedCue>): List<TimedCue> {
+        if (zh.isEmpty()) return en
+        if (en.isEmpty()) return zh
+        val out = ArrayList<TimedCue>()
+        var i = 0
+        var j = 0
+        while (i < zh.size && j < en.size) {
+            val a = zh[i]
+            val b = en[j]
+            val overlap = a.start <= b.end && b.start <= a.end
+            val near = Math.abs(a.start - b.start) <= 500L && Math.abs(a.end - b.end) <= 1000L
+            if (overlap || near) {
+                out.add(TimedCue(minOf(a.start, b.start), maxOf(a.end, b.end), a.text + "\n" + b.text))
+                i++
+                j++
+            } else if (a.end < b.start) {
+                out.add(a)
+                i++
+            } else {
+                out.add(b)
+                j++
+            }
+        }
+        while (i < zh.size) out.add(zh[i++])
+        while (j < en.size) out.add(en[j++])
+        return out.sortedBy { it.start }
+    }
+
+    fun mergeBilingual(zhText: String, zhExt: String, enText: String, enExt: String): String =
+        toSrt(mergeCueLists(parseCues(zhText, zhExt), parseCues(enText, enExt)))
 }
 
 /* 服务端 /api/sub/list、/auto、/download 返回的字幕对象 → Subs.Track（相对地址补成绝对地址） */

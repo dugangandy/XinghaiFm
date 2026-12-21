@@ -2297,7 +2297,8 @@ const server = http.createServer(async function (req, res) {
           results: ranked.map(function (c) {
             return {
               id: c.id, provider: c.provider, title: c.title, filename: c.filename || '',
-              lang: c.lang || '', label: c.label || ASSUBS.labelFor(c.lang),
+              lang: c.lang || '', langs: Array.isArray(c.langs) ? c.langs : (c.lang ? [c.lang] : []),
+              label: c.label || ASSUBS.labelFor(c.lang),
               format: c.format || '', score: c.score || 0
             };
           })
@@ -2312,27 +2313,58 @@ const server = http.createServer(async function (req, res) {
         return subFail(res, ASSUBS.subError('SUB_RATE', '字幕下载太频繁，请稍后再试', 429));
       }
       try {
-        const got = await ASSUBS.getProvider(b.provider || 'assrt').fetch(cfg, {
-          id: b.id, langs: langs, query: rel
-        });
-        const rec = await ASSUBS.putCached(subsDir(), lib.id, rel, got);
-        return json(res, { ok: true, sub: subCacheJson(lib.id, rec) });
+        const prov = ASSUBS.getProvider(b.provider || 'assrt');
+        if (!prov) return subFail(res, ASSUBS.subError('SUB_PROVIDER', '不支持的字幕源', 400));
+        const dual = b.dual === true && typeof prov.fetchBilingual === 'function';
+        const gotList = dual
+          ? await prov.fetchBilingual(cfg, { id: b.id, langs: langs, query: rel })
+          : [await prov.fetch(cfg, { id: b.id, langs: langs, query: rel })];
+        const recs = [];
+        for (const got of gotList) recs.push(await ASSUBS.putCached(subsDir(), lib.id, rel, got));
+        recs.sort(function (a, b2) { return ASSUBS.langRank(a.lang, langs) - ASSUBS.langRank(b2.lang, langs); });
+        const out = { ok: true, sub: subCacheJson(lib.id, recs[0]) };
+        if (b.dual === true) out.subs = recs.map(function (rec) { return subCacheJson(lib.id, rec); });
+        return json(res, out);
       } catch (e) { return subFail(res, e); }
     }
 
-    /* /api/sub/auto：先看该视频已缓存，没有就用片名搜索并自动挑最匹配的一条下载 */
+    /* /api/sub/auto：先看该视频已缓存，没有就用片名搜索并自动挑最匹配的一条下载；
+       b.dual=true（中英双语模式）时一次把中英两种语言都备齐。
+       缓存的语言和本次请求不一致时（如已有中文但要切英文）不能直接返回旧缓存，要按语言补下载。 */
     if (!rel) return send(res, 400, 'missing rel');
-    try {
-      if (!b.force) {
-        const cached = await ASSUBS.listCached(subsDir(), lib.id, rel);
-        if (cached.length) return json(res, { ok: true, cached: true, sub: subCacheJson(lib.id, cached[0]) });
+    const dual = b.dual === true;
+    const familyOf = ASSUBS.langFamily;
+    const wantFamily = familyOf(langs[0] || 'zh-Hans');
+    const sortRecs = function (arr) {
+      return arr.slice().sort(function (a, b2) {
+        return ASSUBS.langRank(a.lang, langs) - ASSUBS.langRank(b2.lang, langs) ||
+          (Number(b2.fetchedAt) || 0) - (Number(a.fetchedAt) || 0);
+      });
+    };
+    const satisfied = function (arr) {
+      if (dual) {
+        return arr.some(function (x) { return familyOf(x.lang) === 'zh'; }) &&
+          arr.some(function (x) { return familyOf(x.lang) === 'en'; });
       }
-    } catch (e) {}
-    if (!cfg.token) return json(res, { ok: false, code: 'ASSRT_UNCONFIGURED', message: '未配置字幕源' });
+      return arr.some(function (x) { return familyOf(x.lang) === wantFamily; });
+    };
+    const autoResult = function (arr, cached) {
+      const sorted = sortRecs(arr);
+      const out = { ok: true, cached: !!cached, sub: subCacheJson(lib.id, sorted[0]) };
+      if (dual) out.subs = sorted.map(function (x) { return subCacheJson(lib.id, x); });
+      return out;
+    };
+    let cached = [];
+    try { cached = await ASSUBS.listCached(subsDir(), lib.id, rel); } catch (e) {}
+    if (!b.force && cached.length && satisfied(cached)) return json(res, autoResult(cached, true));
+    if (!cfg.token) {
+      if (!b.force && cached.length) return json(res, autoResult(cached, true));
+      return json(res, { ok: false, code: 'ASSRT_UNCONFIGURED', message: '未配置字幕源' });
+    }
     if (!ASSUBS.allowRate('auto:' + uid, 1200, 20, 10 * 60e3)) {
       return json(res, { ok: false, code: 'SUB_RATE', message: '字幕搜索太频繁，请稍后再试' });
     }
-    const key = ASSUBS.cacheKey(lib.id, rel);
+    const key = ASSUBS.cacheKey(lib.id, rel) + '|' + (dual ? 'both' : wantFamily);
     let task = subAutoInflight.get(key);
     if (!task) {
       task = (async function () {
@@ -2341,16 +2373,30 @@ const server = http.createServer(async function (req, res) {
         const ranked = ASSUBS.rankCandidates(raw, langs, q);
         if (!ranked.length) throw ASSUBS.subError('ASSRT_NOT_FOUND', '没有找到匹配的字幕', 404);
         let lastErr = null;
-        for (const c of ranked.slice(0, 3)) {
+        const found = [];
+        const pool = function () {
+          const all = cached.concat(found);
+          return all.filter(function (x, i) { return all.findIndex(function (y) { return y.file === x.file; }) === i; });
+        };
+        for (const c of ranked.slice(0, dual ? 4 : 3)) {
           try {
-            const got = await ASSUBS.getProvider(c.provider || 'assrt').fetch(cfg, {
-              id: c.id, langs: langs, query: rel
-            });
-            const rec = await ASSUBS.putCached(subsDir(), lib.id, rel, got);
-            return { ok: true, cached: false, sub: subCacheJson(lib.id, rec) };
+            const prov = ASSUBS.getProvider(c.provider || 'assrt');
+            if (!prov) continue;
+            const gotList = dual && typeof prov.fetchBilingual === 'function'
+              ? await prov.fetchBilingual(cfg, { id: c.id, langs: langs, query: rel })
+              : [await prov.fetch(cfg, { id: c.id, langs: langs, query: rel })];
+            for (const got of gotList) {
+              const rec = await ASSUBS.putCached(subsDir(), lib.id, rel, got);
+              if (!found.some(function (x) { return x.file === rec.file; })) found.push(rec);
+            }
+            if (satisfied(pool())) break;
           } catch (e) { lastErr = e; }
         }
-        throw lastErr || ASSUBS.subError('ASSRT_NO_FILE', '字幕下载失败', 502);
+        const all = pool();
+        if (satisfied(all)) return autoResult(all, found.length === 0);
+        if (found.length) return autoResult(all, false);
+        if (all.length) return autoResult(all, true);
+        throw lastErr || ASSUBS.subError('ASSRT_NOT_FOUND', '没有找到匹配的字幕', 404);
       })();
       task = task.finally(function () { subAutoInflight.delete(key); });
       subAutoInflight.set(key, task);
