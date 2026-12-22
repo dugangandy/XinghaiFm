@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="rdBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#CBB3FF"/>
+      <stop offset=".55" stop-color="#9877FF"/>
+      <stop offset="1" stop-color="#7052F2"/>
+    </linearGradient>
+    <linearGradient id="rdShade" x1="0" y1="24" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#25106E" stop-opacity="0"/>
+      <stop offset="1" stop-color="#25106E" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="rdBody" x1="12" y1="26" x2="52" y2="53" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF0B8"/>
+      <stop offset=".5" stop-color="#FFD166"/>
+      <stop offset="1" stop-color="#FFAD3F"/>
+    </linearGradient>
+    <linearGradient id="rdKnob" x1="41" y1="39" x2="49" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF9B7D"/>
+      <stop offset="1" stop-color="#EF544B"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#rdBg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#rdShade)"/>
+  <path d="M9 20C11.5 10.6 20.8 6.2 33 5.8C22.5 8.2 15.6 12.6 12.3 21.8C11.2 23 8.3 22.2 9 20Z" fill="#fff" opacity=".34"/>
+
+  <path d="M52.2 5.1A8 8 0 0 1 58.2 12" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" opacity=".95"/>
+  <path d="M52 1.8A12 12 0 0 1 61 12.2" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".5"/>
+
+  <ellipse cx="32" cy="52.5" rx="20" ry="4.4" fill="#2A106F" opacity=".36"/>
+
+  <path d="M42.8 28.2 50.6 13.2" fill="none" stroke="#FFF4CB" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="51" cy="12" r="2.4" fill="#FFE27A" stroke="#FFF8DC" stroke-width=".8"/>
+
+  <rect x="9" y="26.5" width="46" height="26" rx="8" fill="#4A249C" opacity=".3" transform="translate(0 1.4)"/>
+  <rect x="9" y="26.5" width="46" height="26" rx="8" fill="url(#rdBody)" stroke="#FFF6D8" stroke-width="1.2"/>
+  <path d="M13.8 31.4c7.5-2.2 25.5-2.4 36.4-.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>
+
+  <circle cx="21.8" cy="39.4" r="8.7" fill="#3A237B" stroke="#FFE9AE" stroke-width="1.2"/>
+  <circle cx="21.8" cy="39.4" r="5.8" fill="#2C1964" stroke="#FFE9AE" stroke-width=".8" opacity=".95"/>
+  <circle cx="21.8" cy="39.4" r="2.1" fill="#FFD35C"/>
+  <path d="M17.3 35.6a6.5 6.5 0 0 1 2.4-2.4" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".4"/>
+
+  <rect x="33" y="31.0" width="16.2" height="5.6" rx="2.8" fill="#FFF9E1" stroke="#F1B248" stroke-width=".8"/>
+  <path d="M36 33.8h9.8" fill="none" stroke="#E7952D" stroke-width="1.2" stroke-linecap="round" opacity=".85"/>
+  <circle cx="44.6" cy="43" r="4.7" fill="url(#rdKnob)" stroke="#FFF2CE" stroke-width="1.1"/>
+  <path d="M43 41.5a2.6 2.6 0 0 1 2.6-1" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".7"/>
+  <rect x="33.2" y="41" width="5.4" height="4.6" rx="2.3" fill="#F19B38" stroke="#FFF2CE" stroke-width=".8"/>
+
+  <path d="M11.2 12.4l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="#fff" opacity=".88"/>
+  <circle cx="14.6" cy="48.4" r="1.4" fill="#fff" opacity=".6"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".52" stroke-width="1"/>
+</svg>

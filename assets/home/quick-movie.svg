@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="mvBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFBDD7"/>
+      <stop offset=".55" stop-color="#FA82AD"/>
+      <stop offset="1" stop-color="#EC5689"/>
+    </linearGradient>
+    <linearGradient id="mvShade" x1="0" y1="24" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7C153E" stop-opacity="0"/>
+      <stop offset="1" stop-color="#7C153E" stop-opacity=".28"/>
+    </linearGradient>
+    <linearGradient id="mvBoard" x1="14" y1="29" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EC"/>
+      <stop offset="1" stop-color="#FFE2BB"/>
+    </linearGradient>
+    <linearGradient id="mvSlab" x1="14" y1="20" x2="52" y2="30" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFDF6"/>
+      <stop offset="1" stop-color="#FFE8C8"/>
+    </linearGradient>
+    <linearGradient id="mvPlay" x1="25" y1="32" x2="40" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF7C99"/>
+      <stop offset="1" stop-color="#E33C6B"/>
+    </linearGradient>
+    <clipPath id="mvSlabClip">
+      <rect x="13" y="20.5" width="38" height="9" rx="4"/>
+    </clipPath>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#mvBg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#mvShade)"/>
+  <path d="M9 20C11.5 10.6 20.8 6.2 33 5.8C22.5 8.2 15.6 12.6 12.3 21.8C11.2 23 8.3 22.2 9 20Z" fill="#fff" opacity=".36"/>
+
+  <ellipse cx="32" cy="52.2" rx="19" ry="4.4" fill="#76143B" opacity=".3"/>
+
+  <g transform="rotate(-4 32 36)">
+    <rect x="13" y="29" width="38" height="22" rx="5.5" fill="url(#mvBoard)" stroke="#FFFBF3" stroke-width="1.1"/>
+    <path d="M17.6 46.8h7M39.4 46.8h7" fill="none" stroke="#E6BE94" stroke-width="1.6" stroke-linecap="round" opacity=".85"/>
+    <circle cx="32" cy="40.3" r="8.5" fill="url(#mvPlay)" stroke="#FFF7F1" stroke-width="1.1"/>
+    <path d="M29.3 35.7 36 40.3l-6.7 4.6z" fill="#FFF9F0"/>
+
+    <g transform="rotate(-9 14 29)">
+      <rect x="13" y="21.4" width="38" height="9" rx="4" fill="#9C2850" opacity=".22" transform="translate(0 1.2)"/>
+      <rect x="13" y="20.5" width="38" height="9" rx="4" fill="url(#mvSlab)" stroke="#FFFBF3" stroke-width="1.1"/>
+      <g clip-path="url(#mvSlabClip)">
+        <path d="M20.2 20.5h5.6l-4.6 9h-5.6z" fill="#EA4B7B"/>
+        <path d="M31.4 20.5h5.6l-4.6 9h-5.6z" fill="#EA4B7B"/>
+        <path d="M42.6 20.5h5.6l-4.6 9h-5.6z" fill="#EA4B7B"/>
+        <rect x="13" y="20.5" width="38" height="3" fill="#fff" opacity=".28"/>
+      </g>
+    </g>
+    <circle cx="14.4" cy="28.7" r="2.4" fill="#FFD35C" stroke="#FFF8DD" stroke-width=".8"/>
+  </g>
+
+  <path d="M50.2 11.4l1.1 2.6 2.6 1.1-2.6 1.1-1.1 2.6-1.1-2.6-2.6-1.1 2.6-1.1z" fill="#fff" opacity=".92"/>
+  <path d="M10.2 13.2l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="#fff" opacity=".78"/>
+  <circle cx="11.6" cy="47.2" r="1.4" fill="#fff" opacity=".6"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".52" stroke-width="1"/>
+</svg>

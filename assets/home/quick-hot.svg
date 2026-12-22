@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="hotBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFDB94"/>
+      <stop offset=".52" stop-color="#FFB761"/>
+      <stop offset="1" stop-color="#FF8F4D"/>
+    </linearGradient>
+    <linearGradient id="hotShade" x1="0" y1="24" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#9A3B12" stop-opacity="0"/>
+      <stop offset="1" stop-color="#9A3B12" stop-opacity=".26"/>
+    </linearGradient>
+    <linearGradient id="hotEnv" x1="16" y1="18" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF8D7C"/>
+      <stop offset=".5" stop-color="#F8574B"/>
+      <stop offset="1" stop-color="#D93A3A"/>
+    </linearGradient>
+    <linearGradient id="hotFlap" x1="16" y1="18" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB2A2"/>
+      <stop offset="1" stop-color="#FF6E60"/>
+    </linearGradient>
+    <linearGradient id="hotGold" x1="21" y1="24" x2="43" y2="49" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9CD"/>
+      <stop offset=".45" stop-color="#FFD354"/>
+      <stop offset="1" stop-color="#F5A013"/>
+    </linearGradient>
+    <linearGradient id="hotRing" x1="22" y1="26" x2="42" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF6C2"/>
+      <stop offset="1" stop-color="#FFB93B"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#hotBg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#hotShade)"/>
+  <path d="M9 20C11.5 10.6 20.8 6.2 33 5.8C22.5 8.2 15.6 12.6 12.3 21.8C11.2 23 8.3 22.2 9 20Z" fill="#fff" opacity=".34"/>
+  <g transform="rotate(-5 32 36)">
+    <ellipse cx="32" cy="52" rx="17" ry="4.2" fill="#8C3410" opacity=".28"/>
+    <rect x="12.5" y="20" width="39" height="29" rx="6.5" fill="url(#hotEnv)"/>
+    <path d="M13.5 26.2 30.8 37.6c.7.5 1.7.5 2.4 0L50.5 26.2" fill="none" stroke="#FFD2C4" stroke-width="1.5" stroke-linecap="round" opacity=".75"/>
+    <path d="M12.5 24.8C12.5 21.6 15.1 19 18.3 19h27.4c3.2 0 5.8 2.6 5.8 5.8l-18 11.8c-.9.6-2.1.6-3 0L12.5 24.8Z" fill="url(#hotFlap)"/>
+    <path d="M14.8 24.6 31.6 35c.3.2.6.2.9 0l16.8-10.4" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" opacity=".42"/>
+    <path d="M17 21.8c4-1.4 10-1.6 15.5-.5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" opacity=".32"/>
+    <circle cx="32" cy="37" r="12.6" fill="#fff" opacity=".25"/>
+    <circle cx="32" cy="36.5" r="11.6" fill="url(#hotGold)" stroke="#FFF6CC" stroke-width="1.6"/>
+    <circle cx="32" cy="36.5" r="8.8" fill="none" stroke="url(#hotRing)" stroke-width="1.1" opacity=".9"/>
+    <path d="M32 29.2l2.05 4.15 4.58.67-3.32 3.23.78 4.56L32 39.62l-4.09 2.19.78-4.56-3.32-3.23 4.58-.67L32 29.2Z" fill="#FFFBE8" stroke="#F5AE21" stroke-width=".7" stroke-linejoin="round"/>
+    <path d="M24.2 29.8a9.8 9.8 0 0 1 5-3.3" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".7"/>
+  </g>
+  <path d="M50.5 11.8l1.1 2.6 2.6 1.1-2.6 1.1-1.1 2.6-1.1-2.6-2.6-1.1 2.6-1.1z" fill="#fff" opacity=".92"/>
+  <circle cx="10.8" cy="45.5" r="1.4" fill="#fff" opacity=".65"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".52" stroke-width="1"/>
+</svg>

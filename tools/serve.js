@@ -2621,7 +2621,7 @@ const server = http.createServer(async function (req, res) {
   }
 
   const rel = p === '/' ? 'index.html' : p.replace(/^[/]+/, '');
-  if (!/^(index[.]html|css[/]|js[/]|build[/])/.test(rel)) return send(res, 404, 'not found');
+  if (!/^(index[.]html|css[/]|js[/]|build[/]|assets[/])/.test(rel)) return send(res, 404, 'not found');
   let file;
   try { file = inside(APP_ROOT, rel); } catch (e) { return send(res, 403, 'forbidden'); }
   try {

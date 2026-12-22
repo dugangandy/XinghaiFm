@@ -29,6 +29,7 @@
     },
     "files": [
       "index.html",
+      "assets/**/*",
       "css/**/*",
       "js/**/*",
       "main.js",

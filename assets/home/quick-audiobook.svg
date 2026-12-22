@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="abBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A6DCFF"/>
+      <stop offset=".55" stop-color="#67B3FF"/>
+      <stop offset="1" stop-color="#418BF0"/>
+    </linearGradient>
+    <linearGradient id="abShade" x1="0" y1="24" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0C357A" stop-opacity="0"/>
+      <stop offset="1" stop-color="#0C357A" stop-opacity=".28"/>
+    </linearGradient>
+    <linearGradient id="abCup" x1="12" y1="24" x2="52" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".55" stop-color="#EDF7FF"/>
+      <stop offset="1" stop-color="#C6E2FF"/>
+    </linearGradient>
+    <linearGradient id="abPage" x1="12" y1="22" x2="52" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".6" stop-color="#F8FBFF"/>
+      <stop offset="1" stop-color="#DCEBFF"/>
+    </linearGradient>
+    <linearGradient id="abRibbon" x1="0" y1="24" x2="0" y2="39" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFC65C"/>
+      <stop offset="1" stop-color="#FF9B3D"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#abBg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#abShade)"/>
+  <path d="M9 20C11.5 10.6 20.8 6.2 33 5.8C22.5 8.2 15.6 12.6 12.3 21.8C11.2 23 8.3 22.2 9 20Z" fill="#fff" opacity=".34"/>
+  <ellipse cx="32" cy="51.5" rx="18" ry="4.4" fill="#0A347C" opacity=".28"/>
+
+  <path d="M16.5 33C16.5 11.5 47.5 11.5 47.5 33" fill="none" stroke="#1D5CBD" stroke-opacity=".28" stroke-width="7" stroke-linecap="round" transform="translate(0 1.6)"/>
+  <path d="M16.5 32C16.5 10.5 47.5 10.5 47.5 32" fill="none" stroke="url(#abCup)" stroke-width="5.8" stroke-linecap="round"/>
+  <path d="M20.5 24.5C23 18.2 28.4 15.2 34.2 15.2" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".95"/>
+
+  <path d="M11.5 23.5C18 21.3 25.5 22.4 31.2 26v20.8C25.5 43.3 18.2 42.3 11.8 44.3l-.3-.1Z" fill="url(#abPage)" stroke="#B4D6FF" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M52.5 23.5C46 21.3 38.5 22.4 32.8 26v20.8C38.5 43.3 45.8 42.3 52.2 44.3l.3-.1Z" fill="url(#abPage)" stroke="#B4D6FF" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M32 26v20.8" stroke="#A5CCF8" stroke-width="1.5"/>
+  <path d="M16.2 28.4c3.8-.4 7.5.2 10.2 1.5M16.2 33c3.8-.4 7.5.2 10.2 1.5M16.2 37.6c3.8-.4 7.5.2 10.2 1.5" fill="none" stroke="#A9C8EC" stroke-width="1.5" stroke-linecap="round" opacity=".9"/>
+  <path d="M37.6 29.9c2.7-1.3 6.4-1.9 10.2-1.5M37.6 34.5c2.7-1.3 6.4-1.9 10.2-1.5" fill="none" stroke="#A9C8EC" stroke-width="1.5" stroke-linecap="round" opacity=".9"/>
+  <path d="M44.6 24.8h4.2V37l-2.1-1.7-2.1 1.7z" fill="url(#abRibbon)" stroke="#FFF2C9" stroke-width=".8" stroke-linejoin="round"/>
+
+  <rect x="10.2" y="26.4" width="12" height="19.6" rx="6" fill="#1D60C4" opacity=".22" transform="translate(0 .9)"/>
+  <rect x="10.2" y="26.4" width="12" height="19.6" rx="6" fill="url(#abCup)" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="13.6" y="30.2" width="4" height="11.8" rx="2" fill="#6FB0FF"/>
+  <path d="M13.6 33.2h4" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".55"/>
+  <rect x="41.8" y="26.4" width="12" height="19.6" rx="6" fill="#1D60C4" opacity=".22" transform="translate(0 .9)"/>
+  <rect x="41.8" y="26.4" width="12" height="19.6" rx="6" fill="url(#abCup)" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="46.4" y="30.2" width="4" height="11.8" rx="2" fill="#6FB0FF"/>
+  <path d="M46.4 33.2h4" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".55"/>
+
+  <path d="M10.4 14.2l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="#fff" opacity=".88"/>
+  <circle cx="50.2" cy="16.4" r="1.5" fill="#fff" opacity=".8"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".52" stroke-width="1"/>
+</svg>
