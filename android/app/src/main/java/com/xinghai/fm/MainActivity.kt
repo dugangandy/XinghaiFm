@@ -1149,6 +1149,14 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun videoAlive(): Boolean = VideoPlayerActivity.current != null
 
+        /* 原生落盘的某条视频进度（毫秒）：{p,d,t}；没有就返回空串。
+           网页打开视频前并进来，异常退出（WebView 来不及写本地）后也能续播/显示已看 */
+        @JavascriptInterface
+        fun videoProgress(id: String?): String {
+            val rec = VideoPlayerActivity.savedProgress(this@MainActivity, id ?: "") ?: return ""
+            return runCatching { rec.toString() }.getOrDefault("")
+        }
+
         @JavascriptInterface
         fun setNav(hasPrev: Boolean, hasNext: Boolean) {
             if (videoOwnsNotice()) return

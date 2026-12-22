@@ -418,6 +418,12 @@
     lockPortrait,
     playVideo,
     onNativeVideo,
+    /* 原生落盘的某条视频进度（毫秒 {p,d,t}）；旧 APK 没这桥方法返回空串 */
+    videoProgress: function (id) {
+      try {
+        return typeof NATIVE.videoProgress === 'function' ? (NATIVE.videoProgress(String(id || '')) || '') : '';
+      } catch (e) { return ''; }
+    },
     get fullscreenOn() { return document.body.classList.contains('app-fs'); },
     openSettings: function () { try { NATIVE.openSettings(); } catch (e) {} },
     openAppearance: function () { try { NATIVE.openAppearance(); } catch (e) {} },

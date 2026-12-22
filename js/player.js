@@ -240,6 +240,9 @@
         const alb = FM.lib.album(t.albumId);
         return { rel: t.rel, id: t.id, title: t.title, sub: alb ? alb.title : '', libId: FM.lib.libId || '' };
       });
+      /* 原生自己会给视频进度落盘；WebView 被节流/回收时网页本地可能落后，
+         先把原生那份并进来（按时间戳比新旧），续播点和库里「已看」都用最新值 */
+      mergeNativeVideoProgress(track.id);
       const p0 = FM.lib.progressOf(track.id);
       let start0 = o.seek;
       if (start0 == null && p0 && p0.p > 3 && (!p0.d || p0.p < p0.d - 8)) start0 = p0.p;
@@ -756,6 +759,28 @@
     }
   }
 
+  /* 把原生落盘的视频进度并进本地库（单位：原生毫秒 → 本地秒）。
+     异常退出（WebView 被回收 / 划掉任务）时网页来不及写 localStorage，
+     原生那份才是最新的；这里按时间戳比新旧，旧快照不会盖掉更新的记录。
+     progressDone 的规则与 saveProgress 一致，避免把「已看完」标记弄掉。 */
+  function mergeNativeVideoProgress(id) {
+    if (!id) return;
+    try {
+      if (!FM.android || !FM.android.videoProgress) return;
+      const raw = FM.android.videoProgress(id);
+      if (!raw) return;
+      const nv = JSON.parse(raw);
+      const np = Math.max(0, (Number(nv.p) || 0) / 1000);
+      const nd = Math.max(0, (Number(nv.d) || 0) / 1000);
+      const nt = Number(nv.t) || 0;
+      if (np <= 0 || !nt) return;
+      const prev = FM.lib.progressOf(id);
+      if (prev && nt <= (Number(prev.t) || 0)) return;   // 本地更新，保留本地
+      const done = (nd > 0 && np / nd > 0.965) || !!(prev && prev.done);
+      FM.lib.setProgress(id, np, nd, done, nt);
+    } catch (e) {}
+  }
+
   /* 自动回退：暂停超过 10 秒再继续时，退回设置的秒数，接上被打断的那句话 */
   function maybeAutoRewind() {
     if (!autoRewind || !pausedAt || !cur || pausedTrackId !== cur.id) return;
@@ -1167,6 +1192,8 @@
         const done = progressDone(data.id, p, d);
         FM.lib.setProgress(data.id, p, d, done);
         if (FM.fs.canSyncMeta()) FM.fs.pushProgress({ id: data.id, p: p, d: d, t: Date.now(), done: done });
+        /* 退出即落盘到 localStorage：别等节流的下一次 flush，免得马上被杀进程时丢掉 */
+        try { if (FM.store && FM.store.flush) FM.store.flush(); } catch (e) {}
       }
       nativeVideo = false;
       nativePlaying = false;

@@ -75,6 +75,12 @@ class VideoPlayerActivity : Activity() {
         private const val KEY_POS = "videoPos"
         private const val KEY_PLAYING = "videoPlaying"
         private const val KEY_INDEX = "videoIndex"
+        /* 视频进度原生落盘：video_progress 是一张 {id -> {p,d,t}(毫秒)} 的表。
+           网页的进度上报走 JS，后台/熄屏/异常退出时 WebView 可能被节流甚至回收，
+           原生这边必须自己留一份，否则退出后进度就丢了（与 AudioPlayer 同一思路） */
+        private const val VPROG_PREFS = "fm_video"
+        private const val VPROG_KEY = "video_progress"
+        private const val VPROG_MAX = 500
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /* 当前活着（含退到后台只听声音）的播放页：通知栏「点回来」靠它决定回哪儿。
@@ -98,6 +104,17 @@ class VideoPlayerActivity : Activity() {
         fun clearSession() {
             sessionList = ""
             sessionTitle = ""
+        }
+
+        /* 某条视频上次落盘的进度（毫秒）：{p,d,t}。原生重新打开、以及网页启动前
+           都会读它续播 —— 即使异常退出时 WebView 来不及落盘也能补回来 */
+        fun savedProgress(ctx: Context, id: String): JSONObject? {
+            if (id.isEmpty()) return null
+            return runCatching {
+                val raw = ctx.getSharedPreferences(VPROG_PREFS, Context.MODE_PRIVATE)
+                    .getString(VPROG_KEY, null)
+                if (raw.isNullOrEmpty()) null else JSONObject(raw).optJSONObject(id)
+            }.getOrNull()
         }
 
         /* 按上次的会话重新拉起播放器；没有会话（用户已经关掉了）返回 null */
@@ -180,6 +197,8 @@ class VideoPlayerActivity : Activity() {
     private var sessionStarted = false     // 这条实例真正接管了播放，才有资格改通知栏/网页状态
     private var closedEmitted = false      // 已经通知网页「关掉了」，onDestroy 别再补一条
     private var rawList = ""               // 进来时那条队列的原始 JSON，会话快照要原样存
+    private var lastVProgAt = 0L           // 上次原生落盘进度的时刻（毫秒），节流用
+    private var playingTrackId = ""        // 当前 player 实例真正装着的那条视频 id（落盘归属用，避免记错集）
 
     /* ── 字幕 ── */
     private var subTracks: List<Subs.Track> = emptyList()
@@ -279,6 +298,10 @@ class VideoPlayerActivity : Activity() {
             }
             emitTime()
             publish()
+            /* 只在真正播放时按 tick 落盘：暂停/后台若继续写，会把位置没变的旧进度
+               反复盖上新时间戳，回头按时间戳合并时可能反过来盖掉别处更新的进度。
+               暂停那一刻由 onIsPlayingChanged/BG 生命周期单独落盘。 */
+            if (!seekDragging && p.isPlaying) persistVideoProgress()
             if (::subtitleOverlay.isInitialized) subtitleOverlay.updatePosition(p.currentPosition)
             ui.postDelayed(this, 1000)
         }
@@ -338,7 +361,8 @@ class VideoPlayerActivity : Activity() {
             index = savedInstanceState?.getInt(KEY_INDEX, index) ?: index
             playIndex(index, restorePos, restoreAuto)
         } else {
-            playIndex(index, startFrom(intent), autoplay)
+            val t = tracks.getOrNull(index)
+            playIndex(index, if (t != null) resumeStartFor(t, startFrom(intent)) else startFrom(intent), autoplay)
         }
     }
 
@@ -372,7 +396,10 @@ class VideoPlayerActivity : Activity() {
         resetPlaybackSettings()
         applyScale(scaleMode)
         syncSpeedBtn()
-        if (tracks.isNotEmpty()) playIndex(index, startFrom(intent), autoplay)
+        if (tracks.isNotEmpty()) {
+            val t = tracks.getOrNull(index)
+            playIndex(index, if (t != null) resumeStartFor(t, startFrom(intent)) else startFrom(intent), autoplay)
+        }
     }
 
     /* 每打开一条新视频都从默认状态起播：倍速 1x、原比例、连续播放、后台播放关闭。
@@ -402,6 +429,55 @@ class VideoPlayerActivity : Activity() {
     }
 
     private fun startFrom(i: Intent?): Long = i?.getLongExtra("start", 0L) ?: 0L
+
+    /* ── 进度原生落盘 ──
+       网页靠 onNative(time/closed) 把进度写进 localStorage，但视频播放时承载网页的
+       MainActivity 已经退到后台，WebView 会被系统节流甚至回收，退出/异常退出那一刻的
+       进度不一定写得到。所以原生自己在这些时机落一份盘（毫秒），重开时优先用它续播：
+       播放中（ticker 节流）、暂停、切后台 / 熄屏（onPause/onStop）、用户退出（finish）、
+       被系统回收（onDestroy）。force=true 的时机一定写，避免被节流拦掉。 */
+    private fun persistVideoProgress(force: Boolean = false) {
+        val p = player ?: return
+        /* 用「player 实际装着的那条」id 落盘：onNewIntent 里 parseIntent 会先把 index 改到新集，
+           若按 index 记，就会把旧 player 的位置错记到新集名下 */
+        val id = playingTrackId
+        if (id.isEmpty()) return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        /* 还没真正播起来（刚建播放器、位置还在 0）就别落盘，免得用 0 盖掉上次的旧进度 */
+        if (pos <= 0L) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastVProgAt < 2000L) return
+        lastVProgAt = now
+        val dur = if (p.duration > 0L && p.duration != C.TIME_UNSET) p.duration else 0L
+        runCatching {
+            val sp = getSharedPreferences(VPROG_PREFS, MODE_PRIVATE)
+            val map = sp.getString(VPROG_KEY, null)?.let { JSONObject(it) } ?: JSONObject()
+            map.put(id, JSONObject().put("p", pos.toDouble()).put("d", dur.toDouble()).put("t", now.toDouble()))
+            /* 粗裁剪：只留最近 VPROG_MAX 条，长期使用不会无限增长 */
+            val toSave = if (map.length() > VPROG_MAX) {
+                val keep = map.keys().asSequence().toList()
+                    .sortedByDescending { k -> map.optJSONObject(k)?.optLong("t") ?: 0L }
+                    .take(VPROG_MAX)
+                val trimmed = JSONObject()
+                for (k in keep) map.optJSONObject(k)?.let { trimmed.put(k, it) }
+                trimmed
+            } else map
+            sp.edit().putString(VPROG_KEY, toSave.toString()).apply()
+        }
+    }
+
+    /* 打开某条视频时的起始位置（毫秒）：调用方给的 start（网页进度）优先；
+       没有就取原生落盘的记录。太靠前（< 3s）或快看完了（离结尾 < 8s）不复位，从头放，
+       与网页 load() 的续播规则保持一致 */
+    private fun resumeStartFor(t: Track, rawStartMs: Long): Long {
+        if (rawStartMs > 0L) return rawStartMs
+        val rec = savedProgress(this, t.id) ?: return 0L
+        val pos = rec.optLong("p", 0L)
+        val dur = rec.optLong("d", 0L)
+        if (pos <= 3000L) return 0L
+        if (dur > 0L && pos >= dur - 8000L) return 0L
+        return pos
+    }
 
     /* ── UI ── */
     private fun buildUi() {
@@ -2285,6 +2361,8 @@ class VideoPlayerActivity : Activity() {
     /* ── 播放 ── */
     private fun playIndex(i: Int, startMs: Long, auto: Boolean) {
         if (tracks.isEmpty()) return
+        /* 换集/换片前先把「当前这一集」的进度落盘（此时 index/player 还是旧的） */
+        persistVideoProgress(true)
         stopSubtitleWork()
         /* 换集/换片前把横滑状态清干净：旧拖动不能把 seekTo 落到新播放器上，旧恢复回调也作废 */
         if (gesture == 4) gesture = -1    // 本次触摸剩余事件全部忽略，等下一次按下
@@ -2335,6 +2413,8 @@ class VideoPlayerActivity : Activity() {
                 emit("state", trackJson().put("playing", playing))
                 publish()
                 syncKeepScreenOn()
+                /* 暂停即落盘：用户停下时把当前播放位置记下来 */
+                if (!playing && player === p) persistVideoProgress(true)
                 if (playing) scheduleHide() else showControls()
             }
             override fun onPositionDiscontinuity(
@@ -2377,6 +2457,9 @@ class VideoPlayerActivity : Activity() {
         p.playWhenReady = auto
         if (auto) p.play() else p.pause()
         player = p
+        /* 记录 player 真正装着的那条视频（进度落盘按它归属，见 persistVideoProgress） */
+        playingTrackId = t.id
+        lastVProgAt = 0L
         if (!auto) syncPlayUi(false)
         syncKeepScreenOn()
         ui.removeCallbacks(ticker)
@@ -2663,10 +2746,19 @@ class VideoPlayerActivity : Activity() {
         publish()
     }
 
+    /* 失去前台（切后台 / 熄屏 / 盖了别的界面）：第一时间把进度落盘。
+       onPause 一定在 onStop 之前、且此时 player 还在，位置最准 */
+    override fun onPause() {
+        super.onPause()
+        persistVideoProgress(true)
+    }
+
     override fun onStop() {
         super.onStop()
         started = false
         val p = player
+        /* 切后台/熄屏：先把当前进度落盘，再走可能释放画面的逻辑 */
+        persistVideoProgress(true)
         /* 记下离开前的播放态：API 28+ onSaveInstanceState 在 onStop 之后调用，
            此时非后台播放已被暂停，重建恢复时要按离开前的状态来 */
         stopWasPlaying = if (seekDragging) seekWasPlaying
@@ -2745,6 +2837,8 @@ class VideoPlayerActivity : Activity() {
     }
 
     private fun finishWithClosed() {
+        /* 用户退出前先把进度落盘（此时 player 还在，位置最准），再通知网页、关页面 */
+        persistVideoProgress(true)
         val o = trackJson()
         player?.let {
             o.put("cur", it.currentPosition / 1000.0)
@@ -2759,6 +2853,9 @@ class VideoPlayerActivity : Activity() {
 
     override fun onDestroy() {
         if (sessionStarted && current === this) {
+            /* 被系统回收 / 划掉任务等异常退出：player 此时可能还在，先兜底落一次盘，
+               确保即使 WebView 已经来不及写本地，原生也留住了最后的播放位置 */
+            persistVideoProgress(true)
             current = null
             /* 不是用户自己关的（被系统回收 / 被 MainActivity 清栈）：也得告诉网页一声。
                不说的话网页一直停在「视频交给原生」，底栏播放键、封面点击全都没反应 */
