@@ -64,7 +64,7 @@
       topbar: $('topbar'), sidebar: $('sidebar'), drawerMask: $('drawerMask'), btnMenu: $('btnMenu'), brand: $('brand'), brandVer: $('brandVer'),
       tbBrand: $('tbBrand'), tbBack: $('tbBack'), tbTitle: $('tbTitle'), btnSettings: $('btnSettings'),
       libSwitch: $('libSwitch'), libName: $('libName'), libPath: $('libPath'), libBadge: $('libBadge'),
-      btnSync: $('btnSync'), btnAddCat: $('btnAddCat'),
+      btnAddCat: $('btnAddCat'),
       searchInput: $('searchInput'), searchClear: $('searchClear'),
       searchWrap: $('searchWrap'), searchPop: $('searchPop'),
       scanState: $('scanState'), scanStateText: $('scanStateText'),
@@ -1914,10 +1914,6 @@
           });
         }
       });
-    }
-    /* 扫描是主机上的重活，只有管理权限才给入口（网页端普通用户只读） */
-    if (canManageLib()) {
-      resource.push({ key: 'scan', label: '重新扫描', icon: 'refresh', sub: '重新读取主机上的资源库目录', onClick: doScan });
     }
     /* 服务器设置属于主机级配置，只有管理员可见；外观（浅色 / 深色主题）在安卓壳里切换 */
     if (canManageLib()) {
@@ -4240,7 +4236,6 @@
     }
     if (refs.btnSettings) refs.btnSettings.addEventListener('click', openSettingsMenu);
     refs.libSwitch.addEventListener('click', function () { openLibMenu(refs.libSwitch); });
-    refs.btnSync.addEventListener('click', function () { doScan(); });
     if (refs.btnLogout) {
       refs.btnLogout.addEventListener('click', function () { location.href = '/__auth/logout'; });
     }
@@ -7462,7 +7457,17 @@
 
     /* 提示区只在真有内容时（远程只读等）才占位，平时不显示 */
     const tips = U.el('div', { class: 'lib-drawer-tips' });
-    const body = U.el('div', { class: 'lib-drawer-body' }, [tips, list_]);
+    /* 扫描入口收进资源库设置：只有当前库存在时才需要，扫描前会二次确认 */
+    const scanBox = U.el('div', { class: 'lib-scan-box' });
+    if (FM.fs.hasSource) {
+      const scanBtn = U.el('button', { class: 'lib-scan-btn', type: 'button' });
+      scanBtn.innerHTML = icon('refresh') +
+        '<span class="lib-scan-txt"><b>重新扫描当前资源库</b>' +
+        '<small>仅当资源库里的文件有变化时才需要重新扫描</small></span>';
+      scanBtn.addEventListener('click', function () { doScan({ onStart: close }); });
+      scanBox.appendChild(scanBtn);
+    }
+    const body = U.el('div', { class: 'lib-drawer-body' }, [tips, list_, scanBox]);
 
     const foot = U.el('div', { class: 'lib-drawer-foot' });
     /* 单目录模式、或服务端没开 --allow-lib-edit 时，列表是只读的，不给「添加」 */
@@ -8694,7 +8699,8 @@
   /* ── 扫描 ── */
   /* 手动扫描只允许一个在跑：连点会把整库 readdir + stat 叠成好几份，进度条也会互相掐 */
   let doScanBusy = false;
-  async function doScan() {
+  async function doScan(opts) {
+    const o = opts || {};
     /* 没有资源库时「扫描」其实是引导去添加：普通用户这里也要拦（不能添加） */
     if (!FM.fs.hasSource) {
       if (!canManageLib()) { toast('只有管理员可以添加资源库', 'warn'); return; }
@@ -8705,6 +8711,16 @@
     if (doScanBusy || navLocked()) { toast('正在扫描资源库，请稍候'); return; }
     doScanBusy = true;
     try {
+      /* 整库走盘很慢，手动扫描必须二次确认；只有文件有变化时才需要重扫 */
+      const ok = await confirmModal({
+        title: '重新扫描资源库？',
+        message: '扫描会重新读取主机上的全部资源库目录，文件较多时耗时较长。',
+        note: '只有资源库里的文件有变化（新增、删除或移动）时才需要重新扫描；没有变化时不必重复扫描。',
+        icon: 'refresh',
+        okText: '开始扫描'
+      });
+      if (!ok) return;
+      if (typeof o.onStart === 'function') { try { o.onStart(); } catch (e) {} }
       setScanBusy(true, '准备中…');
       if (FM.fs.canSyncMeta()) { try { await FM.fs.pullMeta(); } catch (e) {} }
       if (!FM.fs.granted) {
@@ -8871,14 +8887,6 @@
        用 serverReached（是否连到服务端）而不是 server（是否有资源库）——没加库的网页用户也要能登出 */
     if (refs.btnLogout) {
       refs.btnLogout.hidden = !(!!FM.fs.serverReached && !FM.fs.desktop && !FM.android);
-    }
-    /* 网页端普通用户禁用扫描（只读）：侧栏同步按钮直接隐藏（连同 disabled / 置灰样式兜底） */
-    if (refs.btnSync) {
-      const canScan = canManageLib();
-      refs.btnSync.hidden = !canScan;
-      refs.btnSync.disabled = !canScan;
-      refs.btnSync.classList.toggle('is-disabled', !canScan);
-      refs.btnSync.title = canScan ? (refs.btnSync.title || '重新扫描当前资源库') : '只有管理员可以扫描资源库';
     }
     paintVersion();
   }
