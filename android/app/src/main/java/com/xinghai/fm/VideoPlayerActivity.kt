@@ -6,6 +6,7 @@
 package com.xinghai.fm
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -927,6 +928,7 @@ class VideoPlayerActivity : Activity() {
                 body.removeAllViews()
                 body.addView(subToggleCard { body.post { rebuild() } })
                 body.addView(subSearchRow { showSubSearchPanel(onBack = { showSubtitlePanel(parent) }) })
+                body.addView(subClearCacheRow())
                 /* 同一种语言只有一条字幕时，「字幕语言」已经能选到它，轨道行不再重复展示 */
                 if (hasMultiTrackLang()) body.addView(subTrackRow(card = true) { body.post { rebuild() } })
                 body.addView(subLangRow(card = true) { body.post { rebuild() } })
@@ -1038,8 +1040,92 @@ class VideoPlayerActivity : Activity() {
         return row
     }
 
+    /* 清除字幕缓存：删掉服务器上本视频已下载的缓存字幕，方便重新搜索下载正确版本 */
+    private fun subClearCacheRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(11), dp(8), dp(11))
+            background = subCardSurface()
+            layoutParams = cardParams()
+            isClickable = true
+            setOnClickListener { confirmClearSubCache() }
+        }
+        row.addView(rowIcon(R.drawable.ic_subtitles), LinearLayout.LayoutParams(dp(18), dp(18)))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = "清除字幕缓存"
+            setTextColor(themePrimary())
+            textSize = 13f
+        })
+        texts.addView(TextView(this).apply {
+            text = if (base.isEmpty()) "未连接服务器" else "删掉本视频已下载的缓存字幕，可重新下载"
+            setTextColor(themeSecondary())
+            textSize = 11f
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { marginStart = dp(7) })
+        return row
+    }
+
+    private fun confirmClearSubCache() {
+        val t = tracks.getOrNull(index) ?: return
+        val srel = serverRel(t)
+        if (base.isEmpty() || srel.isEmpty()) { toast("当前没有可清除的在线字幕缓存"); return }
+        AlertDialog.Builder(this)
+            .setTitle("清除字幕缓存")
+            .setMessage("将删除本视频在服务器上已下载的全部字幕缓存，本地字幕文件不受影响。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清除") { _, _ -> clearSubCache(t, srel) }
+            .show()
+    }
+
+    private fun clearSubCache(t: Track, srel: String) {
+        val o = JSONObject().put("rel", srel).put("libId", t.libId)
+        val req = authedBuilder(base + "/api/sub/cache/clear?libId=" + Uri.encode(t.libId))
+            .post(o.toString().toRequestBody(JSON_MEDIA)).build()
+        val call = client?.newCall(req) ?: return
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!call.isCanceled()) ui.post { toast("清除字幕缓存失败：网络错误") }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val body = try { response.use { if (!it.isSuccessful) "" else it.body?.string().orEmpty() } } catch (e: Exception) { "" }
+                var cleared = -1
+                try {
+                    val jo = JSONObject(body)
+                    if (jo.optBoolean("ok")) cleared = jo.optInt("cleared", 0)
+                } catch (e: Exception) {}
+                ui.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (cleared < 0) { toast("清除字幕缓存失败"); return@post }
+                    dropCachedSubTracks(t)
+                    toast(if (cleared > 0) "已清除 " + cleared + " 条缓存字幕，可点「搜索字幕」重新下载" else "本视频没有字幕缓存")
+                }
+            }
+        })
+    }
+
+    /* 清缓存成功后同步本地状态：移除 cache: 轨道；当前挂的若含缓存字幕（单条 cache: 或 mix: 组合），
+       先摘掉再用剩余轨道重挂。allowFetch=false：刚清完就别立刻自动下回同一条错版字幕。 */
+    private fun dropCachedSubTracks(t: Track) {
+        subTracks = subTracks.filterNot { it.id.startsWith("cache:") }
+        val active = subActive
+        val activeIsCache = active != null &&
+            (active.startsWith("cache:") || (active.startsWith("mix:") && active.contains("cache:")))
+        if (activeIsCache) {
+            subGen++          // 作废在途的字幕加载回调
+            cancelSubLoads()
+            subActive = null
+            subAttachedUrl = null
+            ui.removeCallbacks(subCueTicker)
+            if (::subtitleOverlay.isInitialized) subtitleOverlay.clear()
+            if (subOn) applySubMode(subGen, t, allowFetch = false, fromUser = false)
+        }
+    }
+
     private fun serverRel(t: Track): String {
-        if (t.srcRel.isNotEmpty()) return t.srcRel
         if (t.rel.startsWith("http://") || t.rel.startsWith("https://")) return ""
         return t.rel
     }
@@ -1194,8 +1280,22 @@ class VideoPlayerActivity : Activity() {
                 return false
             }
             "both" -> {
-                val zh = bestZhSub() ?: subTracks.firstOrNull { !Subs.isEn(it.lang) }
-                val en = bestEnSub()
+                var zh = bestZhSub() ?: subTracks.firstOrNull { !Subs.isEn(it.lang) }
+                var en = bestEnSub()
+                /* 双语不混版本：两条缓存字幕来自不同下载（providerId 不同）时，
+                   换成最靠前的同 providerId 的一对；配不出对才维持原选择 */
+                if (zh != null && en != null &&
+                    zh.providerId.isNotEmpty() && en.providerId.isNotEmpty() && zh.providerId != en.providerId
+                ) {
+                    val enPool = subTracks.filter { Subs.isEn(it.lang) }
+                    val pairZh = subTracks
+                        .filter { Subs.isZh(it.lang) && it.providerId.isNotEmpty() }
+                        .firstOrNull { z -> enPool.any { it.providerId == z.providerId } }
+                    if (pairZh != null) {
+                        zh = pairZh
+                        en = enPool.first { it.providerId == pairZh.providerId }
+                    }
+                }
                 if (zh != null && en != null) {
                     val mixId = "mix:" + zh.id + "|" + en.id
                     if (subOn && subActive == mixId && subAttachedUrl != null) return true

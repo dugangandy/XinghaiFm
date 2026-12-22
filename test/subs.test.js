@@ -134,6 +134,45 @@ test('压缩包挑选：支持子目录字幕，跳过 __MACOSX 与隐藏文件'
   assert.deepEqual(dual.map(function (x) { return x.name; }), ['movie.zh-Hans.srt', 'movie.en.srt']);
 });
 
+test('双语挑选：优先同名主体（同版本）的一对，不跨版本混搭', function () {
+  /* zh 只有 v2，en 有 v1 和 v2：应配 v2+v2，而不是各挑第一条把 v2 中文配 v1 英文 */
+  const entries = [
+    { name: 'pack/movie.v2.zh.srt', data: Buffer.from('zh2') },
+    { name: 'pack/movie.v1.en.srt', data: Buffer.from('en1') },
+    { name: 'pack/movie.v2.en.srt', data: Buffer.from('en2') }
+  ];
+  const dual = S.pickDualFromArchive(entries, ['zh-Hans', 'en'], 'movie');
+  assert.deepEqual(dual.map(function (x) { return x.name; }), ['movie.v2.zh.srt', 'movie.v2.en.srt']);
+  /* 名字主体完全对不上时退回各挑一条（同一压缩包仍属同一次下载） */
+  const loose = S.pickDualFromArchive([
+    { name: 'pack/cn.chs.srt', data: Buffer.from('zh') },
+    { name: 'pack/en.eng.srt', data: Buffer.from('en') }
+  ], ['zh-Hans', 'en'], 'movie');
+  assert.deepEqual(loose.map(function (x) { return x.name; }), ['cn.chs.srt', 'en.eng.srt']);
+});
+
+test('字幕缓存：putCached / listCached / clearCached 按视频隔离', async function () {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-subs-cache-'));
+  try {
+    await S.putCached(dir, 'l1', 'a/movie.mp4', { provider: 'assrt', providerId: '1', name: 'movie.zh.srt', ext: 'srt', lang: 'zh-Hans', text: '中' });
+    await S.putCached(dir, 'l1', 'a/movie.mp4', { provider: 'assrt', providerId: '1', name: 'movie.en.srt', ext: 'srt', lang: 'en', text: 'en' });
+    await S.putCached(dir, 'l1', 'b/other.mp4', { provider: 'assrt', providerId: '2', name: 'other.zh.srt', ext: 'srt', lang: 'zh-Hans', text: '别动我' });
+    assert.equal((await S.listCached(dir, 'l1', 'a/movie.mp4')).length, 2);
+    /* 只清当前影片：other 的条目与文件都必须原样保留 */
+    const removed = await S.clearCached(dir, 'l1', 'a/movie.mp4');
+    assert.equal(removed, 2);
+    assert.deepEqual(await S.listCached(dir, 'l1', 'a/movie.mp4'), []);
+    const rest = await S.listCached(dir, 'l1', 'b/other.mp4');
+    assert.equal(rest.length, 1);
+    assert.ok(fs.existsSync(path.join(dir, rest[0].file)), '其他视频的缓存文件不能被删');
+    assert.equal(fs.readdirSync(dir).filter(function (f) { return /\.(srt|ass|ssa|vtt)$/.test(f); }).length, 1);
+    /* 重复清除安全：没有条目时返回 0 */
+    assert.equal(await S.clearCached(dir, 'l1', 'a/movie.mp4'), 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('rar/7z：魔数识别、工具输出解析与候选工具列表', function () {
   assert.equal(S.archiveKindOf(Buffer.from([0x50, 0x4B, 0x03, 0x04])), 'zip');
   assert.equal(S.archiveKindOf(Buffer.from('Rar!\x1a\x07\x00', 'latin1')), 'rar');

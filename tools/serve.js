@@ -1113,6 +1113,7 @@ function subCacheJson(libId, c) {
   return {
     id: 'cache:' + c.file, name: c.name, ext: c.ext, lang: c.lang || '',
     label: c.label || ASSUBS.labelFor(c.lang), source: 'cache', provider: c.provider || '',
+    providerId: String(c.providerId || ''),
     url: '/api/sub/file?libId=' + encodeURIComponent(libId || '') + '&src=cache&f=' + encodeURIComponent(c.file)
   };
 }
@@ -2266,6 +2267,24 @@ const server = http.createServer(async function (req, res) {
     return sendSubFile(res, rel, ASSUBS.decodeSubText(data).text);
   }
 
+  /* 清掉当前视频的字幕下载缓存：只动 <dataDir>/subs 里这条视频的条目，本地 sidecar 字幕不碰。
+     清完客户端可重新搜索/自动下载，不会再拿到旧的那条错版字幕。 */
+  if (p === '/api/sub/cache/clear') {
+    if (req.method !== 'POST') return send(res, 405, 'POST only');
+    const body = await readBody(req, 16 * 1024);
+    if (body === null) { req.destroy(); return; }
+    let b;
+    try { b = JSON.parse(body || '{}') || {}; } catch (e) { return send(res, 400, 'bad json'); }
+    if (!writeAllowed(ip, 5, 'sub')) return send(res, 429, 'too many requests');
+    const lib = reqLib(uid, req, u);
+    if (!lib) return send(res, 404, 'server mode off');
+    let rel;
+    try { rel = cleanSubRel(b.rel); } catch (e) { return send(res, 400, 'bad rel'); }
+    let cleared = 0;
+    try { cleared = await ASSUBS.clearCached(subsDir(), lib.id, rel); } catch (e) {}
+    return json(res, { ok: true, cleared: cleared });
+  }
+
   if (p === '/api/sub/search' || p === '/api/sub/download' || p === '/api/sub/auto') {
     if (req.method !== 'POST') return send(res, 405, 'POST only');
     const body = await readBody(req, 16 * 1024);
@@ -2345,15 +2364,30 @@ const server = http.createServer(async function (req, res) {
     };
     const satisfied = function (arr) {
       if (dual) {
-        return arr.some(function (x) { return familyOf(x.lang) === 'zh'; }) &&
-          arr.some(function (x) { return familyOf(x.lang) === 'en'; });
+        /* 双语必须同一条目出一对（providerId 相同）才算配齐：
+           旧缓存的中文配新下载的英文多半是不同版本，时间轴对不上 */
+        return arr.some(function (x) {
+          return familyOf(x.lang) === 'zh' &&
+            arr.some(function (y) { return familyOf(y.lang) === 'en' && y.providerId && y.providerId === x.providerId; });
+        });
       }
       return arr.some(function (x) { return familyOf(x.lang) === wantFamily; });
     };
     const autoResult = function (arr, cached) {
       const sorted = sortRecs(arr);
       const out = { ok: true, cached: !!cached, sub: subCacheJson(lib.id, sorted[0]) };
-      if (dual) out.subs = sorted.map(function (x) { return subCacheJson(lib.id, x); });
+      if (dual) {
+        /* 双语只回同一条目配成的一对，别把不同版本的缓存都塞给客户端混着选 */
+        let pair = null;
+        for (const z of sorted) {
+          if (familyOf(z.lang) !== 'zh') continue;
+          const e = sorted.find(function (y) { return familyOf(y.lang) === 'en' && y.providerId && y.providerId === z.providerId; });
+          if (e) { pair = [z, e]; break; }
+        }
+        const list = pair || sorted.slice(0, 1);
+        out.subs = list.map(function (x) { return subCacheJson(lib.id, x); });
+        out.sub = subCacheJson(lib.id, list[0]);
+      }
       return out;
     };
     let cached = [];

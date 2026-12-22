@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const DB = require('../db');
+const ASSUBS = require('../tools/subs');
 
 function freePort() {
   return new Promise(function (resolve, reject) {
@@ -138,6 +139,28 @@ test('/api/sub/*：鉴权 / 发现 / 编码 / 穿越 / 配置 / 票据', async f
     out = await r.json();
     assert.equal(out.ok, false);
     assert.equal(out.code, 'ASSRT_UNCONFIGURED');
+
+    /* 7b. 清除字幕缓存：只清当前影片，鉴权与路径校验齐全 */
+    assert.equal((await fetch(base + '/api/sub/cache/clear', { method: 'POST', body: '{}' })).status, 401);
+    const subsDir = path.join(dir, 'subs');
+    await ASSUBS.putCached(subsDir, 'l1', 'Movie.one.mp4', { provider: 'assrt', providerId: '1', name: 'm.zh.srt', ext: 'srt', lang: 'zh-Hans', text: '中' });
+    await ASSUBS.putCached(subsDir, 'l1', 'Movie.one.mp4', { provider: 'assrt', providerId: '1', name: 'm.en.srt', ext: 'srt', lang: 'en', text: 'en' });
+    await ASSUBS.putCached(subsDir, 'l1', 'Other.mp4', { provider: 'assrt', providerId: '2', name: 'o.zh.srt', ext: 'srt', lang: 'zh-Hans', text: '别动我' });
+    r = await fetch(base + '/api/sub/cache/clear?libId=l1', {
+      method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, auth(adminToken)),
+      body: JSON.stringify({ rel: 'Movie.one.mp4' })
+    });
+    assert.equal(r.status, 200);
+    out = await r.json();
+    assert.equal(out.ok, true);
+    assert.equal(out.cleared, 2);
+    assert.deepEqual(await ASSUBS.listCached(subsDir, 'l1', 'Movie.one.mp4'), []);
+    assert.equal((await ASSUBS.listCached(subsDir, 'l1', 'Other.mp4')).length, 1, '其他影片的缓存不能被清');
+    r = await fetch(base + '/api/sub/cache/clear?libId=l1', {
+      method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, auth(adminToken)),
+      body: JSON.stringify({ rel: '../outside.srt' })
+    });
+    assert.equal(r.status, 400, '路径穿越应被拒绝');
 
     /* 8. 字幕源配置：仅管理员、不回显 token、可清空 */
     assert.equal((await fetch(base + '/api/subs/config', { headers: auth(userToken) })).status, 403);

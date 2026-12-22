@@ -34,7 +34,9 @@ object Subs {
         val lang: String,
         val label: String,
         val url: String,
-        val source: String
+        val source: String,
+        /* 缓存字幕所属的字幕源条目 id：双语配对只允许同 providerId 的一对，防止不同版本混挂 */
+        val providerId: String = ""
     )
 
     fun extOf(name: String): String {
@@ -287,7 +289,8 @@ fun subTrackOf(o: JSONObject, base: String): Subs.Track {
         lang = lang,
         label = o.optString("label").ifEmpty { Subs.labelFor(lang) },
         url = abs,
-        source = o.optString("source")
+        source = o.optString("source"),
+        providerId = o.optString("providerId")
     )
 }
 
