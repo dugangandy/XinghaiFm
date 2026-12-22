@@ -1661,21 +1661,61 @@ select.input option{background:#161d29;color:var(--txt)}
 .libpick-chip{margin-top:2px;flex:none;white-space:nowrap}
 .libpick-chip .i{width:15px;height:15px}
 
-/* ── 广播页：频道网格 + 播放列表弹层 ── */
-.radio-tabs{display:flex;align-items:center;gap:8px}
-.radio-prov{height:32px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--txt);font-size:13px;outline:none}
-.radio-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding-bottom:12px}
-.radio-card{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px 14px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.03);cursor:pointer;text-align:center;transition:transform .18s var(--ease),border-color .18s,box-shadow .18s}
-.radio-card:hover{transform:translateY(-2px);border-color:var(--line-2);background:rgba(255,255,255,.055)}
-.radio-card.playing{border-color:transparent;box-shadow:0 0 0 1.5px var(--cyan),0 8px 28px -10px rgba(34,211,238,.45)}
-.radio-card-img{width:64px;height:64px;border-radius:16px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(150deg,rgba(34,211,238,.18),rgba(167,139,250,.16));color:var(--cyan)}
-.radio-card-img .i{width:26px;height:26px}
-.radio-card-img img{width:100%;height:100%;object-fit:cover;display:block}
-.radio-card-name{font-size:14px;font-weight:600;line-height:1.3;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.radio-card-sub{font-size:11.5px;color:var(--dim);line-height:1.35;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.radio-card.playing .radio-card-sub{color:var(--cyan)}
+/* ── 广播页：电台列表 + 播放列表弹层 ── */
+.radio-tabs{display:flex;align-items:center;gap:4px}
+.radio-tabs .r-scope{position:relative;height:36px;padding:0 14px;border:0;background:none;color:var(--dim);font-size:15px;font-weight:500;cursor:pointer;transition:color .18s var(--ease)}
+.radio-tabs .r-scope:hover{color:var(--txt-2)}
+.radio-tabs .r-scope.on{color:var(--txt);font-weight:700}
+.radio-tabs .r-scope.on::after{content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);width:22px;height:2.5px;border-radius:99px;background:var(--grad);box-shadow:0 0 10px rgba(34,211,238,.6)}
+.radio-prov{height:32px;padding:0 10px;margin-left:8px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--txt);font-size:13px;outline:none}
+.radio-list-head{padding:2px 6px 10px;font-size:15px;font-weight:700;color:var(--txt);letter-spacing:.01em}
+.radio-list{display:flex;flex-direction:column;gap:2px;padding-bottom:12px}
+.radio-row{
+  display:flex;align-items:center;gap:14px;width:100%;min-width:0;
+  padding:11px 10px;border:0;border-radius:14px;background:transparent;color:var(--txt);
+  text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background .18s var(--ease),box-shadow .18s var(--ease);
+}
+.radio-row:hover{background:rgba(255,255,255,.045)}
+.radio-row:active{background:rgba(255,255,255,.075)}
+.radio-row.playing{background:rgba(34,211,238,.08);box-shadow:inset 0 0 0 1px rgba(34,211,238,.32)}
+.radio-row-img{width:58px;height:58px;flex:none;border-radius:13px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(150deg,rgba(34,211,238,.18),rgba(167,139,250,.16));color:var(--cyan)}
+.radio-row-img .i{width:24px;height:24px}
+.radio-row-img img{width:100%;height:100%;object-fit:cover;display:block}
+.radio-row-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.radio-row-name{font-size:15.5px;font-weight:600;line-height:1.3;color:var(--txt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.radio-row-sub{font-size:12.5px;color:var(--dim);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.radio-row.playing .radio-row-name{color:#fff}
+.radio-row.playing .radio-row-sub{color:var(--cyan)}
+.radio-row-live{display:none;flex:none;align-items:center;gap:4px;font-size:11px;font-weight:600;color:#ff6b6b;white-space:nowrap}
+.radio-row-live .i{width:12px;height:12px}
+.radio-row.playing .radio-row-live{display:inline-flex}
+.radio-row.loading::after{content:"";flex:none;width:15px;height:15px;border-radius:50%;border:2px solid rgba(34,211,238,.22);border-top-color:var(--cyan);animation:spin .8s linear infinite}
+.radio-row.loading .radio-row-sub{color:var(--cyan)}
 .radio-loading{grid-column:1/-1;padding:42px 0;text-align:center;color:var(--dim);font-size:13px}
 .radio-loading .chip{margin-left:6px}
+
+/* 播放条 · 广播直播标记 */
+.pb-live{display:inline-flex;align-items:center;gap:3px;flex:none;height:18px;padding:0 6px;border-radius:5px;background:rgba(255,107,107,.16);color:#ff7a7a;font-size:10.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.pb-live .i{width:11px;height:11px}
+.pb-live[hidden]{display:none}
+
+/* 广播复用全屏播放页：专辑/收藏/切集这些操作对电台无意义，直播再隐藏进度条 */
+.sheet.is-radio .sheet-actions{display:none}
+.sheet.is-radio #shmDownload,
+.sheet.is-radio #shmRate,
+.sheet.is-radio #shmLoop,
+.sheet.is-radio #shmFav,
+.sheet.is-radio #shmMore,
+.sheet.is-radio #shRate,
+.sheet.is-radio #shLoop,
+.sheet.is-radio #shFav{display:none}
+.sheet.is-radio #shPrev,
+.sheet.is-radio #shNext,
+.sheet.is-radio-live .sheet-scrub-row{display:none}
+@media (min-width:980px){
+  .sheet.is-radio-live:not(.is-video) .sheet-meta::before{content:"直播中";color:#ff6b6b}
+}
 
 /* 播放列表弹层：贴底的半高面板（沿用 modal 层，样式改底部抽屉） */
 .radio-sheet-mask{align-items:end;justify-items:center;padding:0}
@@ -1694,6 +1734,7 @@ select.input option{background:#161d29;color:var(--txt)}
 .r-prog:hover{background:rgba(255,255,255,.05)}
 .r-prog[data-off]{cursor:default;opacity:.48}
 .r-prog[data-off]:hover{background:none}
+.r-prog.loading{opacity:.55;pointer-events:none}
 .r-prog-time{flex:none;width:96px;font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}
 .r-prog-name{flex:1;min-width:0;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .r-prog-img{flex:none;width:30px;height:30px;border-radius:8px;overflow:hidden}

@@ -59,6 +59,7 @@
   let pendingAutoplay = false;
   let pendingStart = 0;
   let pendingId = '';
+  let pendingLive = false;   // 直播（无固定时长）：原生 ready 就算元数据到了，不能等 dur > 0
   let srcUrl = '';
 
   /* 原生回推的归属校验：带 id 字段的必须正好是当前这条（空串也算——原生刚 stop 的
@@ -94,7 +95,7 @@
     st.pos = pos;
     if (dur > 0) st.dur = dur;
 
-    if (!wasLoaded && st.dur > 0) {
+    if (!wasLoaded && (st.dur > 0 || (pendingLive && d && d.ready))) {
       st.loaded = true;
       bus.emit('loadedmetadata');
       bus.emit('durationchange');
@@ -260,6 +261,7 @@
       /* 当前曲目已作废：清掉「接下来是哪条」的归属，之后原生再回推旧 id 会被直接丢掉 */
       pendingId = '';
       pendingStart = 0;
+      pendingLive = false;
       try { if (NATIVE.audioStop) NATIVE.audioStop(); } catch (e) {}
       bus.emit('emptied');
     },
@@ -280,6 +282,7 @@
           rel: srcUrl,
           start: Math.round(pendingStart * 1000),
           autoplay: false,
+          live: pendingLive,
           speed: st.rate,
           libId: (FM.lib && FM.lib.libId) || ''
         }));
@@ -299,6 +302,7 @@
             rel: srcUrl,
             start: 0,
             autoplay: true,
+            live: pendingLive,
             speed: st.rate,
             libId: (FM.lib && FM.lib.libId) || ''
           }));
@@ -326,6 +330,7 @@
       if (!track) return;
       pendingId = String(track.id || '');
       pendingStart = 0;
+      pendingLive = !!track.live;
     },
     setStart: function (sec) {
       pendingStart = Number(sec) || 0;

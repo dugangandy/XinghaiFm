@@ -70,7 +70,7 @@
       searchWrap: $('searchWrap'), searchPop: $('searchPop'),
       scanState: $('scanState'), scanStateText: $('scanStateText'),
       linkState: $('linkState'), linkStateText: $('linkStateText'),
-      playerbar: $('playerbar'), pbCover: $('pbCover'), pbTitle: $('pbTitle'), pbSub: $('pbSub'), pbTime: $('pbTime'), pbFav: $('pbFav'), pbKind: $('pbKind'),
+      playerbar: $('playerbar'), pbCover: $('pbCover'), pbTitle: $('pbTitle'), pbSub: $('pbSub'), pbTime: $('pbTime'), pbFav: $('pbFav'), pbKind: $('pbKind'), pbLive: $('pbLive'),
       pbQueue: $('pbQueue'), locateFab: $('locateFab'),
       btnPrev: $('btnPrev'), btnPlay: $('btnPlay'), btnNext: $('btnNext'),
       btnBack15: $('btnBack15'), btnFwd15: $('btnFwd15'),
@@ -2158,8 +2158,8 @@
 
   /* ── 广播（云听在线电台）──
      目录/节目单/回听经本地代理取云听元数据；直播线路 = 云听各码率 + 央广公开直链（互备）。
-     布局：中央台/地方台分段，频道网格铺满、竖向滚动、每行 3~4 个；
-     点台卡弹底部「播放列表」（当天节目单：回听/直播中/未播 + 最近收听） */
+     布局：中央台/地方台分段，电台列表（台标 + 台名 + 当前节目）竖向滚动；
+     点电台直接起播并展开全屏播放页（复用有声书那套），播放页/底栏的列表键打开节目单与回听 */
   function fmtHM(ms) {
     const d = new Date(Number(ms) || 0);
     return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
@@ -2171,6 +2171,36 @@
   function radioPlayingId() {
     const c = FM.player.current;
     return (c && c.radio) ? c.id : '';
+  }
+  /* 列表副标题：接口给的 subtitle 是「正在直播：节目名」，列表里只留节目名，干净些 */
+  function radioSubText(st) {
+    const raw = String((st && st.sub) || '').trim();
+    if (!raw) return '暂无节目单';
+    if (raw.indexOf('正在直播') === 0) {
+      return raw.replace(/^正在直播[：:]\s*/, '').trim() || '正在直播';
+    }
+    return raw;
+  }
+  /* 播放条/播放页副标题：跟列表同一套文案，直播兜底「直播中」 */
+  function radioLiveSub(t) {
+    const raw = String((t && t.sub) || '').trim();
+    if (!raw) return '直播中';
+    if (raw.indexOf('正在直播') === 0) {
+      return raw.replace(/^正在直播[：:]\s*/, '').trim() || '直播中';
+    }
+    return raw;
+  }
+  /* 从当前广播曲目取台信息：播放页里的「节目单/回听」入口要用 */
+  function radioStationOf(t) {
+    if (!t || !t.radio) return null;
+    if (t.station && t.station.id) return t.station;
+    return {
+      id: String(t.id || '').replace(/^radio:/, '').split(':')[0],
+      title: t.live ? t.title : (t.sub || ''),
+      sub: t.live ? (t.sub || '') : '',
+      image: t.image || '',
+      province: ''
+    };
   }
 
   /* 直播线路 URL 带时效 key：开播前现取一次该台（服务端有 60s 短缓存），
@@ -2187,27 +2217,40 @@
     } catch (e) {}
     return st;
   }
-  async function playRadioLive(st) {
+  let radioPlaySeq = 0;   // 连点多个电台时只让最后一次请求生效
+  async function playRadioLive(st, opts) {
+    const o = opts || {};
+    const seq = ++radioPlaySeq;
     const cur = FM.player.current;
     const m = FM.player.media;
     /* 同台且媒体还活着（在播/暂停/缓冲）：直接恢复播放。上次全线路失败时 hls 已拆、
        src 空了，这时别短路，要走下面现取线路重试，否则永远拿旧 urls 失败 */
-    if (cur && cur.id === 'radio:' + st.id && m && m.src && !m.error) { FM.player.play(); return; }
+    if (cur && cur.id === 'radio:' + st.id && m && m.src && !m.error) {
+      FM.player.play();
+      if (o.open) openSheet();
+      return true;
+    }
     const live = await freshStation(st);
+    if (seq !== radioPlaySeq) return false;
     const urls = await FM.ytradio.resolveStream(live);
-    if (!urls.length) { toast('该台暂不可播', 'warn'); return; }
+    if (seq !== radioPlaySeq) return false;
+    if (!urls.length) { toast('该台暂不可播', 'warn'); return false; }
     FM.ytradio.pushRecent(live);
     FM.player.setQueue([FM.ytradio.liveTrack(live, urls)], 0, { autoplay: true });
+    if (o.open) openSheet();
+    return true;
   }
-  function playRadioBack(st, prog) {
-    if (!prog.url) { toast('该节目暂无回听', 'warn'); return; }
+  function playRadioBack(st, prog, opts) {
+    if (!prog.url) { toast('该节目暂无回听', 'warn'); return false; }
     FM.player.setQueue([FM.ytradio.backTrack(st, prog)], 0, { autoplay: true });
+    if (opts && opts.open) openSheet();
+    return true;
   }
-  /* 直播/回听一切换，就把网格里的「正在播放」高亮挪到新台（注册一次，视图不在时查询为空） */
+  /* 直播/回听一切换，就把列表里的「正在播放」高亮挪到新台（注册一次，视图不在时查询为空） */
   FM.player.on('track', function () {
     const id = radioPlayingId();
-    document.querySelectorAll('.radio-card').forEach(function (c) {
-      c.classList.toggle('playing', !!id && c.dataset.rid === id);
+    document.querySelectorAll('.radio-row').forEach(function (row) {
+      row.classList.toggle('playing', !!id && row.dataset.rid === id);
     });
   });
 
@@ -2216,7 +2259,7 @@
     const body = U.el('div', { class: 'radio-sheet' });
     body.innerHTML =
       '<div class="radio-sheet-tabs">' +
-        '<button class="r-tab on" data-tab="list">播放列表</button>' +
+        '<button class="r-tab on" data-tab="list">节目单</button>' +
         '<button class="r-tab" data-tab="recent">最近收听</button>' +
       '</div>' +
       '<div class="radio-sheet-days" data-days>' +
@@ -2275,7 +2318,7 @@
             '<span class="r-prog-name">' + esc(r.title) + '</span>' +
             '<span class="r-prog-st back">直播</span></div>';
         }).join('')
-        : '<div class="radio-loading">还没有收听记录，点台卡开始听广播</div>';
+        : '<div class="radio-loading">还没有收听记录，点电台开始听广播</div>';
     }
 
     body.addEventListener('click', function (e) {
@@ -2298,21 +2341,41 @@
       if (row.classList.contains('r-recent')) {
         const r = FM.ytradio.recent()[Number(row.dataset.i)];
         if (!r) return;
-        m.close();
+        row.classList.add('loading');
         /* 最近收听只存台号/省份：线路现取在 playRadioLive 里做（key 有时效），
-           取不到就靠央广备选线路兜底 */
-        playRadioLive({ id: r.id, title: r.title, sub: r.sub || '', image: r.image || '', province: r.province || '', ytUrls: [] });
+           取不到就靠央广备选线路兜底；取到并起播后再收弹层，失败保留弹层 */
+        Promise.resolve(playRadioLive(
+          { id: r.id, title: r.title, sub: r.sub || '', image: r.image || '', province: r.province || '', ytUrls: [] },
+          { open: true }
+        )).then(function (ok) {
+          row.classList.remove('loading');
+          if (ok) m.close();
+        }, function () { row.classList.remove('loading'); });
         return;
       }
       const p = curList[Number(row.dataset.i)];
       if (!p) return;
       const now = Date.now();
-      if (now >= p.start && now < p.end) playRadioLive(st);
-      else playRadioBack(st, p);
+      const onAir = now >= p.start && now < p.end;
+      row.classList.add('loading');
+      Promise.resolve(onAir ? playRadioLive(st, { open: true }) : playRadioBack(st, p, { open: true }))
+        .then(function (ok) {
+          row.classList.remove('loading');
+          if (ok) m.close();
+        }, function () { row.classList.remove('loading'); });
     });
 
     loadList();
     return m;
+  }
+
+  /* 广播正在播时，底栏 / 播放页的「列表」键打开该台节目单（节目单 / 最近收听 / 回听）；
+     有声书仍走播放队列 */
+  function openProgramSheetOfCurrent() {
+    const st = radioStationOf(FM.player.current);
+    if (!st) return false;
+    openRadioSheet(st);
+    return true;
   }
 
   function viewRadio() {
@@ -2320,25 +2383,35 @@
     let scope = FM.store.read('radio.scope') || 'national';
     let prov = FM.store.read('radio.province') || '110000';
     wrap.innerHTML =
-      '<div class="view-head"><div>' +
+      '<div class="view-head radio-head"><div>' +
         '<div class="page-title">广播</div>' +
         '<div class="page-sub">云听在线电台 · 直播与回听</div></div>' +
         '<div class="radio-tabs">' +
-          '<button class="chip r-scope" data-scope="national">中央台</button>' +
-          '<button class="chip r-scope" data-scope="local">地方台</button>' +
+          '<button class="r-scope" data-scope="national">中央台</button>' +
+          '<button class="r-scope" data-scope="local">地方台</button>' +
           '<select class="radio-prov" hidden></select>' +
         '</div></div>' +
-      '<div class="radio-grid"><div class="radio-loading">正在加载电台…</div></div>';
-    const grid = wrap.querySelector('.radio-grid');
+      '<div class="radio-list-head"></div>' +
+      '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
+    const listEl = wrap.querySelector('.radio-list');
+    const headEl = wrap.querySelector('.radio-list-head');
     const provSel = wrap.querySelector('.radio-prov');
     let provReady = false;
     let loadSeq = 0;   // 快速切分段/省份时，只让最后一次请求落屏
+
+    function updateHead() {
+      if (scope !== 'local') { headEl.textContent = '全部电台'; return; }
+      const opt = provSel.options && provSel.selectedIndex >= 0 ? provSel.options[provSel.selectedIndex] : null;
+      const name = opt ? String(opt.textContent || '').trim() : '';
+      headEl.textContent = name ? ('地方台 · ' + name) : '地方台';
+    }
 
     function paintTabs() {
       wrap.querySelectorAll('.r-scope').forEach(function (b) {
         b.classList.toggle('on', b.dataset.scope === scope);
       });
       provSel.hidden = scope !== 'local';
+      updateHead();
       if (scope === 'local' && !provReady) {
         provReady = true;
         FM.ytradio.provinces().then(function (list) {
@@ -2349,43 +2422,55 @@
               ? '<option value="' + esc(code) + '"' + (code === prov ? ' selected' : '') + '>' + esc(name) + '</option>'
               : '';
           }).join('');
+          updateHead();
         }).catch(function () { provSel.hidden = true; });
       }
     }
 
     async function load() {
       const seq = ++loadSeq;
-      grid.innerHTML = '<div class="radio-loading">正在加载电台…</div>';
+      listEl.innerHTML = '<div class="radio-loading">正在加载电台…</div>';
       let list;
       try {
         list = await FM.ytradio.stations(scope === 'local' ? { provinceCode: prov } : {});
       } catch (e) {
         if (!wrap.isConnected || seq !== loadSeq) return;
-        grid.innerHTML = '<div class="radio-loading">电台列表加载失败：' + esc(e.message || '') +
+        listEl.innerHTML = '<div class="radio-loading">电台列表加载失败：' + esc(e.message || '') +
           ' <button class="chip r-retry">重试</button></div>';
-        const r = grid.querySelector('.r-retry');
+        const r = listEl.querySelector('.r-retry');
         if (r) r.onclick = load;
         return;
       }
       if (!wrap.isConnected || seq !== loadSeq) return;
       /* 接口不回带省份字段：按当前查询条件补上去，「最近收听」重播时要用 */
       list.forEach(function (st) { st.province = scope === 'local' ? prov : ''; });
-      if (!list.length) { grid.innerHTML = '<div class="radio-loading">这个地区暂时没有电台</div>'; return; }
+      if (!list.length) { listEl.innerHTML = '<div class="radio-loading">这个地区暂时没有电台</div>'; return; }
       const playing = radioPlayingId();
-      grid.innerHTML = list.map(function (st, i) {
-        return '<div class="radio-card' + (playing === 'radio:' + st.id ? ' playing' : '') + '"' +
+      listEl.innerHTML = list.map(function (st, i) {
+        return '<button type="button" class="radio-row' + (playing === 'radio:' + st.id ? ' playing' : '') + '"' +
           ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '">' +
-          '<div class="radio-card-img">' +
-            (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</div>' +
-          '<div class="radio-card-name">' + esc(st.title) + '</div>' +
-          '<div class="radio-card-sub">' + esc(st.sub || '暂无节目单') + '</div></div>';
+          '<span class="radio-row-img">' +
+            (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</span>' +
+          '<span class="radio-row-meta">' +
+            '<span class="radio-row-name">' + esc(st.title) + '</span>' +
+            '<span class="radio-row-sub">' + esc(radioSubText(st)) + '</span>' +
+          '</span>' +
+          '<span class="radio-row-live">' + icon('radio') + '直播中</span>' +
+        '</button>';
       }).join('');
-      grid.onclick = function (e) {
-        const card = e.target.closest('.radio-card');
-        if (!card) return;
-        const st = list[Number(card.dataset.i)];
+      listEl.onclick = function (e) {
+        const row = e.target.closest('.radio-row');
+        if (!row || row.classList.contains('loading')) return;
+        const st = list[Number(row.dataset.i)];
         if (!st) return;
-        openRadioSheet(st);
+        /* 点电台直接起播并展开全屏播放页；节目单/回听话在播放页与底栏的列表键里。
+           取线路期间给该行转圈，连点同一个台不重复发请求；换点别的台由 playRadioLive
+           内部的序号保证旧请求作废 */
+        listEl.querySelectorAll('.radio-row.loading').forEach(function (r) { r.classList.remove('loading'); });
+        if (!row.classList.contains('playing')) row.classList.add('loading');
+        playRadioLive(st, { open: true }).then(function () {
+          row.classList.remove('loading');
+        }, function () { row.classList.remove('loading'); });
       };
     }
 
@@ -2401,6 +2486,7 @@
     provSel.onchange = function () {
       prov = provSel.value;
       FM.store.write('radio.province', prov);
+      updateHead();
       load();
     };
     paintTabs();
@@ -5989,12 +6075,21 @@
   function paintTrack(t) {
     if (!t) return;
     const a = L.album(t.albumId);
+    const isRadio = !!t.radio;
+    const isLiveRadio = isRadio && !!t.live;
+    if (refs.sheet) {
+      refs.sheet.classList.toggle('is-radio', isRadio);
+      refs.sheet.classList.toggle('is-radio-live', isLiveRadio);
+    }
+    /* 广播没有播放队列概念，切过来时把之前有声书打开的队列面板收掉 */
+    if (isRadio && queueOpen) toggleQueue();
     setPlayerbarVisible(true);
     refs.pbTitle.textContent = t.title;
+    if (refs.pbLive) refs.pbLive.hidden = !isLiveRadio;
     /* 广播曲目不在资源库里：副标题用台名/当前节目 + 回听标记（直播的 subtitle 自带
-       「正在直播：…」，不再拼「· 直播」），封面直接用台标图 */
+       「正在直播：…」，展示时去掉前缀只留节目名），封面直接用台标图 */
     const radioSub = t.radio
-      ? (t.live ? (t.sub || '直播中') : ((t.sub ? t.sub + ' · ' : '') + '回听'))
+      ? (t.live ? radioLiveSub(t) : ((t.sub ? t.sub + ' · ' : '') + '回听'))
       : '';
     refs.pbSub.textContent = t.radio
       ? radioSub
@@ -6006,7 +6101,7 @@
       paintPhoto(refs.sheetCover, t.image);
       if (refs.sheet) refs.sheet.classList.remove('no-cover');
     }
-    paintSheetArt(a);
+    paintSheetArt(a, t);
     refs.shTitle.textContent = t.title;
     const shSub = t.radio
       ? radioSub
@@ -6016,6 +6111,11 @@
     refs.vTitle.textContent = t.title;
     refs.vSub.textContent = videoSub(a, t);
     if (refs.pbKind) refs.pbKind.hidden = P.kind !== 'video';
+    /* 广播的列表键打开节目单/回听，不是播放队列 */
+    const listTitle = isRadio ? '节目单' : '播放队列';
+    if (refs.pbQueue) refs.pbQueue.title = listTitle;
+    if (refs.btnSheetQueue) refs.btnSheetQueue.title = listTitle;
+    if (refs.shmQueue) refs.shmQueue.title = listTitle;
     /* 收藏态（单集心 + 专辑「已收藏」tag + 卡片上的心） */
     paintFavState(t);
     paintAlbumCard(a, t, !!(a && a.fav));
@@ -6061,17 +6161,26 @@
     }
   }
 
-  /* 沉浸式渐变封面：有封面就整幅铺顶（再向下渐隐），没有用专辑配色兜底 */
-  function paintSheetArt(album) {
+  /* 沉浸式渐变封面：有封面就整幅铺顶（再向下渐隐），没有用专辑配色兜底。
+     广播用台标图当封面（移动端播放页顶部那张大图） */
+  function paintSheetArt(album, track) {
     const el = refs.sheetArt;
     if (!el) return;
-    const c = U.coverColors(album && album.seed != null ? album.seed : 0);
+    const radio = !!(track && track.radio);
+    let seed = album && album.seed != null ? album.seed : 0;
+    if (!album && radio) {
+      /* 用台名散列一个种子，不同电台的兜底渐变不重样 */
+      const s = String(track.title || '');
+      for (let i = 0; i < s.length; i++) seed = (seed * 31 + s.charCodeAt(i)) % 360;
+    }
+    const c = U.coverColors(seed);
     el.style.backgroundImage = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
     const img = refs.sheetArtImg;
     if (!img) return;
-    if (album && album.cover) {
+    const cover = (album && album.cover) || (radio ? track.image : '') || '';
+    if (cover) {
       img.onerror = function () { img.style.display = 'none'; };
-      if (img.getAttribute('src') !== album.cover) img.src = album.cover;
+      if (img.getAttribute('src') !== cover) img.src = cover;
       img.style.display = 'block';
     } else {
       img.onerror = null;
@@ -6082,11 +6191,12 @@
 
   function paintTime(cur, dur) {
     if (scrubbing) return;
-    /* 直播没有总时长：时间位统一显示「直播中」，别出现 0:15/0:00 这种怪读数 */
+    /* 直播没有总时长：时间位统一显示「直播中」，别出现 0:15/0:00 这种怪读数。
+       手机端播放条没有副标题行，第二行留给当前节目名（没有节目就写直播中） */
     if (P.current && P.current.live) {
       refs.pbCur.textContent = '';
       refs.pbDur.textContent = '';
-      refs.pbTime.textContent = '直播中';
+      refs.pbTime.textContent = P.current.radio ? radioLiveSub(P.current) : '直播中';
       refs.shCur.textContent = '';
       refs.shDur.textContent = '';
       refs.vCur.textContent = '';
@@ -6255,6 +6365,10 @@
         toast('不支持' + (ext ? ' ' + ext + ' ' : '该') + '格式，请先转成 mp3 再放进资源库', 'warn');
         return;
       }
+      /* 旧安卓壳没有 HLS 模块：直接提示升级 App */
+      if (code === 'no-hls') { toast(m || '当前 App 版本不支持电台直播，请更新 App 后再试', 'warn'); return; }
+      /* 广播直播线路都不可用 */
+      if (code === 'radio') { toast(m || '该台暂不可播，请稍后再试', 'warn'); return; }
       /* 转码相关：格式本身没错，缺的是 ffmpeg 或文件坏了，给的提示要有指向性 */
       if (code === 'no-ffmpeg') {
         if (!ffmpegWarned) {
@@ -6295,6 +6409,7 @@
       refs.pbTitle.textContent = '—';
       refs.pbSub.textContent = '选择一集开始收听';
       refs.pbKind.hidden = true;
+      if (refs.pbLive) refs.pbLive.hidden = true;
       paintState(false);
       FM.viz.stop();
       applyPlayingState();
@@ -6338,7 +6453,10 @@
 
     refs.btnExpand.addEventListener('click', openSheet);
     refs.btnCollapse.addEventListener('click', closeSheet);
-    refs.btnSheetQueue.addEventListener('click', toggleQueue);
+    refs.btnSheetQueue.addEventListener('click', function () {
+      if (openProgramSheetOfCurrent()) return;
+      toggleQueue();
+    });
     refs.btnQueueClose.addEventListener('click', toggleQueue);
     /* 清空队列：同时把数据库里那份清掉，换设备不会再恢复旧队列 */
     if (refs.btnQueueClear) {
@@ -6353,6 +6471,8 @@
        否则这个键点了毫无反应 */
     refs.pbQueue.addEventListener('click', function () {
       if (FM.android && P.kind === 'video') { openQueueSolo(); return; }
+      /* 广播：列表键看该台节目单/回听，不弹只有一个台的播放队列 */
+      if (openProgramSheetOfCurrent()) return;
       if (!refs.sheet.classList.contains('open')) openSheet();
       if (refs.sheet.classList.contains('open') && !queueOpen) toggleQueue();
     });
@@ -6368,7 +6488,10 @@
     refs.shSleep.addEventListener('click', function (e) { sleepMenu(e.currentTarget); });
 
     /* 移动端播放页专属：操作行（下载/倍速/收藏/更多）+ 控制行（队列/定时）+ 底部专辑卡 */
-    refs.shmQueue.addEventListener('click', toggleQueue);
+    refs.shmQueue.addEventListener('click', function () {
+      if (openProgramSheetOfCurrent()) return;
+      toggleQueue();
+    });
     refs.shmSleep.addEventListener('click', function (e) { sleepMenu(e.currentTarget); });
     refs.shmRate.addEventListener('click', function (e) { rateMenu(e.currentTarget); });
     refs.shmFav.addEventListener('click', toggleFavOfCurrent);
@@ -6753,25 +6876,29 @@
       if (document.body.classList.contains('me-route')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (P.kind === 'video') wakeUi();
+      /* 直播没有进度/上下集概念（按钮也已隐藏），键盘别再触发 seek / 切集 / 倍速 */
+      const live = !!(P.current && P.current.live);
       switch (e.key) {
         case ' ':
           e.preventDefault(); P.toggle(); break;
         case 'ArrowLeft':
+          if (live) break;
           if (e.shiftKey) { P.prev(); } else { e.preventDefault(); P.jumpBy(-15); }
           break;
         case 'ArrowRight':
+          if (live) break;
           if (e.shiftKey) { P.next(); } else { e.preventDefault(); P.jumpBy(15); }
           break;
         case 'ArrowUp':
           e.preventDefault(); P.setVolume(Math.min(1, P.media.volume + 0.05)); break;
         case 'ArrowDown':
           e.preventDefault(); P.setVolume(Math.max(0, P.media.volume - 0.05)); break;
-        case 'n': case 'N': P.next(); break;
-        case 'p': case 'P': P.prev(); break;
+        case 'n': case 'N': if (!live) P.next(); break;
+        case 'p': case 'P': if (!live) P.prev(); break;
         case 'm': case 'M': P.toggleMute(); break;
         case 'f': case 'F': refs.sheet.classList.contains('open') ? closeSheet() : openSheet(); break;
-        case '[': P.cycleRate(-1); toast('倍速 ' + P.rate + 'x'); break;
-        case ']': P.cycleRate(1); toast('倍速 ' + P.rate + 'x'); break;
+        case '[': if (!live) { P.cycleRate(-1); toast('倍速 ' + P.rate + 'x'); } break;
+        case ']': if (!live) { P.cycleRate(1); toast('倍速 ' + P.rate + 'x'); } break;
         case 'Escape':
           if (cinema) { setCinema(false); break; }
           if (refs.sheet.classList.contains('open')) closeSheet();

@@ -55,6 +55,8 @@ android {
 /* 原生视频播放引入 Media3 + OkHttp（Phase 1 起为正式依赖）；音频/WebView 仍走平台 API */
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
+    /* 广播直播是 HLS（m3u8）：ExoPlayer 需要单独的 HLS 模块才能识别直播流 */
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     /* 在线更新：把私有目录里的 APK 交给系统安装器，需要 FileProvider */

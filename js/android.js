@@ -403,6 +403,8 @@
     get canRemove() { return typeof NATIVE.removeDownload === 'function'; },
     get canRemoveMany() { return typeof NATIVE.removeDownloads === 'function'; },
     get canManageCoverCache() { return typeof NATIVE.coverCacheSize === 'function'; },
+    /* 旧壳没有 HLS 模块（audioHls 桥方法也不存在），广播直播需要新 APK */
+    get canRadioHls() { return typeof NATIVE.audioHls === 'function'; },
     refreshDownloads,
     onChange,
     syncMedia,

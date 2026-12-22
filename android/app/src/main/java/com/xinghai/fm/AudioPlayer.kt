@@ -190,6 +190,10 @@ class AudioPlayer(private val ctx: Context) {
             it.isPlaying || (it.playWhenReady && it.playbackState == Player.STATE_BUFFERING)
         } == true
 
+    /* 数据源已经准备好（直播没有固定时长，网页靠这个判断元数据就绪） */
+    val isReady: Boolean
+        get() = player?.playbackState == Player.STATE_READY
+
     val position: Long
         get() = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
 

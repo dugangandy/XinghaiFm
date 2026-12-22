@@ -23,6 +23,12 @@
     return j.data;
   }
 
+  /* 云听直播/回听流返回的 playUrl 是 http://，https 同样可用；
+     页面在 https（远程/公网）下 http 媒体会被按混合内容拦掉，统一升到 https */
+  function httpsUrl(u) {
+    return /^http:\/\//i.test(String(u || '')) ? 'https://' + String(u).slice(7) : String(u || '');
+  }
+
   function normStation(it) {
     const urls = [];
     /* playUrlMulti 实测是单个 URL 字符串（不是数组）；都兼容 */
@@ -30,6 +36,7 @@
       ? it.playUrlMulti.map(function (m) { return m && (m.url || m.playUrl); })
       : [it.playUrlMulti];
     [it.playUrlLow, it.mp3PlayUrlLow, it.mp3PlayUrlHigh].concat(multi).forEach(function (u) {
+      u = httpsUrl(u);
       if (u && urls.indexOf(u) < 0) urls.push(u);
     });
     return {
@@ -89,7 +96,7 @@
     ((j && j.data && j.data.categories) || []).forEach(function (c) {
       (c.detail || []).forEach(function (it) {
         const name = String(it.name || '').trim();
-        const urls = (it.other_info11 || []).map(function (o) { return o && o.url; }).filter(Boolean);
+        const urls = (it.other_info11 || []).map(function (o) { return o && httpsUrl(o.url); }).filter(Boolean);
         if (name && urls.length && !m[name]) m[name] = urls;
       });
     });
@@ -121,6 +128,17 @@
   }
 
   /* ── 播放曲目构造：广播不是库内文件，player 对 track.radio 走专门分支 ── */
+  /* 播放页/播放条要从曲目反查台信息（封面/副标题/节目单），把精简台信息挂在 track 上 */
+  function stationMeta(st) {
+    return {
+      id: String(st.id || ''),
+      title: String(st.title || ''),
+      sub: String(st.sub || '').trim(),
+      image: st.image || '',
+      province: st.province || ''
+    };
+  }
+
   function liveTrack(st, urls) {
     return {
       id: 'radio:' + st.id,
@@ -133,6 +151,7 @@
       rel: '',
       ext: '',
       albumId: '',
+      station: stationMeta(st),
       urls: urls && urls.length ? urls : st.ytUrls
     };
   }
@@ -149,6 +168,7 @@
       rel: '',
       ext: 'm4a',
       albumId: '',
+      station: stationMeta(st),
       duration: Math.max(0, Math.round((prog.end - prog.start) / 1000)),
       directUrl: prog.url,
       urls: prog.urls

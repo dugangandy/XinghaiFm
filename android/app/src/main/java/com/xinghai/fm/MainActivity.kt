@@ -943,6 +943,7 @@ class MainActivity : Activity() {
             .put("playing", ap.isPlaying)
             .put("pos", ap.position)
             .put("dur", ap.duration)
+            .put("ready", ap.isReady)
             .put("id", ap.trackId)
         /* 统一走 JSONObject.quote：手写 replace 容易漏掉控制字符 / 双反斜杠组合 */
         js("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState(" +
@@ -1214,6 +1215,11 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun audioStop() = runOnUiThread { audioPlayer().stop() }
+
+        /* 原生音频是否支持 HLS 直播（新壳带 media3-exoplayer-hls）。
+           网页热更新时靠它识别旧 APK，避免把 m3u8 交给不支持的壳一直等超时 */
+        @JavascriptInterface
+        fun audioHls(): Boolean = true
 
         /* 当前播放态：网页恢复时先问一句，别拿自己的旧状态去猜。
            JS 桥回调跑在 JavaBridge 线程，ExoPlayer 只能在主线程读 —— 这里只读主线程

@@ -747,18 +747,25 @@ body.app-fs .vstage{
   body.has-tabbar .toast-root{bottom:calc(var(--pb-h) + var(--tabbar-h) + 18px)}
 }
 
-/* ── 广播页移动端：一行 3 个台，弹层贴底全宽 ── */
+/* ── 广播页移动端：列表布局，弹层贴底全宽 ── */
 @media (max-width:760px){
-  .radio-grid{grid-template-columns:repeat(3,1fr);gap:10px}
-  .radio-card{padding:12px 6px 11px;border-radius:14px;gap:6px}
-  .radio-card-img{width:52px;height:52px;border-radius:13px}
-  .radio-card-name{font-size:12.5px}
-  .radio-card-sub{font-size:10.5px}
+  .radio-view .view-head{flex-direction:column;align-items:stretch;gap:6px;padding:10px 2px 8px}
+  .radio-view .radio-tabs{width:100%;gap:2px}
+  .radio-view .radio-tabs .r-scope{flex:1;height:38px;padding:0 4px;font-size:15px}
+  .radio-view .radio-prov{flex:0 0 92px;height:34px;margin-left:6px}
+  .radio-list-head{font-size:15px;padding:4px 6px 8px}
+  .radio-row{padding:10px 8px;gap:12px;border-radius:13px}
+  .radio-row-img{width:54px;height:54px;border-radius:12px}
+  .radio-row-name{font-size:15px}
+  .radio-row-sub{font-size:12px}
+  .radio-row-live{font-size:10.5px}
   .radio-sheet-modal{max-width:none;max-height:76vh}
   .radio-sheet-mask{padding:0}
   .r-prog-time{width:88px;font-size:11px}
   .r-prog-name{font-size:13px}
-}
-@media (min-width:761px) and (max-width:1100px){
-  .radio-grid{grid-template-columns:repeat(3,1fr)}
+  /* 广播全屏播放页：去掉操作行后，进度条/控制键沉到底部；台标铺顶做模糊底图，避免小图放大发糊 */
+  .sheet.is-radio .sheet-art-img{filter:blur(22px) brightness(.58);transform:scale(1.16)}
+  .sheet.is-radio .sheet-art-veil{background:linear-gradient(180deg,rgba(5,7,14,.46) 0%,rgba(5,7,14,.18) 28%,rgba(5,7,14,.84) 68%,#05070e 100%)}
+  .sheet.is-radio .sheet-scrub-row{margin-top:auto;padding-top:22px}
+  .sheet.is-radio-live .sheet-controls{margin-top:auto;padding-top:22px}
 }

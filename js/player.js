@@ -126,7 +126,7 @@
     ev.emit('kind', kind);
   }
 
-  function once(el, name) {
+  function once(el, name, timeoutMs) {
     return new Promise(function (res, rej) {
       let done = false, timer = 0;
       function cleanup() {
@@ -142,10 +142,11 @@
         done = true; cleanup();
         const me = el.error || {};
         const code = Number(me.code) || 0;
-        /* 4 = 编码/源不支持（视频常见于 H.265/HEVC）；2 = 网络中断（直链失效/上游拒绝） */
-        const msg = code === 4
+        /* 4 = 编码/源不支持（视频常见于 H.265/HEVC）；2 = 网络中断（直链失效/上游拒绝）。
+           原生音频垫片会带更具体的 message（网络失败 / 播放失败等），优先用它 */
+        const msg = me.message || (code === 4
           ? '媒体源或编码不被浏览器支持（视频常见于 H.265），请转成 H.264 后再试'
-          : (code === 2 ? '直链加载失败，请重新扫描后再试' : '媒体加载失败，请重试或重新扫描');
+          : (code === 2 ? '直链加载失败，请重新扫描后再试' : '媒体加载失败，请重试或重新扫描'));
         const err = new Error(msg);
         err.code = 'media';
         err.mediaCode = code;
@@ -153,7 +154,7 @@
       }
       el.addEventListener(name, on);
       el.addEventListener('error', onErr);
-      timer = setTimeout(function () { if (done) return; done = true; cleanup(); res(); }, 15000);
+      timer = setTimeout(function () { if (done) return; done = true; cleanup(); res(); }, timeoutMs || 15000);
     });
   }
 
@@ -368,7 +369,7 @@
         el.playbackRate = rate;
         el.volume = volume;
         el.muted = muted;
-        if (s.hls && FM.hlsLive) {
+        if (s.hls && FM.hlsLive && !el.isNativeAudio) {
           /* 直播 m3u8：Chromium/WebView 解不了，交给 hls.js 走 MSE（内部 attachMedia 自己
              设 blob src）。不能 el.src 直挂，否则 loadedmetadata 永远不来。线路按序回退，
              全灭由 onFatal 拒掉这次载入；元素 error 不直接拒（hlsLive 自己会换下一条）。
@@ -385,6 +386,33 @@
             });
             once(el, 'loadedmetadata').then(function () { settled = true; res(); }, function () {});
           });
+        } else if (s.hls && el.isNativeAudio) {
+          /* 安卓壳里 audioEl 是原生 ExoPlayer 垫片（没有 MSE / HTMLMediaElement），
+             hls.js 的 attachMedia 接不上去，永远不会起播。直播 m3u8 直接把地址
+             交给原生 ExoPlayer（壳里带 media3-exoplayer-hls），多线路按顺序试。
+             旧 APK 没有 HLS 模块，直接给明确结论，别把 m3u8 丢进去等到超时。 */
+          if (!(FM.android && FM.android.canRadioHls)) {
+            const err = new Error('当前 App 版本不支持电台直播，请更新 App 后再试');
+            err.code = 'no-hls';
+            throw err;
+          }
+          const list = (s.urls && s.urls.length) ? s.urls : [objectUrl];
+          let lastErr = null;
+          for (let i = 0; i < list.length; i++) {
+            if (my !== loadToken) return;
+            try {
+              el.src = list[i];
+              el.load();
+              /* 直播线路探测给短超时：一条不通尽快换下一条，别让用户干等 */
+              await once(el, 'loadedmetadata', 7000);
+              /* once() 超时会直接 resolve（不 reject）：原生这边 readyState 还是 0
+                 说明这条路没起来，换下一条 */
+              if (el.readyState >= 1) { lastErr = null; break; }
+              lastErr = new Error('该台暂不可播，请稍后再试');
+              lastErr.code = 'radio';
+            } catch (err) { lastErr = err; }
+          }
+          if (lastErr) throw lastErr;
         } else {
           el.src = objectUrl;
           el.load();
