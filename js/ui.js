@@ -95,7 +95,7 @@
       vCollapse: $('vCollapse'), vQueue: $('vQueue'), vBigPlay: $('vBigPlay'), vLoading: $('vLoading'),
       queuePanel: $('queuePanel'), sheetQueue: $('sheetQueue'), btnSheetQueue: $('btnSheetQueue'),
       btnQueueClose: $('btnQueueClose'), btnQueueClear: $('btnQueueClear'), queueCount: $('queueCount'),
-      modalRoot: $('modalRoot'), toastRoot: $('toastRoot'),
+      modalRoot: $('modalRoot'), toastRoot: $('toastRoot'), tabbar: $('tabbar'),
       main: $('main'), libLoading: $('libLoading'), libLoadingName: $('libLoadingName'), libLoadingHint: $('libLoadingHint'),
       scanMask: $('scanMask'), scanMaskName: $('scanMaskName'), scanMaskHint: $('scanMaskHint'),
       tcLoading: $('tcLoading'), tcName: $('tcName'), tcHint: $('tcHint')
@@ -104,6 +104,12 @@
     state.showHidden = !!FM.db.state().showHidden;
     if (FM.store.read('sideCollapsed', false)) $('app').classList.add('side-collapsed');
     setMenuState();
+    if (refs.tabbar) {
+      refs.tabbar.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-tab]');
+        if (b) switchToTab(b.dataset.tab);
+      });
+    }
 
     /* 远程模式：断线提示 + 恢复后补刷；未授权时点提示条重连 */
     if (FM.fs.remote) {
@@ -898,18 +904,81 @@
     return items;
   }
 
+  /* ── 底部五栏 / 主入口 ──
+     手机底部 tab 栏与桌面侧栏主入口共用这一份，数组顺序即展示顺序 */
+  const TOP_TABS = [
+    { key: 'home',      hash: '#/',          label: '首页',   icon: 'home' },
+    { key: 'audiobook', hash: '#/audiobook', label: '有声书', icon: 'headphones' },
+    { key: 'radio',     hash: '#/radio',     label: '广播',   icon: 'radio' },
+    { key: 'video',     hash: '#/video',     label: '影视',   icon: 'video' },
+    { key: 'me',        hash: '#/me',        label: '我的',   icon: 'users' }
+  ];
+  function tabItems() { return TOP_TABS; }
+  function isTopTab(v) { return TOP_TABS.some(function (t) { return t.key === v; }); }
+  function libByName(name) {
+    const l = FM.fs.libs().find(function (x) { return x.name === name; });
+    return l ? l.id : '';
+  }
+
+  /* 手机底部 tab 栏：只在 5 个顶层视图显示，子页 / 搜索 / 详情页隐藏（对齐云听） */
+  function paintTabbar() {
+    const show = isPhone() && isTopTab(state.view) && !state.q;
+    if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
+    document.body.classList.toggle('has-tabbar', show);
+    if (show) {
+      refs.tabbar.innerHTML = TOP_TABS.map(function (t) {
+        const on = state.view === t.key;
+        return '<button class="tb-item' + (on ? ' on' : '') + '" data-tab="' + t.key + '">' +
+          icon(t.icon) + '<span>' + t.label + '</span></button>';
+      }).join('');
+    }
+    refs.tabbar.hidden = !show;
+  }
+
+  /* 点底部栏：有声书 / 影视各自记住自己的库并自动切过去（切库会停播，用户已确认接受） */
+  async function switchToTab(key) {
+    if (navLocked()) { toast(NAV_LOCK_TIP); return; }
+    if (key === 'audiobook' || key === 'video') {
+      let want = FM.store.read('tabLib.' + key, '');
+      if (!want && key === 'video') want = libByName('电影');   /* 影视默认加载【电影】库 */
+      const l = want ? FM.fs.libs().find(function (x) { return x.id === want && !x.missing; }) : null;
+      if (l && want !== FM.fs.activeId) {
+        try { await switchLib(want); } catch (e) {}
+        /* switchLib 内部吞掉异常只 toast，不一定真切成功：确认激活后再落记忆，
+           避免「记住了但没切过去」的脏值；失败则保持原记忆不动 */
+        if (FM.fs.activeId === want) FM.store.write('tabLib.' + key, want);
+      } else if (want && !l) {
+        /* 记住的库已不存在（被移除 / 目录丢失）：清掉脏记忆，下次回落到默认库 */
+        FM.store.write('tabLib.' + key, '');
+      }
+    }
+    const t = TOP_TABS.filter(function (x) { return x.key === key; })[0];
+    if (t) go(t.hash);
+  }
+
+  /* 在「有声书 / 影视」里手动切资源库：切完把所选库记到该 tab 名下 */
+  function pickTabLib(key) {
+    openLibSwitch(function (id) { if (id) FM.store.write('tabLib.' + key, id); });
+  }
+
   function renderNav() {
-    /* 手机上侧栏整块不出现（导航改为首页快捷入口），这里省掉一次 progress() 全遍历 */
+    /* 手机上侧栏整块不出现（导航改为底部 tab 栏），这里省掉一次 progress() 全遍历 */
     if (isPhone()) { refs.nav.innerHTML = ''; return; }
-    const items = navItems();
-    let html = items.map(function (it) {
+    function navBtn(it, sub) {
       const on = (state.view === it.key
         || (it.key === 'downloads' && state.view.indexOf('dl') === 0)   /* dlAlbum / dlRemove */
         || (it.key === 'fav' && state.view === 'favTracks')) && !state.q;
-      return '<button class="nav-item' + (on ? ' active' : '') + '" data-hash="' + it.hash + '">' +
+      return '<button class="nav-item' + (sub ? ' sub' : '') + (on ? ' active' : '') + '" data-hash="' + it.hash + '">' +
         icon(it.icon) + '<span>' + it.label + '</span>' +
         (it.count ? '<span class="count">' + it.count + '</span>' : '') + '</button>';
-    }).join('');
+    }
+    /* 主入口：首页 / 有声书 / 广播 / 影视 / 我的 */
+    let html = tabItems().map(function (it) { return navBtn(it, false); }).join('');
+    /* 「更多」分组：原来的继续收听 / 最近播放 / 我的收藏 / 收听统计 / 下载 保留在桌面侧栏 */
+    const sec = navItems().filter(function (it) { return it.key !== 'home'; });
+    if (sec.length) {
+      html += '<div class="nav-group">更多</div>' + sec.map(function (it) { return navBtn(it, true); }).join('');
+    }
     /* 「设置」分组：只放一个「专辑管理」，需要能写 .fm-covers/ 且是管理员；
        普通网页用户看不到入口，也就不必在页面里再挡一次 */
     if (canManageLib() && (FM.fs.native || FM.fs.server)) {
@@ -1217,7 +1286,7 @@
   /* ── 手机顶栏：子页显示返回箭头、首页显示品牌 ──
      顶栏是 .main 的 flex 项，不随内容滚动，长列表滚到深处照样点得到；
      手机断点已经把页内「← 返回」那行收掉了（见 inlineBack），这里是唯一的返回入口 */
-  function isSubPage() { return state.view !== 'home' || !!state.q; }
+  function isSubPage() { return !isTopTab(state.view) || !!state.q; }
 
   /* 手机端个别子页把顶栏腾出来：只留返回箭头 + 页面标题。
      统计页用不到站内搜索，设置也是低频入口，让位后标题和触控区都宽松；
@@ -1231,6 +1300,8 @@
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
+    /* 手机端设置全部收进「我的」tab，顶栏齿轮隐藏；桌面端保留 */
+    if (refs.btnSettings) refs.btnSettings.hidden = isPhone();
     /* 搜索态下一律按常规顶栏走：搜索框必须还在 */
     const cfg = (isPhone() && !state.q) ? PHONE_TOPBAR[state.view] : null;
     if (refs.topbar) {
@@ -1309,6 +1380,7 @@
     const quiet = !!(opts && opts.quiet);
     /* 顶栏态跟视图走：这里覆盖所有视图与搜索态（含下面 renderWelcome 的早返回路径） */
     paintTopbar();
+    paintTabbar();
     const v = refs.view;
     /* 统计页有 tick 订阅和 30 秒定时器：必须在清空 DOM 前停掉，
        否则离开后仍会后台查库、写已卸载节点，反复进出还会叠加多个定时器 */
@@ -1321,7 +1393,7 @@
     trackTail = null;
     searchTail = null;
     /* 批量下载/删除页：让页面铺满（没有播放条时不留底部空档） */
-    if (!L.albums().length && state.view !== 'stats') { v.classList.remove('dl-view'); renderWelcome(); return; }
+    if (!L.albums().length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio') { v.classList.remove('dl-view'); renderWelcome(); return; }
     v.classList.toggle('dl-view', state.view === 'dlMore' || state.view === 'dlRemove');
     /* 专辑管理：页面撑满、列表自己滚，底部操作条不浮在内容上 */
     v.classList.toggle('am-view', state.view === 'albumManage' && !state.q);
@@ -1339,6 +1411,10 @@
     else if (state.view === 'recent') node = viewRecent();
     else if (state.view === 'stats') node = viewStats();
     else if (state.view === 'albumManage') node = viewAlbumManage();
+    else if (state.view === 'audiobook') node = viewKind('audio');
+    else if (state.view === 'video') node = viewKind('video');
+    else if (state.view === 'radio') node = viewRadio();
+    else if (state.view === 'me') node = viewMe();
     else node = viewHome();
     if (node) {
       /* 后台静默刷新：别让整页再播一遍入场动画，看起来像"跳"了一下 */
@@ -1503,17 +1579,6 @@
       '</div>';
   }
 
-  /* 手机首页的快捷入口：承接原侧栏里的整页导航（首页本身不用出现在这里）。
-     一行放图标 + 文案，不显示数量角标；收听统计不放手机入口，桌面侧栏的保留 */
-  function mobileQuickRow() {
-    const items = navItems({ count: false }).filter(function (it) { return it.key !== 'home' && it.key !== 'stats'; });
-    return '<div class="m-quick">' + items.map(function (it) {
-      return '<button class="m-quick-item" data-act="nav" data-hash="' + it.hash + '">' +
-        icon(it.icon) + '<span>' + it.label + '</span>' +
-        '</button>';
-    }).join('') + '</div>';
-  }
-
   /* 选中的 tab 可能在横向滚动条外：画完把它滚到可视区中间 */
   function centerActiveTab() {
     const box = refs.view.querySelector('.m-tabs-scroll');
@@ -1579,9 +1644,128 @@
       : '';
 
     wrap.innerHTML = head +
-      (phone ? mobileCatTabs('') + mobileQuickRow() : '') +
+      (phone ? mobileCatTabs('') : '') +
       resume +
       (all.length ? gridHtml(all) : '') + hiddenLink;
+    return wrap;
+  }
+
+  /* ── 「我的」：把原设置菜单的内容统一收进来 ── */
+  function meRow(iconName, label, sub, onClick, danger, checked) {
+    const b = U.el('button', { class: 'me-row' + (danger ? ' danger' : '') });
+    const right = checked
+      ? '<span class="me-check" style="color:var(--cyan)">' + icon('check') + '</span>'
+      : '<span class="me-arrow">' + icon('chevron') + '</span>';
+    b.innerHTML = '<span class="me-ic">' + icon(iconName) + '</span>' +
+      '<span class="me-txt"><b>' + esc(label) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span>' +
+      right;
+    b.onclick = onClick;
+    return b;
+  }
+  function meSection(title, rows) {
+    const rowsF = rows.filter(Boolean);
+    if (!rowsF.length) return null;
+    const sec = U.el('div', { class: 'me-sec' });
+    sec.appendChild(U.el('div', { class: 'me-sec-title', text: title }));
+    rowsF.forEach(function (r) { sec.appendChild(r); });
+    return sec;
+  }
+  function viewMe() {
+    const wrap = U.el('div');
+    const lib = FM.fs.active();
+    const role = FM.fs.isAdmin ? '管理员'
+      : (FM.fs.desktop ? '本地用户' : (FM.fs.noAuth ? '免密用户' : '普通用户'));
+    /* 账户卡 */
+    const card = U.el('div', { class: 'me-card' });
+    card.innerHTML = '<div class="me-avatar">' + icon('users') + '</div>' +
+      '<div class="me-card-info"><b>' + esc(FM.fs.desktop ? '本地用户' : role) + '</b>' +
+      '<small>' + (lib ? esc(lib.name) : '未选择资源库') + '</small></div>';
+    wrap.appendChild(card);
+
+    /* 我的内容 */
+    const content = [
+      meRow('heart', '我的收藏', '', function () { go('#/fav'); }),
+      meRow('headphones', '最近播放', '', function () { go('#/recent'); }),
+      meRow('clock', '继续收听', '', function () { go('#/continue'); }),
+      meRow('chart', '收听统计', '', function () { go('#/stats'); })
+    ];
+    if (canDownload()) content.push(meRow('download', '下载管理', '', function () { go('#/downloads'); }));
+    const secContent = meSection('我的内容', content);
+    if (secContent) wrap.appendChild(secContent);
+
+    /* 资源管理 */
+    const res = [];
+    if (canManageLib()) res.push(meRow('library', '资源库设置', '添加 / 重命名 / 重新定位 / 移除', openLibDrawer));
+    if (canManageUsers()) res.push(meRow('users', '用户管理', '服务端多用户', openUserDrawer));
+    const curLib = FM.fs.active();
+    if (curLib && canEditGroup()) {
+      dirModeItems(curLib, function () { renderAll({ quiet: true }); }).forEach(function (it) {
+        if (it.head) { res.push(U.el('div', { class: 'me-sec-title', text: it.head })); return; }
+        res.push(meRow(it.icon || 'folder', it.label, it.sub || '', it.onClick, false, it.right === 'check'));
+      });
+    }
+    if (canManageLib()) res.push(meRow('refresh', '重新扫描', '重新读取主机上的资源库目录', doScan));
+    if (canManageLib()) {
+      if (FM.fs.desktop) res.push(meRow('server', FM.fs.remote ? '远程服务器设置' : '连接远程服务器', '', openRemoteDialog));
+      else if (FM.android) {
+        res.push(meRow('server', '服务器设置', '', function () { FM.android.openSettings(); }));
+        res.push(meRow('settings', '外观设置', '', function () { FM.android.openAppearance(); }));
+      }
+    }
+    if (canConfigAlist()) res.push(meRow('settings', '字幕源设置', '', openSubsConfigDialog));
+    const secRes = meSection('资源管理', res);
+    if (secRes) wrap.appendChild(secRes);
+
+    /* 维护 */
+    const maint = [meRow('broom', '存储管理', '索引 / 封面 / 下载数据', openStorageManager)];
+    if (FM.android && FM.android.native) maint.push(meRow('update', '软件更新', updMenuTail(), onUpdateMenu));
+    const secMaint = meSection('维护', maint);
+    if (secMaint) wrap.appendChild(secMaint);
+
+    /* 关于 / 退出登录 */
+    const ver = appVersion();
+    const about = [meRow('headphones', '关于', ver ? 'v' + ver : '', openAbout)];
+    if (FM.android || (!FM.fs.desktop && FM.fs.serverReached)) {
+      about.push(meRow('logout', '退出登录', '', function () {
+        if (!(FM.android && FM.android.logout && FM.android.logout())) location.href = '/__auth/logout';
+      }, true));
+    }
+    const secAbout = meSection('关于', about);
+    if (secAbout) wrap.appendChild(secAbout);
+    return wrap;
+  }
+
+  /* ── 有声书 / 影视：按媒体类型过滤的作品页，可切换资源库 ── */
+  function viewKind(kind) {
+    const isV = kind === 'video';
+    const all = L.allAlbums({ showHidden: state.showHidden });
+    const list = all.filter(function (a) { return isV ? a.videoCount > 0 : !a.videoCount; });
+    const wrap = U.el('div');
+    wrap.innerHTML =
+      '<div class="view-head"><div>' +
+        '<div class="page-title">' + (isV ? '影视' : '有声书') + '<span class="accent"> · </span>' +
+          '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(libLabel()) + '</span></div>' +
+        '<div class="page-sub">' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑') + '</div>' +
+      '</div>' +
+      '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>' +
+      '</div>' +
+      (list.length ? gridHtml(list)
+        : '<div class="empty"><div class="empty-art">' + icon(isV ? 'video' : 'headphones') + '</div>' +
+          '<h3>' + (isV ? '这里还没有影视' : '这里还没有有声书') + '</h3>' +
+          '<p>' + (isV ? '当前资源库里没有视频文件，可在「选择资源库」里切到「电影」。' : '当前资源库里没有音频专辑，可切换资源库看看。') + '</p></div>');
+    const pick = wrap.querySelector('.libpick-chip');
+    if (pick) pick.onclick = function () { pickTabLib(isV ? 'video' : 'audiobook'); };
+    return wrap;
+  }
+
+  /* ── 广播（占位，阶段二接入云听在线电台）── */
+  function viewRadio() {
+    const wrap = U.el('div');
+    wrap.innerHTML = '<div class="view-head"><div>' +
+        '<div class="page-title">广播<span class="accent"> · </span>' +
+          '<span style="font-size:14px;color:var(--dim);font-weight:500">中央台 · 地方台</span></div></div></div>' +
+      '<div class="empty"><div class="empty-art">' + icon('radio') + '</div>' +
+        '<h3>广播即将上线</h3><p>正在接入云听在线电台（阶段二）。</p></div>';
     return wrap;
   }
 
@@ -6514,7 +6698,7 @@
   }
 
   /* 换个资源库：手机首页点 logo 弹出，居中显示当前库 + 其余可选库 */
-  function openLibSwitch() {
+  function openLibSwitch(onPick) {
     const list = FM.fs.libs();
     const body = U.el('div', { class: 'lib-pick' });
     if (!list.length) {
@@ -6554,6 +6738,7 @@
       if (l.missing) { toast('资源库目录不存在，请先在「管理资源库」里重新定位', 'warn'); return; }
       m.close();
       switchLib(id);
+      if (typeof onPick === 'function') { try { onPick(id); } catch (e) {} }
     });
   }
 

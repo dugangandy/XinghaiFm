@@ -177,19 +177,6 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   }
   .m-tabs-hidden.on .m-tabs-badge{background:#04070d;color:#bdf3ff}
 
-  /* ── 快捷入口：原侧栏的整页入口，压成一行（图标 + 文案），有 3 个就三等分 ── */
-  .m-quick{display:flex;gap:8px;margin:0 0 14px}
-  .m-quick-item{
-    flex:1 1 0;min-width:0;
-    display:flex;align-items:center;justify-content:center;gap:6px;
-    height:38px;padding:0 6px;border-radius:12px;
-    border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.04);
-    transition:transform .18s var(--ease),background .2s var(--ease);
-  }
-  .m-quick-item:active{transform:scale(.97);background:rgba(255,255,255,.08)}
-  .m-quick-item .i{flex:none;width:16px;height:16px;color:var(--txt-2)}
-  .m-quick-item span{font-size:11.5px;color:var(--txt-2);letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
   /* ── 曲目行 ── */
   .track{padding:8px;gap:10px;min-height:52px}
   /* 工具栏挤到一行时「4 / 4 集」别被压成两行 */
@@ -729,4 +716,33 @@ body.app-fs .vstage{
   .cv-x{top:-38px;width:30px;height:30px}
   .am-note{display:none}
   .am-bar .btn{flex:1;justify-content:center}
+}
+
+/* ── 底部五栏 tab 栏（仅手机端；结构见 js/ui.js 的 paintTabbar）────────── */
+@media (max-width:760px){
+  :root{--tabbar-h:56px}
+  .tabbar{
+    position:fixed;left:0;right:0;bottom:0;z-index:41;
+    height:calc(var(--tabbar-h) + var(--sab));padding-bottom:var(--sab);
+    display:flex;align-items:stretch;
+    background:linear-gradient(180deg,rgba(12,17,28,.9),rgba(6,9,16,.98));
+    border-top:1px solid rgba(255,255,255,.08);
+    -webkit-backdrop-filter:blur(18px) saturate(140%);
+    backdrop-filter:blur(18px) saturate(140%);
+  }
+  .tabbar[hidden]{display:none}
+  .tb-item{
+    flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    color:var(--dim);font-size:10.5px;letter-spacing:.02em;
+    transition:color .18s var(--ease),transform .18s var(--ease);
+  }
+  .tb-item:active{transform:scale(.94)}
+  .tb-item .i{width:22px;height:22px}
+  .tb-item.on{color:var(--cyan)}
+  .tb-item.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.5))}
+  /* 有底部栏时：播放条、内容留白、定位键、toast 再让出一截，避免被 tab 栏压住 */
+  body.has-tabbar .playerbar{bottom:calc(var(--tabbar-h) + var(--sab))}
+  body.has-tabbar .view{padding-bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 18px)}
+  body.has-tabbar .locate-fab{bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 12px)}
+  body.has-tabbar .toast-root{bottom:calc(var(--pb-h) + var(--tabbar-h) + 18px)}
 }
