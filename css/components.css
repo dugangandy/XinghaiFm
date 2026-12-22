@@ -1657,40 +1657,7 @@ select.input option{background:#161d29;color:var(--txt)}
 
 @keyframes statsBreathe{0%,100%{opacity:.45;transform:scale(.82)}50%{opacity:1;transform:scale(1.18)}}
 
-/* ── 「我的」页 ─────────────────────────────────────────── */
-.me-card{
-  display:flex;align-items:center;gap:14px;margin:6px 0 18px;padding:16px;
-  border-radius:18px;border:1px solid rgba(255,255,255,.08);
-  background:linear-gradient(135deg,rgba(34,211,238,.12),rgba(168,85,247,.12));
-}
-.me-avatar{
-  width:52px;height:52px;border-radius:16px;display:grid;place-items:center;flex:none;
-  color:#04070d;background:var(--grad);box-shadow:0 10px 24px -12px rgba(34,211,238,.6);
-}
-.me-avatar .i{width:26px;height:26px}
-.me-card-info{display:flex;flex-direction:column;gap:4px;min-width:0}
-.me-card-info b{font-size:16px;font-weight:800;color:var(--txt)}
-.me-card-info small{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.me-sec{margin:0 0 18px}
-.me-sec-title{font-size:12px;color:var(--dim-2);letter-spacing:.06em;padding:2px 4px 8px}
-.me-row{
-  width:100%;display:flex;align-items:center;gap:12px;
-  padding:13px 14px;border-radius:14px;margin-bottom:8px;text-align:left;
-  border:1px solid rgba(255,255,255,.07);background:rgba(255,255,255,.035);
-  transition:background .18s var(--ease),transform .18s var(--ease);
-}
-.me-row:active{background:rgba(255,255,255,.08);transform:scale(.99)}
-.me-row .me-ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;color:var(--cyan);background:rgba(34,211,238,.1)}
-.me-row .me-ic .i{width:19px;height:19px}
-.me-row .me-txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
-.me-row .me-txt b{font-size:14px;font-weight:600;color:var(--txt)}
-.me-row .me-txt small{font-size:11.5px;color:var(--dim-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.me-row .me-arrow{flex:none;color:var(--dim-2);opacity:.6}
-.me-row .me-arrow .i{width:16px;height:16px}
-.me-row .me-check{flex:none;display:grid;place-items:center}
-.me-row .me-check .i{width:18px;height:18px}
-.me-row.danger .me-ic{color:#ff8a65;background:rgba(255,138,101,.12)}
-.me-row.danger .me-txt b{color:#ffb59b}
+/* ── 「我的」页样式已迁到 css/me.css（#/me 独立浅色页） ── */
 .libpick-chip{margin-top:2px;flex:none;white-space:nowrap}
 .libpick-chip .i{width:15px;height:15px}
 

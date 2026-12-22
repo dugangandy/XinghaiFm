@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 142">
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d2c9"/><stop offset="1" stop-color="#aeb9a9"/></linearGradient>
+  <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#719d4e"/><stop offset="1" stop-color="#4d7c36"/></linearGradient>
+  <linearGradient id="runway" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9cbc6"/><stop offset="1" stop-color="#a8aba6"/></linearGradient>
+  <linearGradient id="jet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#bcc4c8"/><stop offset=".5" stop-color="#98a2a7"/><stop offset="1" stop-color="#7b858a"/></linearGradient>
+  <linearGradient id="jetD" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8e989d"/><stop offset="1" stop-color="#646e73"/></linearGradient>
+  <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c7dbe3"/><stop offset=".5" stop-color="#6d8b9b"/><stop offset="1" stop-color="#405a69"/></linearGradient>
+</defs>
+<rect width="264" height="142" fill="url(#sky)"/>
+<rect y="20" width="264" height="86" fill="url(#grass)"/>
+<path d="M0 28 Q66 20 130 24 T264 22 L264 36 L0 36Z" fill="#406f2f" opacity=".45"/>
+<g stroke="#d7dfd2" stroke-width="1.2" opacity=".7">
+  <path d="M16 26v16M48 25v16M80 24v16M112 24v16M144 23v16M176 23v16M208 23v16M240 23v16"/>
+  <path d="M0 30h264M0 35h264"/>
+</g>
+<rect y="104" width="264" height="38" fill="url(#runway)"/>
+<path d="M0 104h264" stroke="#7f8680" stroke-width="1.6"/>
+<path d="M0 111h264" stroke="#989d96" stroke-width="1"/>
+<g stroke="#f3f0e3" stroke-width="2" opacity=".65"><path d="M16 132h58M108 128h26M190 131h56"/></g>
+<ellipse cx="126" cy="108" rx="104" ry="10" fill="#2d332c" opacity=".3"/>
+<g>
+  <path d="M22 98 L34 90 L132 86 L190 88 L224 97 L237 101 L226 105 L138 108 L48 107Z" fill="url(#jet)"/>
+  <path d="M62 92 L50 31 L68 30 L106 84Z" fill="url(#jetD)"/>
+  <path d="M66 88 L58 44 L65 43 L93 84Z" fill="#c3cbce" opacity=".45"/>
+  <path d="M26 96 L8 78 L22 79 L46 93Z" fill="url(#jetD)"/>
+  <path d="M168 87 L190 66 L199 68 L186 93Z" fill="url(#jetD)"/>
+  <path d="M92 96 L150 117 L112 119 L62 104Z" fill="url(#jetD)"/>
+  <path d="M92 98 L136 112" stroke="#b8c0c3" stroke-width="1.2" opacity=".5"/>
+  <path d="M163 86 Q184 66 206 88 L198 93 L168 93Z" fill="url(#glass)" stroke="#e3ebee" stroke-width=".8"/>
+  <path d="M173 84 Q186 72 198 83" fill="none" stroke="#f2f8fa" stroke-width="1.4" opacity=".65"/>
+  <path d="M112 97 L152 96 L148 105 L118 105Z" fill="#3e474c" opacity=".85"/>
+  <path d="M228 98 L237 101 L226 104Z" fill="#5b656a"/>
+  <path d="M190 88 L224 97" stroke="#d9e0e3" stroke-width="1" opacity=".55"/>
+  <g fill="none" stroke="#4b5256" stroke-width="2.2" stroke-linecap="round">
+    <path d="M80 106 L76 125M166 106 L164 126"/>
+  </g>
+  <g fill="#2a2d30"><circle cx="76" cy="127" r="5.6"/><circle cx="164" cy="128" r="5.6"/></g>
+  <g fill="#8d9599"><circle cx="76" cy="127" r="2"/><circle cx="164" cy="128" r="2"/></g>
+  <path d="M20 99 L32 92 L131 88 L188 90" fill="none" stroke="#e4eaec" stroke-width="1" opacity=".45"/>
+</g>
+<g fill="#fff" opacity=".9" font-family="Arial,'Microsoft YaHei',sans-serif">
+  <text x="22" y="21" font-size="8.5" font-weight="700" letter-spacing=".3">CCTV 13</text>
+  <text x="22" y="30" font-size="7" font-weight="700">新 闻</text>
+</g>
+</svg>

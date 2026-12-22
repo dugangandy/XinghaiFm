@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 872 186">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#2b1305"/><stop offset=".14" stop-color="#7d4112"/><stop offset=".27" stop-color="#c48a30"/><stop offset=".38" stop-color="#e7bf63"/><stop offset=".5" stop-color="#f6dc95"/><stop offset=".62" stop-color="#e8be62"/><stop offset=".75" stop-color="#bc812e"/><stop offset=".88" stop-color="#6d3a12"/><stop offset="1" stop-color="#351606"/>
+  </linearGradient>
+  <radialGradient id="glow" cx=".5" cy=".42" r=".56"><stop offset="0" stop-color="#fffbe8" stop-opacity=".96"/><stop offset=".42" stop-color="#ffe6a4" stop-opacity=".52"/><stop offset="1" stop-color="#e0a23c" stop-opacity="0"/></radialGradient>
+  <linearGradient id="goldTxt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7e360d"/><stop offset=".45" stop-color="#4f1d06"/><stop offset="1" stop-color="#8b3f11"/></linearGradient>
+  <linearGradient id="subBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7b3510"/><stop offset="1" stop-color="#4c1b06"/></linearGradient>
+  <linearGradient id="strip" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a1207"/><stop offset="1" stop-color="#0f0703"/></linearGradient>
+  <radialGradient id="lens" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#fff8dd"/><stop offset=".4" stop-color="#ffd36a"/><stop offset="1" stop-color="#b46816"/></radialGradient>
+  <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffe9a8" stop-opacity=".7"/><stop offset="1" stop-color="#ffe9a8" stop-opacity="0"/></linearGradient>
+  <clipPath id="clip"><rect width="872" height="186" rx="14"/></clipPath>
+</defs>
+<g clip-path="url(#clip)">
+  <rect width="872" height="186" fill="url(#bg)"/>
+  <rect width="872" height="186" fill="url(#glow)"/>
+  <!-- light rays -->
+  <g opacity=".18" fill="#ffe6a6">
+    <path d="M436 90 L380 0h112Z"/><path d="M436 90 L250 186h90Z"/><path d="M436 90 L610 0h-88Z"/><path d="M436 90 L720 186h-94Z"/>
+  </g>
+  <!-- vintage film pattern -->
+  <g stroke="#fff0c4" stroke-width="2" opacity=".1" fill="none">
+    <path d="M190 0 L90 186M240 0 L140 186M340 0 L240 186M520 0 L420 186M700 0 L600 186"/>
+  </g>
+  <!-- projector left -->
+  <g>
+    <path d="M98 66 L410 20 L420 166 L110 120Z" fill="url(#beam)" opacity=".55"/>
+    <g fill="#2d1609">
+      <rect x="16" y="56" width="62" height="30" rx="5"/>
+      <rect x="34" y="40" width="20" height="20" rx="4"/>
+      <circle cx="88" cy="70" r="15"/>
+      <path d="M14 86 h58 l8 26 h-50Z"/>
+      <rect x="24" y="108" width="8" height="52"/>
+      <rect x="56" y="108" width="8" height="52"/>
+    </g>
+    <circle cx="90" cy="69" r="10" fill="url(#lens)"/>
+    <circle cx="90" cy="69" r="5" fill="#fff7da" opacity=".9"/>
+    <g fill="#2d1609" stroke="#b37b30" stroke-width="2">
+      <circle cx="34" cy="156" r="42"/><circle cx="34" cy="156" r="12" fill="#c18a38"/>
+    </g>
+    <g fill="#c18a38"><circle cx="34" cy="124" r="6"/><circle cx="60" cy="138" r="6"/><circle cx="62" cy="168" r="6"/><circle cx="38" cy="184" r="6"/><circle cx="14" cy="172" r="6"/><circle cx="10" cy="142" r="6"/></g>
+    <g fill="#fff2c6"><circle cx="110" cy="54" r="2.2" opacity=".8"/><circle cx="146" cy="90" r="1.6" opacity=".6"/><circle cx="82" cy="102" r="1.4" opacity=".6"/></g>
+  </g>
+  <!-- film strip right -->
+  <g>
+    <path d="M660 -14 C720 36 790 66 884 78 L884 154 C770 144 690 112 620 60Z" fill="url(#strip)" opacity=".92"/>
+    <path d="M660 -14 C720 36 790 66 884 78" fill="none" stroke="#e6b85a" stroke-width="5" stroke-dasharray="6 7"/>
+    <path d="M620 60 C690 112 770 144 884 154" fill="none" stroke="#e6b85a" stroke-width="5" stroke-dasharray="6 7"/>
+    <g transform="translate(708 30) rotate(26)">
+      <rect width="42" height="54" rx="3" fill="#b73226"/><path d="M6 44 Q16 16 36 40Z" fill="#f6d8a0"/><circle cx="21" cy="20" r="7" fill="#ffe7b5"/>
+    </g>
+    <g transform="translate(762 56) rotate(22)">
+      <rect width="42" height="54" rx="3" fill="#26496e"/><path d="M6 46 Q18 22 36 44Z" fill="#a8c6dd"/><circle cx="14" cy="19" r="6" fill="#f0d3a4"/>
+    </g>
+    <g transform="translate(818 76) rotate(15)">
+      <rect width="46" height="56" rx="3" fill="#6e2b18"/><path d="M8 46 Q22 16 38 46Z" fill="#e9c082"/><circle cx="31" cy="18" r="7" fill="#ffe1b0"/>
+    </g>
+  </g>
+  <!-- ribbon -->
+  <g>
+    <path d="M328 28 h156 l-10 19 10 19 H328 l10 -19Z" fill="#a91d19"/>
+    <path d="M338 38 h136 l-4 9 4 9 H338 l4 -9Z" fill="#d1322a" opacity=".7"/>
+    <text x="406" y="51" text-anchor="middle" font-size="15" font-weight="700" fill="#ffe6ad" font-family="'Microsoft YaHei','PingFang SC',sans-serif" letter-spacing="2">经典修复 · 限时热播</text>
+  </g>
+  <!-- main title -->
+  <g transform="translate(436 112) skewX(-7)">
+    <text x="0" y="0" text-anchor="middle" font-family="'STKaiti','KaiTi','Kaiti SC','Songti SC','SimSun',serif" font-size="68" font-weight="900" letter-spacing="3" fill="#3c1403" opacity=".32" transform="translate(3 4)">高清修复 经典焕新</text>
+    <text x="0" y="0" text-anchor="middle" font-family="'STKaiti','KaiTi','Kaiti SC','Songti SC','SimSun',serif" font-size="68" font-weight="900" letter-spacing="3" fill="#481a05" stroke="#ffedb8" stroke-width="1.5" paint-order="stroke">高清修复 经典焕新</text>
+  </g>
+  <!-- sub pill -->
+  <g>
+    <rect x="254" y="134" width="366" height="38" rx="19" fill="url(#subBg)" stroke="#e1b05a" stroke-width="2"/>
+    <g fill="#f7d58a"><circle cx="278" cy="153" r="5"/><circle cx="290" cy="148" r="2.6"/><circle cx="292" cy="158" r="2.6"/><circle cx="596" cy="153" r="5"/><circle cx="584" cy="148" r="2.6"/><circle cx="582" cy="158" r="2.6"/></g>
+    <text x="438" y="162" text-anchor="middle" font-family="'STKaiti','KaiTi','Kaiti SC','Songti SC',serif" font-size="27" font-weight="700" font-style="italic" fill="#ffe3a0" letter-spacing="1.5">观影领积分 赢折叠屏手机</text>
+  </g>
+  <!-- vignette -->
+  <rect width="872" height="186" fill="none" stroke="#ffe2a4" stroke-opacity=".28" stroke-width="2" rx="14"/>
+  <g opacity=".65" fill="#fff5d1"><circle cx="682" cy="30" r="2.2"/><circle cx="132" cy="146" r="1.8"/><circle cx="752" cy="26" r="1.5"/></g>
+</g>
+</svg>

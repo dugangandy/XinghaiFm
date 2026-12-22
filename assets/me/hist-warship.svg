@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 142">
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7ab5d2"/><stop offset=".7" stop-color="#b8d9e2"/><stop offset="1" stop-color="#d5e8eb"/></linearGradient>
+  <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d92ba"/><stop offset=".45" stop-color="#2c7ba3"/><stop offset="1" stop-color="#15516f"/></linearGradient>
+  <linearGradient id="hull" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a8bdc6"/><stop offset=".5" stop-color="#7894a2"/><stop offset="1" stop-color="#476474"/></linearGradient>
+  <linearGradient id="deck" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#c5d5da"/><stop offset="1" stop-color="#8fa8b2"/></linearGradient>
+</defs>
+<rect width="264" height="142" fill="url(#sky)"/>
+<g fill="#fff" opacity=".38"><ellipse cx="52" cy="24" rx="34" ry="9"/><ellipse cx="212" cy="36" rx="42" ry="10"/></g>
+<path d="M150 72 Q186 52 226 60 L264 50 L264 82 L150 82Z" fill="#6fa2b5" opacity=".55"/>
+<path d="M0 72 Q36 58 76 66 L110 78 L0 82Z" fill="#7aabba" opacity=".4"/>
+<rect y="72" width="264" height="70" fill="url(#sea)"/>
+<g stroke="#b9e0ee" opacity=".26" stroke-width="1.2" fill="none">
+  <path d="M8 88h54M150 88h72M30 100h66M170 98h66M10 122h80M158 126h84M100 132h120"/>
+</g>
+<!-- wake -->
+<g fill="none" stroke="#e8f7fa" stroke-linecap="round" opacity=".75">
+  <path d="M26 112 Q96 126 244 108" stroke-width="3"/>
+  <path d="M38 118 Q120 130 232 118" stroke-width="1.6" opacity=".7"/>
+  <path d="M244 106 q8 3 14 1" stroke-width="2.4"/>
+</g>
+<!-- warship -->
+<g>
+  <path d="M20 92 L36 84 L218 82 L246 96 L232 108 L44 110Z" fill="url(#hull)"/>
+  <path d="M30 86 L214 84 L234 94 L48 96Z" fill="url(#deck)"/>
+  <path d="M34 97 L238 95" stroke="#e3edf0" stroke-width="2" opacity=".55"/>
+  <path d="M118 84 L126 70 L156 70 L166 84Z" fill="#a7bcc5"/>
+  <rect x="132" y="52" width="26" height="30" rx="2" fill="#90a8b3"/>
+  <rect x="137" y="58" width="16" height="6" fill="#36505e"/>
+  <rect x="141" y="42" width="8" height="12" fill="#6e8792"/>
+  <path d="M145 26 v18 M138 32 h14 M140 37 h10" stroke="#516a76" stroke-width="1.6" fill="none"/>
+  <path d="M145 26 l10 4 -10 3Z" fill="#d7e3e7"/>
+  <ellipse cx="120" cy="76" rx="9" ry="4" fill="#d8e3e7"/>
+  <path d="M74 84 L82 78 L92 84Z" fill="#b6c8cf"/>
+  <rect x="164" y="80" width="22" height="4" rx="2" fill="#b5c8cf"/>
+  <text x="210" y="103" fill="#f1f7f9" font-size="10" font-weight="700" font-family="Arial,sans-serif">16</text>
+</g>
+<g font-family="'Microsoft YaHei','PingFang SC',sans-serif" font-weight="800" font-size="16" text-anchor="middle" fill="#fff" stroke="#17242b" stroke-width="3.4" paint-order="stroke" stroke-linejoin="round">
+  <text x="132" y="46" letter-spacing=".4">歼-15“飞鲨”的迭代升级</text>
+</g>
+</svg>
