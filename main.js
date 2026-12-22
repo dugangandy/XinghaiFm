@@ -17,6 +17,7 @@ const DB = require('./db');
 const covers = require('./cover-fetch');
 const TC = require('./transcode');
 const { createWatcher } = require('./watch');
+const YT = require('./tools/yt');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -924,6 +925,15 @@ function bindIpc() {
     if (!lib) return false;
     shell.openPath(lib.path);
     return true;
+  });
+
+  /* 云听元数据代理：主进程代签名请求（网页端走 tools/serve.js 的 /api/yt/*） */
+  ipcMain.handle('fm:yt', async function (e, name, params) {
+    try {
+      return { ok: true, data: await YT.ytGet(String(name), params || {}) };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '云听接口失败' };
+    }
   });
 }
 

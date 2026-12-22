@@ -58,6 +58,8 @@ const { createWatcher } = require('../watch');
 const ALIST = require('./alist');
 /* 字幕：同名发现 / 编码转换 / Assrt 在线源 / 服务端缓存 */
 const ASSUBS = require('./subs');
+/* 云听广播：中央台/地方台目录、节目单、回听（明文 JSON + 公开 sign） */
+const YT = require('./yt');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -2599,6 +2601,23 @@ const server = http.createServer(async function (req, res) {
       'last-modified': new Date(st.mtimeMs).toUTCString(),
       'content-disposition': 'attachment; filename="' + f + '"'
     });
+  }
+
+  /* ── 云听广播（/api/yt/<name>）：目录/节目单/回听，服务端签名转发 ──
+     名：stations / programs / provinces / categories / listenback。
+     仅做带 sign 的转发 + 短缓存，响应原样回明文 JSON；直播/回听流前端直连（源站带 ACAO:*）。 */
+  if (p.indexOf('/api/yt/') === 0) {
+    const name = p.slice('/api/yt/'.length);
+    const params = {};
+    u.searchParams.forEach(function (v, k) { params[k] = v; });
+    try {
+      const data = await YT.ytGet(name, params);
+      return json(res, { ok: true, data: data });
+    } catch (e) {
+      /* 日志只记 name，不打印 sign/timestamp */
+      console.warn('[yt] ' + name + ' 失败：' + (e && e.message));
+      return send(res, 502, '云听接口失败：' + (e && e.message));
+    }
   }
 
   const rel = p === '/' ? 'index.html' : p.replace(/^[/]+/, '');

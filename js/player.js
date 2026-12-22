@@ -33,6 +33,9 @@
 
   function stopEl(el) {
     try { el.pause(); } catch (e) {}
+    /* HLS 直播挂在 MSE 上：先拆掉 hls 实例再清 src，否则 MediaSource 还占着元素。
+       只拆绑定在这个元素上的实例（原生 Safari 路径没有实例，但监听也要清） */
+    if (FM.hlsLive) { try { FM.hlsLive.detach(el); } catch (e) {} }
     try { el.removeAttribute('src'); el.load(); } catch (e) {}
   }
   function eachEl(fn) { ELS.forEach(function (el) { try { fn(el); } catch (e) {} }); }
@@ -190,11 +193,13 @@
   async function updateSession(track) {
     if (!('mediaSession' in navigator)) return;
     const album = track ? FM.lib.album(track.albumId) : null;
+    const isRadio = !!(track && track.radio);
     try {
-      const art = await artworkFor(album);
+      /* 广播没有专辑封面：直接用台标图当 artwork；artist 用台名/当前节目 */
+      const art = isRadio ? (track.image || null) : await artworkFor(album);
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track ? track.title : '星海 FM',
-        artist: album ? album.title : '',
+        artist: isRadio ? (track.sub || '广播') : (album ? album.title : ''),
         album: FM.lib.rootName || '本地资源库',
         artwork: art ? [{ src: art, sizes: '512x512', type: /\.png$/i.test(art) ? 'image/png' : 'image/jpeg' }] : []
       });
@@ -290,7 +295,7 @@
       /* flv 交给后端先重封装成 mp4：首次要等一会儿，之后同一文件走缓存；
          传 { prepare:true } 是因为时长探测也会调 src()，
          不能让它顺手把整张专辑都转一遍。 */
-      const needTc = FM.media.needsTranscode(track.ext);
+      const needTc = !track.radio && FM.media.needsTranscode(track.ext);
       let s;
       if (needTc) {
         if (!sameTc) { prepareCtrl = new AbortController(); prepareRel = track.rel; }
@@ -302,15 +307,22 @@
         ev.emit('preparing', null);
       }
       try {
-        s = await FM.fs.src(track.rel, {
-          prepare: true,
-          signal: prepareCtrl ? prepareCtrl.signal : undefined,
-          /* 客户端转码要几十秒：把进度喂给过渡层的百分比文案 */
-          onProgress: function (p) {
-            if (my !== loadToken) return;
-            ev.emit('tcProgress', { pct: Math.round((Number(p) || 0) * 100), track: track });
+        /* 广播曲目：直链已在 track 上（回听 m4a / 直播 m3u8 多线路），
+           不走资源库取址与转码。cors 标记让跨域媒体声明 anonymous，频谱才有数据 */
+        s = track.radio
+          ? {
+            url: track.directUrl || (track.urls && track.urls[0]) || '',
+            revoke: null, cors: true, hls: !!track.live, urls: track.urls || []
           }
-        });
+          : await FM.fs.src(track.rel, {
+            prepare: true,
+            signal: prepareCtrl ? prepareCtrl.signal : undefined,
+            /* 客户端转码要几十秒：把进度喂给过渡层的百分比文案 */
+            onProgress: function (p) {
+              if (my !== loadToken) return;
+              ev.emit('tcProgress', { pct: Math.round((Number(p) || 0) * 100), track: track });
+            }
+          });
       } finally {
         /* 切集了就别再关别人的加载态：只有当前这次载入负责收尾 */
         if (needTc && my === loadToken) {
@@ -340,28 +352,47 @@
       if (!reuse && objectRevoke) { objectRevoke(); objectRevoke = null; }
       objectUrl = s.url;
       objectRevoke = s.revoke;
-      mediaMse = !!s.mse;
+      mediaMse = !!(s.mse || s.hls);
       if (!reuse) {
         /* 远程库的媒体是跨源的：不声明 CORS，WebAudio 的 MediaElementSource 会把采样全输出 0（进度条走、没声音）。
            noCors 的源（网盘直链、本机已下载文件）上游/小服务都没有 ACAO 头，声明 anonymous
            会直接加载失败，这里强制不声明（null 是「移除属性」；空串反而是 anonymous）；
-           同时打标记，viz 接手前会跳过这个元素。 */
+           同时打标记，viz 接手前会跳过这个元素。广播媒体域已确认 ACAO:*，走 s.cors 声明。 */
         if (noCors) {
           el.removeAttribute('crossorigin');
           el.dataset.fmNoCors = '1';
         } else {
-          el.crossOrigin = FM.fs.remote ? 'anonymous' : '';
+          el.crossOrigin = (FM.fs.remote || s.cors) ? 'anonymous' : '';
           delete el.dataset.fmNoCors;
         }
-        el.src = objectUrl;
         el.playbackRate = rate;
         el.volume = volume;
         el.muted = muted;
-        el.load();
-        /* 客户端转码的 wma 走 MSE 边转边播：SourceBuffer 装不下整段，得让转码那边
-           知道播放头在哪，才能只喂附近一段、把远处回收掉（见 js/wma.js 的 pump） */
-        if (mediaMse && FM.wma && FM.wma.bind) FM.wma.bind(el, objectUrl);
-        await once(el, 'loadedmetadata');
+        if (s.hls && FM.hlsLive) {
+          /* 直播 m3u8：Chromium/WebView 解不了，交给 hls.js 走 MSE（内部 attachMedia 自己
+             设 blob src）。不能 el.src 直挂，否则 loadedmetadata 永远不来。线路按序回退，
+             全灭由 onFatal 拒掉这次载入；元素 error 不直接拒（hlsLive 自己会换下一条）。
+             起播后（settled）再遇 fatal：Promise 已 settle，rej 无效，得显式报错误，
+             否则流断成静默停播 */
+          let settled = false;
+          await new Promise(function (res, rej) {
+            FM.hlsLive.attach(el, s.urls && s.urls.length ? s.urls : [objectUrl], function (err) {
+              const e = err || new Error('该台暂不可播，请稍后再试');
+              if (!settled) { rej(e); return; }
+              if (my !== loadToken) return;
+              ev.emit('loading', false);
+              ev.emit('error', e);
+            });
+            once(el, 'loadedmetadata').then(function () { settled = true; res(); }, function () {});
+          });
+        } else {
+          el.src = objectUrl;
+          el.load();
+          /* 客户端转码的 wma 走 MSE 边转边播：SourceBuffer 装不下整段，得让转码那边
+             知道播放头在哪，才能只喂附近一段、把远处回收掉（见 js/wma.js 的 pump） */
+          if (mediaMse && FM.wma && FM.wma.bind) FM.wma.bind(el, objectUrl);
+          await once(el, 'loadedmetadata');
+        }
         if (my !== loadToken) return;
       }
       ev.emit('loading', false);
@@ -376,7 +407,7 @@
       /* 安卓原生已经在放这一集（页面重载/Activity 重建后接管）：原生位置才是活的，
          别拿本地/服务端稍旧的进度把正在走的位置往回拖 */
       const liveNative = !!(el.isNativeAudio && !el.paused);
-      if (start && start > 0 && !liveNative) {
+      if (start && start > 0 && !liveNative && !track.live) {
         el.currentTime = dur ? Math.min(start, Math.max(0, dur - 1)) : start;
       }
       mediaTrackId = track.id;   // 位置已就位，从这里开始才允许落盘
@@ -741,6 +772,8 @@
      push=false 只写本地、远程仍走 10 秒节流（拖动用）。 */
   function saveProgress(force, push) {
     if (!cur || !media.src || mediaTrackId !== cur.id) return;
+    /* 直播没有进度概念：duration 是 Infinity，落盘没意义 */
+    if (cur.live) return;
     const now = Date.now();
     if (!force && now - saveAt < 4000) return;
     const d = isFinite(media.duration) ? media.duration : (cur.duration || 0);
@@ -1122,6 +1155,9 @@
 
   function rememberTrack(track) {
     if (!track) return;
+    /* 广播曲目不在资源库里（radio:* 查不到 track）：记了会把上次听的本地书顶掉，
+       还把这枚假 id 推到服务端覆盖其他设备的上次收听 */
+    if (track.radio) return;
     const patch = { lastTrackId: track.id, lastAlbumId: track.albumId };
     /* 按库记一份：切库会清空播放器（stop），切回来时靠它把底栏放回来 */
     const libId = FM.lib.libId;

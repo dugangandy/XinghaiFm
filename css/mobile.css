@@ -746,3 +746,19 @@ body.app-fs .vstage{
   body.has-tabbar .locate-fab{bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 12px)}
   body.has-tabbar .toast-root{bottom:calc(var(--pb-h) + var(--tabbar-h) + 18px)}
 }
+
+/* ── 广播页移动端：一行 3 个台，弹层贴底全宽 ── */
+@media (max-width:760px){
+  .radio-grid{grid-template-columns:repeat(3,1fr);gap:10px}
+  .radio-card{padding:12px 6px 11px;border-radius:14px;gap:6px}
+  .radio-card-img{width:52px;height:52px;border-radius:13px}
+  .radio-card-name{font-size:12.5px}
+  .radio-card-sub{font-size:10.5px}
+  .radio-sheet-modal{max-width:none;max-height:76vh}
+  .radio-sheet-mask{padding:0}
+  .r-prog-time{width:88px;font-size:11px}
+  .r-prog-name{font-size:13px}
+}
+@media (min-width:761px) and (max-width:1100px){
+  .radio-grid{grid-template-columns:repeat(3,1fr)}
+}
