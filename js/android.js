@@ -370,6 +370,7 @@
       history.back();
       return true;
     }
+    if (FM.ui && typeof FM.ui.backFallback === 'function' && FM.ui.backFallback()) return true;
     return false;
   }
 

@@ -737,6 +737,18 @@
     }
   }
 
+  /* 只换队列不重新载入当前曲目：电台页加载完节目单后，把「只有一台」的队列补成
+     当天可播节目队列，正在播的直播/回听不受打扰 */
+  function replaceQueue(list, i) {
+    queue = (list || []).slice();
+    index = Math.max(0, Math.min(queue.length - 1, Number(i) || 0));
+    /* 队列补全用新构造的曲目对象替换队列项时，同步把 cur 指到同一个对象，
+       否则 tick 更新的是旧对象、queue[index] 留着旧节目信息，切走再回来会显示过期数据 */
+    if (cur && queue[index] && queue[index].id === cur.id) cur = queue[index];
+    queueRestored = false;
+    ev.emit('queue', queue, index);
+  }
+
   function setQueue(list, i, opts) {
     queueRestored = false;      /* 用户主动排的队列：服务端下发不再覆盖 */
     queue = list.slice();
@@ -867,7 +879,8 @@
 
   function pickNext(auto) {
     if (!queue.length) return -1;
-    if (loop === 'shuffle') {
+    /* 电台的节目队列按播出顺序走，随机模式不拆节目单 */
+    if (loop === 'shuffle' && !(cur && cur.radio)) {
       if (queue.length === 1) return 0;
       let n = index;
       while (n === index) n = Math.floor(Math.random() * queue.length);
@@ -881,7 +894,10 @@
   function next(auto) {
     queueRestored = false;
     saveProgress(true);
+    /* 电台手动「下一档」不自动回绕，到最后一档就明确停住；播完自动续播仍按循环模式走 */
+    if (auto === undefined && cur && cur.radio) auto = false;
     if (loop === 'one' && auto) {
+      if (!media.src || !isFinite(media.duration)) return;
       media.currentTime = 0; play(); return;
     }
     const n = pickNext(auto !== false);
@@ -896,11 +912,16 @@
 
   function prev() {
     if (!queue.length) return;
-    if (media.currentTime > 5 && media.src) { seek(0); return; }
+    const isRadio = !!(cur && cur.radio);
+    /* 电台回听按「上一档节目」切，而不是回到本条开头；第一档就停住 */
+    if (!isRadio && media.currentTime > 5 && media.src) { seek(0); return; }
     queueRestored = false;
     saveProgress(true);
     let n = index - 1;
-    if (n < 0) n = loop === 'all' ? queue.length - 1 : 0;
+    if (n < 0) {
+      if (isRadio) { ev.emit('end', cur); return; }
+      n = loop === 'all' ? queue.length - 1 : 0;
+    }
     index = n;
     ev.emit('queue', queue, index);
     load(queue[index], { autoplay: true, seek: 0 });
@@ -1272,7 +1293,7 @@
   FM.player = {
     on: ev.on,
     play, pause, toggle, openNative, stop, seek, seekRatio, jumpBy,
-    next, prev, setQueue, playAlbum, playTrack, addToQueue,
+    next, prev, setQueue, replaceQueue, playAlbum, playTrack, addToQueue,
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,
     setAudioOnly,

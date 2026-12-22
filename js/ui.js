@@ -4,7 +4,7 @@
   const U = FM.util, L = FM.lib, P = FM.player;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, albumId: null, q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0 };
+  const state = { view: 'home', cat: null, albumId: null, radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0 };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -32,6 +32,7 @@
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
   let statsViewTeardown = null;   // 统计页的实时订阅与定时器，换页时必须显式清掉
   let albumViewTeardown = null;   // 专辑管理页的批量抓取任务，换页 / 换库时必须停掉
+  const RP = FM.radiopage;        // 电台播放页（js/radiopage.js），状态由本文件的播放器事件转发
   /* 批量补封面的任务状态：只在本次会话内有效，不落盘。
      rows 以专辑 id 为键（渲染时按 albumId 合并），离开页面再回来还能看到上次的抓取结果 */
   let coverJob = null;
@@ -121,6 +122,18 @@
       }
     }
 
+    /* 电台播放页（js/radiopage.js）用到的主界面能力：导航、提示、菜单、顶栏标题回写 */
+    if (RP) {
+      RP.configure({
+        go: go,
+        toast: toast,
+        openMenu: openMenu,
+        sleepMenu: sleepMenu,
+        titleChanged: function (id, title) {
+          if (state.view === 'radio' && state.radioId === id && !state.q && refs.tbTitle) refs.tbTitle.textContent = title || '电台';
+        }
+      });
+    }
     bindChrome();
     bindView();
     bindPlayer();
@@ -926,7 +939,7 @@
   /* 手机底部 tab 栏：只在 5 个顶层视图显示，子页 / 搜索 / 详情页隐藏（对齐云听）；
      「我的」是带自己底部五栏的独立页，这里不再叠一条旧底栏 */
   function paintTabbar() {
-    const show = isPhone() && isTopTab(state.view) && !state.q && state.view !== 'me';
+    const show = isPhone() && isTopTab(state.view) && !state.q && state.view !== 'me' && !(state.view === 'radio' && state.radioId);
     if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
     document.body.classList.toggle('has-tabbar', show);
     if (show) {
@@ -1291,7 +1304,7 @@
   /* ── 手机顶栏：子页显示返回箭头、首页显示品牌 ──
      顶栏是 .main 的 flex 项，不随内容滚动，长列表滚到深处照样点得到；
      手机断点已经把页内「← 返回」那行收掉了（见 inlineBack），这里是唯一的返回入口 */
-  function isSubPage() { return !isTopTab(state.view) || !!state.q; }
+  function isSubPage() { return !isTopTab(state.view) || !!(state.view === 'radio' && state.radioId) || !!state.q; }
 
   /* 手机端个别子页把顶栏腾出来：只留返回箭头 + 页面标题。
      统计页用不到站内搜索，设置也是低频入口，让位后标题和触控区都宽松；
@@ -1304,6 +1317,9 @@
     if (!refs || !refs.tbBack) return;
     const meMode = state.view === 'me' && !state.q;
     document.body.classList.toggle('me-route', meMode);
+    /* 电台播放页：手机端顶栏只留返回 + 电台名，底栏/顶栏融入设计稿的深海军蓝 */
+    const radioStation = state.view === 'radio' && !!state.radioId && !state.q;
+    document.body.classList.toggle('radio-route', radioStation);
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
@@ -1311,7 +1327,9 @@
        两边共用 settingsGroups()，权限与显隐口径一致 */
     if (refs.btnSettings) refs.btnSettings.hidden = isPhone() || meMode;
     /* 搜索态下一律按常规顶栏走：搜索框必须还在 */
-    const cfg = (isPhone() && !state.q) ? PHONE_TOPBAR[state.view] : null;
+    const cfg = (isPhone() && !state.q)
+      ? (radioStation ? { title: RP ? RP.titleFor(state.radioId) : '电台', search: false, settings: false } : PHONE_TOPBAR[state.view])
+      : null;
     if (refs.topbar) {
       refs.topbar.classList.toggle('tb-no-search', !!(cfg && cfg.search === false));
       refs.topbar.classList.toggle('tb-no-settings', !!(cfg && cfg.settings === false));
@@ -1329,7 +1347,15 @@
     if (navLocked()) { toast(NAV_LOCK_TIP); return; }
     if (state.q) { route(); return; }
     if (location.hash && location.hash !== '#/' && history.length > 1) { history.back(); return; }
+    /* 冷启动直接落在电台播放页（#/radio/<id>）时没有上一页可退，兜底回电台列表 */
+    if (state.view === 'radio' && state.radioId) { go('#/radio'); return; }
     go('#/');
+  }
+
+  /* 安卓系统返回键的历史栈兜底（js/android.js 调）：冷启动深链没有历史时回电台列表，而不是直接退出 App */
+  function backFallback() {
+    if (state.view === 'radio' && state.radioId && !state.q) { go('#/radio'); return true; }
+    return false;
   }
 
   function route() {
@@ -1340,6 +1366,7 @@
     const seg = h.split('/').filter(Boolean);
     state.q = '';
     state.qTab = 'album';
+    state.radioId = '';
     refs.searchInput.value = '';
     refs.searchClear.hidden = true;
     /* 顺带刷一下占位：从搜索结果点进专辑时会 push 一条历史，回来后提示词要跟着换 */
@@ -1352,6 +1379,7 @@
     else if (seg[0] === 'downloads' && seg[1]) { state.view = 'dlAlbum'; state.albumId = seg[1]; }
     else if (seg[0] === 'fav' && seg[1] === 'tracks') { state.view = 'favTracks'; }
     else if (seg[0] === 'settings' && seg[1] === 'albums') { state.view = 'albumManage'; }
+    else if (seg[0] === 'radio' && seg[1]) { state.view = 'radio'; state.radioId = seg[1]; }
     else { state.view = seg[0]; }
     if (state.view === 'dlRemove') state.dlSel = {};
     if (state.view === 'dlMore') state.dlMoreSel = {};
@@ -1394,6 +1422,8 @@
        否则离开后仍会后台查库、写已卸载节点，反复进出还会叠加多个定时器 */
     if (statsViewTeardown) { try { statsViewTeardown(); } catch (e) {} statsViewTeardown = null; }
     if (albumViewTeardown) { try { albumViewTeardown(); } catch (e) {} albumViewTeardown = null; }
+    /* 电台播放页：停掉每秒进度定时器并放开安卓竖屏锁，再拆 DOM */
+    if (RP) { try { RP.teardown(); } catch (e) {} }
     /* 大图预览挂在 body 上，换页 / 刷新时必须手动收掉 */
     closeCoverViewer();
     v.innerHTML = '';
@@ -1421,7 +1451,7 @@
     else if (state.view === 'albumManage') node = viewAlbumManage();
     else if (state.view === 'audiobook') node = viewKind('audio');
     else if (state.view === 'video') node = viewKind('video');
-    else if (state.view === 'radio') node = viewRadio();
+    else if (state.view === 'radio') node = state.radioId ? RP.mount(state.radioId) : viewRadio();
     else if (state.view === 'hot') node = viewHot();
     else if (state.view === 'me') node = viewMe();
     else node = viewHome();
@@ -2130,54 +2160,32 @@
     };
   }
 
-  /* 直播线路 URL 带时效 key：开播前现取一次该台（服务端有 60s 短缓存），
-     页面久开后台卡闭包里的旧 key 就不会拖死播放；取不到再用手里的 */
-  async function freshStation(st) {
-    try {
-      const list = await FM.ytradio.stations(st.province ? { provinceCode: st.province } : {});
-      const hit = list.filter(function (s) { return s.id === st.id; })[0];
-      if (hit) {
-        hit.province = st.province || '';
-        hit.sub = hit.sub || st.sub || '';
-        return hit;
-      }
-    } catch (e) {}
-    return st;
-  }
-  let radioPlaySeq = 0;   // 连点多个电台时只让最后一次请求生效
-  async function playRadioLive(st, opts) {
-    const o = opts || {};
-    const seq = ++radioPlaySeq;
-    const cur = FM.player.current;
-    const m = FM.player.media;
-    /* 同台且媒体还活着（在播/暂停/缓冲）：直接恢复播放。上次全线路失败时 hls 已拆、
-       src 空了，这时别短路，要走下面现取线路重试，否则永远拿旧 urls 失败 */
-    if (cur && cur.id === 'radio:' + st.id && m && m.src && !m.error) {
-      FM.player.play();
-      if (o.open) openSheet();
-      return true;
-    }
-    const live = await freshStation(st);
-    if (seq !== radioPlaySeq) return false;
-    const urls = await FM.ytradio.resolveStream(live);
-    if (seq !== radioPlaySeq) return false;
-    if (!urls.length) { toast('该台暂不可播', 'warn'); return false; }
-    FM.ytradio.pushRecent(live);
-    FM.player.setQueue([FM.ytradio.liveTrack(live, urls)], 0, { autoplay: true });
-    if (o.open) openSheet();
-    return true;
+  /* 广播起播统一走电台播放页模块（js/radiopage.js）：直播线路 / 当天节目队列 / 回听切档都在那边。
+     旧弹层里的点选（最近收听、节目单）仍从这两个入口走，播起来后直接进电台播放页，不再展开通用播放页 */
+  function playRadioLive(st, opts) {
+    return Promise.resolve(RP.playLive(st, {})).then(function (ok) {
+      if (ok && opts && opts.open) RP.openStation(st, { autoplay: false });
+      return ok;
+    });
   }
   function playRadioBack(st, prog, opts) {
-    if (!prog.url) { toast('该节目暂无回听', 'warn'); return false; }
-    FM.player.setQueue([FM.ytradio.backTrack(st, prog)], 0, { autoplay: true });
-    if (opts && opts.open) openSheet();
-    return true;
+    const ok = RP.playBack(st, prog);
+    if (ok && opts && opts.open) RP.openStation(st, { autoplay: false });
+    return ok;
   }
-  /* 直播/回听一切换，就把列表里的「正在播放」高亮挪到新台（注册一次，视图不在时查询为空） */
+  /* 底栏 / 播放页的上一集·下一集：电台按节目队列切档，有声书保持原逻辑 */
+  function stepPrevNext(dir) {
+    const t = P.current;
+    if (t && t.radio && RP) { RP.step(dir); return; }
+    if (dir < 0) P.prev(); else P.next();
+  }
+  /* 直播/回听一切换，就把列表里的「正在播放」高亮挪到新台（注册一次，视图不在时查询为空）。
+     高亮按电台 ID 算：回听曲目 id 带节目号，和列表行的 radio:<台号> 不能直接比 */
   FM.player.on('track', function () {
-    const id = radioPlayingId();
+    const st = radioStationOf(FM.player.current);
+    const sid = st ? String(st.id) : '';
     document.querySelectorAll('.radio-row').forEach(function (row) {
-      row.classList.toggle('playing', !!id && row.dataset.rid === id);
+      row.classList.toggle('playing', !!sid && row.dataset.rsid === sid);
     });
   });
 
@@ -2301,6 +2309,11 @@
   function openProgramSheetOfCurrent() {
     const st = radioStationOf(FM.player.current);
     if (!st) return false;
+    /* 已经在这个台的播放页：底栏的节目单键直接滚到节目列表，不再叠一层弹层 */
+    if (RP && RP.isMountedFor(st.id) && state.view === 'radio' && state.radioId === String(st.id)) {
+      RP.scrollToPrograms();
+      return true;
+    }
     openRadioSheet(st);
     return true;
   }
@@ -2372,10 +2385,10 @@
       /* 接口不回带省份字段：按当前查询条件补上去，「最近收听」重播时要用 */
       list.forEach(function (st) { st.province = scope === 'local' ? prov : ''; });
       if (!list.length) { listEl.innerHTML = '<div class="radio-loading">这个地区暂时没有电台</div>'; return; }
-      const playing = radioPlayingId();
+      const playing = (radioStationOf(FM.player.current) || {}).id || '';
       listEl.innerHTML = list.map(function (st, i) {
-        return '<button type="button" class="radio-row' + (playing === 'radio:' + st.id ? ' playing' : '') + '"' +
-          ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '">' +
+        return '<button type="button" class="radio-row' + (String(playing) === String(st.id) ? ' playing' : '') + '"' +
+          ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '" data-rsid="' + esc(st.id) + '">' +
           '<span class="radio-row-img">' +
             (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</span>' +
           '<span class="radio-row-meta">' +
@@ -2387,17 +2400,12 @@
       }).join('');
       listEl.onclick = function (e) {
         const row = e.target.closest('.radio-row');
-        if (!row || row.classList.contains('loading')) return;
+        if (!row) return;
         const st = list[Number(row.dataset.i)];
         if (!st) return;
-        /* 点电台直接起播并展开全屏播放页；节目单/回听话在播放页与底栏的列表键里。
-           取线路期间给该行转圈，连点同一个台不重复发请求；换点别的台由 playRadioLive
-           内部的序号保证旧请求作废 */
-        listEl.querySelectorAll('.radio-row.loading').forEach(function (r) { r.classList.remove('loading'); });
-        if (!row.classList.contains('playing')) row.classList.add('loading');
-        playRadioLive(st, { open: true }).then(function () {
-          row.classList.remove('loading');
-        }, function () { row.classList.remove('loading'); });
+        /* 点电台进独立的电台播放页（#/radio/<id>）并自动起播直播；
+           页面自己拉当天节目单、排回听队列，底栏与页面共用同一套播放状态 */
+        RP.openStation(st, { autoplay: true });
       };
     }
 
@@ -6117,6 +6125,8 @@
 
   function paintTime(cur, dur) {
     if (scrubbing) return;
+    /* 电台播放页的进度条：直播按节目时段推算，回听按真实播放位置 */
+    if (RP) RP.syncTime(cur, dur);
     /* 直播没有总时长：时间位统一显示「直播中」，别出现 0:15/0:00 这种怪读数。
        手机端播放条没有副标题行，第二行留给当前节目名（没有节目就写直播中） */
     if (P.current && P.current.live) {
@@ -6154,6 +6164,7 @@
      这段等待在网盘库最明显（换链 + 302 + CDN 首包），之前界面完全没有反馈。 */
   let loadTimer = 0;
   function paintLoading(on) {
+    if (RP) RP.syncLoading(on);
     if (loadTimer) { clearTimeout(loadTimer); loadTimer = 0; }
     if (on) {
       loadTimer = setTimeout(function () {
@@ -6197,6 +6208,7 @@
       wakeUi();
       refs.vLoading.hidden = playing || !P.media.src;
     }
+    if (RP) RP.syncState(playing);
   }
 
   function paintRate(r) {
@@ -6222,6 +6234,7 @@
     if (refs.vVolNum) refs.vVolNum.textContent = n;
     refs.btnVol.innerHTML = ic;
     refs.vVol.innerHTML = ic;
+    if (RP) RP.syncVolume(v, muted);
   }
 
   function paintLoop(l) {
@@ -6233,9 +6246,11 @@
       refs.shmLoop.classList.toggle('on', l !== 'all');
       refs.shmLoop.title = '播放模式：' + P.loopLabel;
     }
+    if (RP) RP.syncLoop(l);
   }
 
   function paintSleep(left, mode) {
+    if (RP) RP.syncSleep(left || 0, mode || 0);
     const label = refs.shSleep.querySelector('span');
     const mBtn = refs.shmSleep;
     if (!mode) {
@@ -6254,6 +6269,7 @@
   function bindPlayer() {
     P.on('track', function (t, opt) {
       paintTrack(t);
+      if (RP) RP.syncTrack(t);
       syncAlbumPlayBtn();
       syncLocateFab();
       /* 用户主动点开视频集才展开播放页；启动恢复上次进度不弹。
@@ -6336,6 +6352,7 @@
       refs.pbSub.textContent = '选择一集开始收听';
       refs.pbKind.hidden = true;
       if (refs.pbLive) refs.pbLive.hidden = true;
+      if (RP) RP.stop();
       paintState(false);
       FM.viz.stop();
       applyPlayingState();
@@ -6343,12 +6360,12 @@
 
     refs.btnPlay.addEventListener('click', function () { P.toggle(); });
     refs.shPlay.addEventListener('click', function () { P.toggle(); });
-    refs.btnPrev.addEventListener('click', function () { P.prev(); });
-    refs.btnNext.addEventListener('click', function () { P.next(); });
+    refs.btnPrev.addEventListener('click', function () { stepPrevNext(-1); });
+    refs.btnNext.addEventListener('click', function () { stepPrevNext(1); });
     refs.btnBack15.addEventListener('click', function () { P.jumpBy(-15); });
     refs.btnFwd15.addEventListener('click', function () { P.jumpBy(15); });
-    refs.shPrev.addEventListener('click', function () { P.prev(); });
-    refs.shNext.addEventListener('click', function () { P.next(); });
+    refs.shPrev.addEventListener('click', function () { stepPrevNext(-1); });
+    refs.shNext.addEventListener('click', function () { stepPrevNext(1); });
     refs.shBack.addEventListener('click', function () { P.jumpBy(-15); });
     refs.shFwd.addEventListener('click', function () { P.jumpBy(15); });
     refs.btnVol.addEventListener('click', function () { P.toggleMute(); });
@@ -6367,6 +6384,8 @@
           if (P.openNative) P.openNative({ autoplay: false });
           return;
         }
+        /* 广播：进该台的独立播放页，正在播的回听/直播状态原样带过去 */
+        if (openCurrentRadioPage('top')) return;
         openSheet();
         /* 从播放条展开详情页时接着播，别一进去是暂停态 */
         if (!P.playing) P.toggle();
@@ -6377,7 +6396,10 @@
     refs.shFav.addEventListener('click', toggleFavOfCurrent);
     refs.shLoop.addEventListener('click', function () { P.cycleLoop(); toast('播放模式：' + P.loopLabel); });
 
-    refs.btnExpand.addEventListener('click', openSheet);
+    refs.btnExpand.addEventListener('click', function () {
+      if (openCurrentRadioPage('top')) return;
+      openSheet();
+    });
     refs.btnCollapse.addEventListener('click', closeSheet);
     refs.btnSheetQueue.addEventListener('click', function () {
       if (openProgramSheetOfCurrent()) return;
@@ -6615,7 +6637,25 @@
     go('#/album/' + t.albumId);
   }
 
+  /* 当前曲目是广播时：底栏左侧 / 展开键 / F 键都进该台的独立播放页，不再弹通用播放页。
+     已经在这个台的页面上就按 where 定位（top 回顶部，programs 滚到节目单），不重复渲染 */
+  function openCurrentRadioPage(where) {
+    const t = P.current;
+    if (!t || !t.radio || !RP) return false;
+    const st = radioStationOf(t);
+    if (!st || !st.id) return false;
+    if (state.view === 'radio' && state.radioId === String(st.id) && !state.q) {
+      if (where === 'top' && refs.view && refs.view.scrollTo) refs.view.scrollTo({ top: 0, behavior: 'smooth' });
+      else if (where === 'programs') RP.scrollToPrograms();
+      return true;
+    }
+    RP.openStation(st, { autoplay: false });
+    return true;
+  }
+
   function openSheet() {
+    /* 广播不走通用全屏播放页：统一进电台独立播放页 */
+    if (P.current && P.current.radio && openCurrentRadioPage()) return;
     /* 壳内视频由原生播放器负责，网页这层没有画面可展开：
        再打开只会得到一个空的黑页面，返回后还停在暂停态 */
     if (FM.android && P.kind === 'video') return;
@@ -6802,27 +6842,32 @@
       if (document.body.classList.contains('me-route')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (P.kind === 'video') wakeUi();
-      /* 直播没有进度/上下集概念（按钮也已隐藏），键盘别再触发 seek / 切集 / 倍速 */
+      /* 直播没有进度/快进/倍速概念；电台的上一档/下一档仍可用 N/P 或 Shift+←/→ 切节目队列 */
       const live = !!(P.current && P.current.live);
+      const radio = !!(P.current && P.current.radio);
       switch (e.key) {
         case ' ':
           e.preventDefault(); P.toggle(); break;
         case 'ArrowLeft':
+          if (e.shiftKey) { stepPrevNext(-1); break; }
           if (live) break;
-          if (e.shiftKey) { P.prev(); } else { e.preventDefault(); P.jumpBy(-15); }
+          e.preventDefault(); P.jumpBy(-15);
           break;
         case 'ArrowRight':
+          if (e.shiftKey) { stepPrevNext(1); break; }
           if (live) break;
-          if (e.shiftKey) { P.next(); } else { e.preventDefault(); P.jumpBy(15); }
+          e.preventDefault(); P.jumpBy(15);
           break;
         case 'ArrowUp':
           e.preventDefault(); P.setVolume(Math.min(1, P.media.volume + 0.05)); break;
         case 'ArrowDown':
           e.preventDefault(); P.setVolume(Math.max(0, P.media.volume - 0.05)); break;
-        case 'n': case 'N': if (!live) P.next(); break;
-        case 'p': case 'P': if (!live) P.prev(); break;
+        case 'n': case 'N': if (!live || radio) stepPrevNext(1); break;
+        case 'p': case 'P': if (!live || radio) stepPrevNext(-1); break;
         case 'm': case 'M': P.toggleMute(); break;
-        case 'f': case 'F': refs.sheet.classList.contains('open') ? closeSheet() : openSheet(); break;
+        case 'f': case 'F':
+          if (radio) { openCurrentRadioPage('top'); break; }
+          refs.sheet.classList.contains('open') ? closeSheet() : openSheet(); break;
         case '[': if (!live) { P.cycleRate(-1); toast('倍速 ' + P.rate + 'x'); } break;
         case ']': if (!live) { P.cycleRate(1); toast('倍速 ' + P.rate + 'x'); } break;
         case 'Escape':
@@ -8943,6 +8988,7 @@
   FM.ui = {
     init, renderAll, flushBootRender, paintTrack, syncMode, downloadsChanged,
     closeTopLayer,
+    backFallback,
     autoRescan, runScan, enterLib, switchLib, addLibFlow, needRescan, syncScanIfNewer,
     isLibSwitching: function () { return libSwitchDepth > 0; },
     openLibMenu, openLibDrawer, renderStat, renderWelcome, renderBrokenLib,

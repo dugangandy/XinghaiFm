@@ -68,7 +68,23 @@
       start: start,
       end: end,
       url: urls[0] || '',
-      urls: urls
+      urls: urls,
+      /* 节目封面与简介：切到回听时播放页拿它换图/补信息（接口没有就留空，前端退回台标） */
+      image: String(it.image || it.imageLong || '').trim(),
+      des: String(it.des || '').trim()
+    };
+  }
+
+  /* 节目精简信息跟曲目走：底栏/播放页切节目时不用再查一次节目单 */
+  function programMeta(p) {
+    if (!p) return null;
+    return {
+      id: String(p.id || ''),
+      name: String(p.name || ''),
+      start: Number(p.start) || 0,
+      end: Number(p.end) || 0,
+      image: String(p.image || ''),
+      des: String(p.des || '')
     };
   }
 
@@ -139,7 +155,8 @@
     };
   }
 
-  function liveTrack(st, urls) {
+  function liveTrack(st, urls, prog) {
+    const meta = programMeta(prog);
     return {
       id: 'radio:' + st.id,
       kind: 'audio',
@@ -152,6 +169,7 @@
       ext: '',
       albumId: '',
       station: stationMeta(st),
+      prog: meta,
       urls: urls && urls.length ? urls : st.ytUrls
     };
   }
@@ -164,11 +182,13 @@
       live: false,
       title: prog.name,
       sub: st.title,
-      image: st.image || '',
+      /* 回听有节目封面就先用节目封面，没有回退台标；底栏与电台页保持同一张图 */
+      image: prog.image || st.image || '',
       rel: '',
       ext: 'm4a',
       albumId: '',
       station: stationMeta(st),
+      prog: programMeta(prog),
       duration: Math.max(0, Math.round((prog.end - prog.start) / 1000)),
       directUrl: prog.url,
       urls: prog.urls
@@ -185,6 +205,25 @@
       list.unshift({ id: st.id, title: st.title, sub: st.sub || '', image: st.image || '', province: st.province || '', t: Date.now() });
       FM.store.write('radioRecent', list.slice(0, 20));
     } catch (e) {}
+  }
+
+  /* ── 关注电台：本地记住（和最近收听同一层级，不依赖账号体系） ── */
+  function follows() {
+    try {
+      const list = FM.store.read('radioFollows', []);
+      return Array.isArray(list) ? list.map(String) : [];
+    } catch (e) { return []; }
+  }
+  function isFollowed(id) { return follows().indexOf(String(id || '')) >= 0; }
+  function toggleFollow(id) {
+    const key = String(id || '');
+    if (!key) return false;
+    const list = follows();
+    const at = list.indexOf(key);
+    const next = at < 0;
+    if (next) list.unshift(key); else list.splice(at, 1);
+    try { FM.store.write('radioFollows', list); } catch (e) {}
+    return next;
   }
 
   /* ── HLS 直播：Chromium/WebView 解不了 m3u8，用 hls.js 走 MSE；
@@ -270,6 +309,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, programs, provinces, categories, resolveStream, liveTrack, backTrack, recent, pushRecent };
+  FM.ytradio = { stations, programs, provinces, categories, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();

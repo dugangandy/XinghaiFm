@@ -1,0 +1,1373 @@
+/* ── radiopage.js · 电台播放页（#/radio/<id>）─────────────────────────────
+ * 安卓壳 / 手机 WebView 的主场景：顶部导航（壳的顶栏）+ 电台信息 + 直播卡片 +
+ * 进度/控制/音量/模式 + 节目单 + 底部固定播放条；桌面端为左播放器 / 右节目单两栏。
+ *
+ * 播放仍归 FM.player：本模块只负责「这一页的 DOM 跟随播放器」以及把当天节目
+ * 排成可回听 / 直播的队列（上一档 / 下一档、底栏上一集 / 下一集都走同一队列）。
+ * 所有状态变化由 ui.js 的播放器事件转发进来，页面不自己存一份播放态。 */
+(function (FM) {
+  'use strict';
+  const U = FM.util, esc = U.escape, icon = U.icon, fmtT = U.fmtTime;
+  const P = FM.player;
+
+  const DAY_LABEL = ['今日节目', '昨日节目', '前日节目'];
+  const DAY_TAG = ['今天', '昨天', '前天'];
+  const PROG_TTL = 60 * 1000;
+  const mem = Object.create(null);       // 本次会话记住完整电台（含带时效的播放线路）
+  const progCache = Object.create(null); // 节目单短缓存：stid|date -> { t, list }
+
+  let ui = {
+    go: function (hash) { location.hash = hash; },
+    toast: function () {},
+    openMenu: null,
+    sleepMenu: null,
+    titleChanged: function () {}
+  };
+  let ctx = null;        // 当前挂载的电台播放页
+  let autoId = '';       // 从电台列表点进来时要自动起播的电台
+  let playSeq = 0;       // 连点 / 连续切台时只让最后一次起播生效
+
+  function configure(o) {
+    if (!o) return;
+    Object.keys(o).forEach(function (k) { if (typeof o[k] === 'function') ui[k] = o[k]; });
+  }
+
+  function $(sel) { return ctx && ctx.el ? ctx.el.querySelector(sel) : null; }
+  function pad2(n) { return ('0' + n).slice(-2); }
+  function fmtHM(ms) {
+    const d = new Date(Number(ms) || 0);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function fmtHMS(ms) {
+    const d = new Date(Number(ms) || 0);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function dateStr(off) {
+    const d = new Date(Date.now() - (off || 0) * 86400000);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function durText(ms) {
+    const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (sec <= 0) return '';
+    if (sec < 60) return '不足 1 分钟';
+    const m = Math.round(sec / 60);
+    if (m < 60) return m + ' 分钟';
+    const h = Math.floor(m / 60), r = m % 60;
+    return h + ' 小时' + (r ? ' ' + r + ' 分钟' : '');
+  }
+  function rangeText(p) {
+    if (!p || !(p.start > 0) || !(p.end > p.start)) return '';
+    return fmtHM(p.start) + '–' + fmtHM(p.end);
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : ''; }
+  function initialOf(st) {
+    const s = String((st && st.title) || '台').trim();
+    return s.slice(0, 2);
+  }
+
+  /* ── 电台元数据缓存：列表 / 最近收听 / 深链都从这里取 ── */
+  function cleanMeta(st) {
+    return {
+      id: String(st.id || ''),
+      title: String(st.title || ''),
+      sub: String(st.sub || ''),
+      image: String(st.image || ''),
+      province: String(st.province || '')
+    };
+  }
+  function knownAll() {
+    let all = null;
+    try { all = FM.store.read('radio.known', {}); } catch (e) {}
+    return all && typeof all === 'object' ? all : {};
+  }
+  function remember(st) {
+    if (!st || !st.id) return null;
+    const id = String(st.id);
+    const all = knownAll();
+    const prev = mem[id] || all[id] || {};
+    const merged = Object.assign({}, prev, st, { id: id });
+    if ((!st.ytUrls || !st.ytUrls.length) && prev.ytUrls && prev.ytUrls.length) merged.ytUrls = prev.ytUrls.slice();
+    mem[id] = merged;
+    all[id] = cleanMeta(merged);
+    const keys = Object.keys(all);
+    if (keys.length > 80) keys.slice(0, keys.length - 80).forEach(function (k) { delete all[k]; });
+    try { FM.store.write('radio.known', all); } catch (e) {}
+    return merged;
+  }
+  function known(id) {
+    const key = String(id || '');
+    if (!key) return null;
+    if (mem[key]) return mem[key];
+    const all = knownAll();
+    if (all[key]) { mem[key] = Object.assign({}, all[key]); return mem[key]; }
+    const hit = FM.ytradio.recent().filter(function (r) { return String(r.id) === key; })[0];
+    if (hit) { mem[key] = Object.assign({}, hit); return mem[key]; }
+    return null;
+  }
+  async function findStation(id) {
+    const key = String(id || '');
+    const hit = known(key);
+    if (hit) return hit;
+    const list = await FM.ytradio.stations({});
+    (list || []).forEach(remember);
+    return known(key);
+  }
+
+  /* ── 节目单 ── */
+  async function fetchPrograms(stid, off, force) {
+    const date = dateStr(off);
+    const key = String(stid) + '|' + date;
+    const c = progCache[key];
+    if (!force && c && Date.now() - c.t < PROG_TTL) return c.list.slice();
+    const list = await FM.ytradio.programs(String(stid), date);
+    const arr = list || [];
+    progCache[key] = { t: Date.now(), list: arr };
+    return arr.slice();
+  }
+  function onAirProgram(list, now) {
+    if (!list) return null;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (now >= p.start && now < p.end) return p;
+    }
+    return null;
+  }
+  function nearestProgram(list, now) {
+    if (!list || !list.length) return null;
+    const on = onAirProgram(list, now);
+    if (on) return on;
+    for (let i = 0; i < list.length; i++) if (list[i].start > now) return list[i];
+    return list[list.length - 1];
+  }
+  function stationOfTrack(t) {
+    if (!t || !t.radio) return null;
+    if (t.station && t.station.id) return t.station;
+    const sid = String(t.id || '').replace(/^radio:/, '').split(':')[0];
+    return {
+      id: sid,
+      title: t.live ? String(t.title || '') : String(t.sub || ''),
+      sub: t.live ? String(t.sub || '') : '',
+      image: t.image || '',
+      province: ''
+    };
+  }
+  function isActive(c) {
+    const t = P.current;
+    const st = stationOfTrack(t);
+    return !!(st && st.id === c.id);
+  }
+  function indexOfId(list, id) {
+    for (let i = 0; i < (list || []).length; i++) if (list[i].id === id) return i;
+    return -1;
+  }
+  function liveIdOf(st) { return 'radio:' + String(st.id); }
+  function backIdOf(st, p) { return 'radio:' + String(st.id) + ':' + String(p && p.id || ''); }
+  /* 直播曲目的 sub 用当天节目单里的当前节目名（比列表接口的 subtitle 更跟得上换档），
+     底栏副标题和电台页标题就来自同一份节目单 */
+  function liveItem(st, urls, prog) {
+    const t = FM.ytradio.liveTrack(st, urls, prog);
+    if (prog && prog.name) t.sub = '正在直播：' + prog.name;
+    return t;
+  }
+
+  /* 按播出顺序把一天的节目排成队列：可回听的过去节目 + 正在直播的当前节目（有线路时） */
+  function buildQueue(c, list, now, targetId, extraTrack) {
+    const st = c.station;
+    const urls = c.liveUrls || [];
+    const items = [];
+    (list || []).forEach(function (p) {
+      const onAir = now >= p.start && now < p.end;
+      const past = p.end <= now;
+      if (onAir) {
+        if (urls.length) items.push(liveItem(st, urls, p));
+      } else if (past && p.url) {
+        items.push(FM.ytradio.backTrack(st, p));
+      }
+    });
+    if (targetId && !items.some(function (t) { return t.id === targetId; })) {
+      if (targetId === liveIdOf(st)) {
+        const onAir = onAirProgram(list, now);
+        items.push(liveItem(st, urls, extraTrack || onAir || null));
+      } else if (extraTrack && extraTrack.id === targetId) {
+        items.push(extraTrack);
+      }
+    }
+    items.sort(function (a, b) {
+      return ((a.prog && Number(a.prog.start)) || 0) - ((b.prog && Number(b.prog.start)) || 0);
+    });
+    return items;
+  }
+
+  /* 页面打开时，如果正在播的就是这个台，把「只有一台」的队列补成当天节目队列 */
+  function attachCurrentToQueue(c) {
+    if (!c || c.dead) return;
+    const t = P.current;
+    if (!t || !t.radio) return;
+    const st = stationOfTrack(t);
+    if (!st || String(st.id) !== c.id) return;
+    if (!c.liveUrls || !c.liveUrls.length) {
+      c.liveUrls = (t.live && t.urls && t.urls.length) ? t.urls.slice() : ((c.station.ytUrls || []).slice());
+    }
+    const now = Date.now();
+    const targetId = t.id;
+    let q, idx;
+    if (t.live) {
+      q = buildQueue(c, c.today, now, targetId, t);
+      idx = indexOfId(q, targetId);
+      if (idx < 0) { q = [t]; idx = 0; }
+      /* 底栏副标题同步成节目单里的当前节目（列表接口的 subtitle 有时滞后一轮换档） */
+      if (q[idx] && t.live) {
+        if (q[idx].sub) t.sub = q[idx].sub;
+        if (q[idx].prog) t.prog = q[idx].prog;
+      }
+    } else {
+      const existing = P.queue || [];
+      if (existing.length > 1 && indexOfId(existing, targetId) >= 0) {
+        /* 弹层/回听入口已经排好的队列就别拆散 */
+        const allSame = existing.every(function (x) {
+          const s = stationOfTrack(x);
+          return s && String(s.id) === c.id;
+        });
+        if (allSame) { sync(c); return; }
+      }
+      const extra = FM.ytradio.backTrack(c.station, t.prog || {
+        id: String(t.id || '').split(':')[2] || 'p',
+        name: t.title, start: 0, end: 0, image: t.image, url: t.directUrl || ''
+      });
+      q = buildQueue(c, c.today, now, targetId, extra);
+      idx = indexOfId(q, targetId);
+      if (idx < 0) { q = [extra]; idx = 0; }
+    }
+    if (idx < 0) return;
+    const same = P.queue && P.queue.length === q.length && P.queue.every(function (x, i) { return x.id === q[i].id; }) && P.index === idx;
+    if (!same) {
+      P.replaceQueue(q, idx);
+      /* 队列补全不改当前曲目对象，手动把底栏副标题刷一次（不触发重新载入） */
+      if (t.live && FM.ui && typeof FM.ui.paintTrack === 'function') FM.ui.paintTrack(t);
+    }
+    sync(c);
+  }
+
+  /* ── 页面骨架 ── */
+  function pageHtml(st) {
+    const title = esc(st.title || '电台');
+    return '' +
+      '<div class="rpp-bg" aria-hidden="true"><i class="rpp-stars"></i><i class="rpp-glow g1"></i><i class="rpp-glow g2"></i><i class="rpp-glow g3"></i></div>' +
+      '<div class="rpp-layout">' +
+        '<section class="rpp-player" aria-label="电台播放">' +
+          '<div class="rpp-stage">' +
+            '<div class="rpp-topline">' +
+              '<span class="rpp-onair"><span class="rpp-onair-dot"></span><span id="rppOnairText">云听 · 在线电台</span></span>' +
+              '<button type="button" class="rpp-share" data-rpp="share" title="分享电台" aria-label="分享电台">' + icon('share') + '</button>' +
+            '</div>' +
+            '<div class="rpp-cover-wrap">' +
+              '<i class="rpp-cover-halo" aria-hidden="true"></i>' +
+              '<div class="rpp-cover" id="rppCover"><img id="rppCoverImg" alt="" decoding="async" hidden><span class="rpp-cover-fb" id="rppCoverFb">' + esc(initialOf(st)) + '</span></div>' +
+            '</div>' +
+            '<div class="rpp-headline">' +
+              '<h2 class="rpp-program" id="rppProgram">正在加载…</h2>' +
+              '<div class="rpp-time" id="rppTime"></div>' +
+              '<div class="rpp-stationrow">' +
+                '<div class="rpp-stationbox">' +
+                  '<h1 class="rpp-station" id="rppStation"><span id="rppStationName">' + title + '</span>' + icon('chevron') + '</h1>' +
+                  '<div class="rpp-host" id="rppHost">' + icon('mic') + '<span id="rppHostText"></span></div>' +
+                '</div>' +
+                '<button type="button" class="rpp-followbtn sm" data-rpp="follow" id="rppFollowHero">' + icon('plus') + '<span>关注</span></button>' +
+              '</div>' +
+              '<div class="rpp-tags" id="rppTags"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rpp-livecard" id="rppLiveCard" role="button" tabindex="0" aria-label="切换到直播">' +
+            '<div class="rpp-live-thumb" id="rppLiveThumb"><img id="rppLiveImg" alt="" hidden><span class="rpp-live-fb" aria-hidden="true">' + icon('radio') + '</span><span class="rpp-live-badge" id="rppLiveBadge">LIVE</span></div>' +
+            '<div class="rpp-live-meta"><div class="rpp-live-title" id="rppLiveTitle">直播电台</div><div class="rpp-live-sub" id="rppLiveSub">正在加载节目…</div></div>' +
+            '<span class="rpp-live-btn" id="rppLiveBtn">收听直播</span>' +
+          '</div>' +
+          '<div class="rpp-progress">' +
+            '<div class="rpp-scrub live" id="rppScrub" role="slider" aria-label="播放进度" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+              '<div class="rpp-track"><div class="rpp-fill"></div></div>' +
+              '<svg class="rpp-wave" viewBox="0 0 84 20" aria-hidden="true"><path d="M1 10c3.5-7 7-7 10.5 0s7 7 10.5 0 7-7 10.5 0 7 7 10.5 0 7-7 10.5 0 7 7 10.5 0 7-7 10.5 0 7 7 10.5 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>' +
+              '<div class="rpp-tip" id="rppTip">--:--</div>' +
+            '</div>' +
+            '<div class="rpp-times"><span id="rppStart">--:--:--</span><span id="rppEnd">--:--:--</span></div>' +
+          '</div>' +
+          '<div class="rpp-controls">' +
+            '<button type="button" class="rpp-ctl" id="rppFav" title="关注电台" aria-label="关注电台">' + icon('star') + '</button>' +
+            '<button type="button" class="rpp-ctl lg" id="rppPrev" title="上一档节目" aria-label="上一档节目">' + icon('prev') + '</button>' +
+            '<button type="button" class="rpp-play" id="rppPlay" title="播放 / 暂停" aria-label="播放">' + icon('play') + '</button>' +
+            '<button type="button" class="rpp-ctl lg" id="rppNext" title="下一档节目" aria-label="下一档节目">' + icon('next') + '</button>' +
+            '<button type="button" class="rpp-ctl" id="rppMore" title="更多设置" aria-label="更多设置">' + icon('settings') + '</button>' +
+          '</div>' +
+          '<div class="rpp-utility">' +
+            '<div class="rpp-vol">' +
+              '<button type="button" id="rppVolBtn" title="静音" aria-label="静音">' + icon('volume') + '</button>' +
+              '<div class="rpp-vol-track" id="rppVol" role="slider" aria-label="音量" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="rpp-vol-fill"></div><div class="rpp-vol-knob"></div></div>' +
+              '<span class="rpp-vol-num" id="rppVolNum">100</span>' +
+            '</div>' +
+            '<button type="button" class="rpp-mode" id="rppMode" title="播放模式"><span id="rppModeIcon"></span><span id="rppModeText">列表循环</span></button>' +
+          '</div>' +
+          '<div class="rpp-actionbar">' +
+            '<button type="button" class="rpp-act" data-rpp="programs">' + icon('calendar') + '<span>节目单</span></button>' +
+            '<button type="button" class="rpp-act-center" data-rpp="follow" id="rppFollowMain">' + icon('plus') + '<span>关注</span></button>' +
+            '<button type="button" class="rpp-act" data-rpp="switch">' + icon('swap') + '<span>换台</span></button>' +
+          '</div>' +
+        '</section>' +
+        '<section class="rpp-programs" id="rppPrograms" aria-label="节目列表">' +
+          '<header class="rpp-proghead">' +
+            '<div><div class="rpp-kicker">PROGRAMS · 节目单</div><h2 id="rppProgTitle">今日节目</h2></div>' +
+            '<div class="rpp-days" role="tablist" aria-label="选择日期">' +
+              '<button type="button" class="rpp-day on" data-off="0" role="tab" aria-selected="true">今天</button>' +
+              '<button type="button" class="rpp-day" data-off="1" role="tab" aria-selected="false">昨天</button>' +
+              '<button type="button" class="rpp-day" data-off="2" role="tab" aria-selected="false">前天</button>' +
+            '</div>' +
+          '</header>' +
+          '<div class="rpp-progsub" id="rppProgSub"></div>' +
+          '<div class="rpp-proglist" id="rppProgList"><div class="rpp-loading"><i></i><span>正在加载节目单…</span></div></div>' +
+        '</section>' +
+      '</div>';
+  }
+
+  function missingHtml(id) {
+    return '' +
+      '<div class="rpp-bg" aria-hidden="true"><i class="rpp-stars"></i><i class="rpp-glow g1"></i><i class="rpp-glow g2"></i><i class="rpp-glow g3"></i></div>' +
+      '<div class="rpp-missing">' +
+        '<div class="rpp-missing-art">' + icon('radio') + '</div>' +
+        '<h2>未找到这个电台</h2>' +
+        '<p>电台可能已下线，或这个链接已经失效。</p>' +
+        '<div class="rpp-missing-acts">' +
+          '<button type="button" class="rpp-missing-btn primary" data-rpp="retry-station" data-id="' + esc(id) + '">重新加载</button>' +
+          '<button type="button" class="rpp-missing-btn" data-rpp="back-list">返回广播</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  /* ── 图片：加载前隐藏、失败退回台标/首字，切换节目时做一次轻微的淡入 ── */
+  function paintCover(url, isProgram, fallbackText) {
+    const box = $('#rppCover'), img = $('#rppCoverImg'), fb = $('#rppCoverFb');
+    if (!box || !img) return;
+    const next = safeUrl(url);
+    const changed = ctx.coverUrl !== next;
+    ctx.coverUrl = next;
+    box.classList.toggle('is-program', !!isProgram);
+    if (fb) fb.textContent = fallbackText || '';
+    if (!next) {
+      img.hidden = true;
+      img.onload = img.onerror = null;
+      img.removeAttribute('src');
+      box.classList.remove('has-img');
+    } else {
+      if (img.getAttribute('src') !== next) {
+        img.hidden = true;
+        img.onload = function () {
+          if (!ctx || ctx.dead) return;
+          if (img.getAttribute('src') !== next) return;
+          img.hidden = false;
+          box.classList.add('has-img');
+        };
+        img.onerror = function () {
+          if (img.getAttribute('src') !== next) return;
+          img.hidden = true;
+          box.classList.remove('has-img');
+        };
+        img.src = next;
+      } else if (img.complete && img.naturalWidth > 0) {
+        img.hidden = false;
+        box.classList.add('has-img');
+      }
+    }
+    if (changed) {
+      box.classList.remove('is-swap');
+      void box.offsetWidth;
+      box.classList.add('is-swap');
+    }
+  }
+  function paintThumb(url) {
+    const img = $('#rppLiveImg'), thumb = $('#rppLiveThumb');
+    if (!img || !thumb) return;
+    const next = safeUrl(url);
+    if (!next) {
+      img.hidden = true;
+      img.onload = img.onerror = null;
+      img.removeAttribute('src');
+      thumb.classList.remove('has-img');
+      return;
+    }
+    if (img.getAttribute('src') !== next) {
+      img.hidden = true;
+      img.onload = function () {
+        if (img.getAttribute('src') !== next) return;
+        img.hidden = false;
+        thumb.classList.add('has-img');
+      };
+      img.onerror = function () {
+        if (img.getAttribute('src') !== next) return;
+        img.hidden = true;
+        thumb.classList.remove('has-img');
+      };
+      img.src = next;
+    } else if (img.complete && img.naturalWidth > 0) {
+      img.hidden = false;
+      thumb.classList.add('has-img');
+    }
+  }
+
+  /* ── 关注 / 音量 / 模式 / 定时（局部刷新） ── */
+  function applyFollow() {
+    if (!ctx) return;
+    const on = FM.ytradio.isFollowed(ctx.id);
+    const fav = $('#rppFav');
+    if (fav) {
+      fav.innerHTML = icon(on ? 'star-fill' : 'star');
+      fav.classList.toggle('on', on);
+      fav.title = on ? '取消关注电台' : '关注电台';
+      fav.setAttribute('aria-label', fav.title);
+      fav.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const hero = $('#rppFollowHero');
+    if (hero) {
+      hero.innerHTML = icon(on ? 'check' : 'plus') + '<span>' + (on ? '已关注' : '关注') + '</span>';
+      hero.classList.toggle('on', on);
+      hero.title = on ? '已关注，点击取消' : '关注这个电台';
+    }
+    const main = $('#rppFollowMain');
+    if (main) {
+      main.innerHTML = icon(on ? 'check' : 'plus') + '<span>' + (on ? '已关注' : '关注') + '</span>';
+      main.classList.toggle('on', on);
+      main.title = on ? '已关注，点击取消' : '关注这个电台';
+    }
+  }
+
+  function applyVolume(v, muted) {
+    const vol = $('#rppVol');
+    if (!vol) return;
+    const n = Math.round((muted ? 0 : (Number(v) || 0)) * 100);
+    vol.style.setProperty('--p', n + '%');
+    vol.setAttribute('aria-valuenow', String(n));
+    const num = $('#rppVolNum');
+    if (num) num.textContent = String(n);
+    const btn = $('#rppVolBtn');
+    if (btn) {
+      btn.innerHTML = icon(muted || n === 0 ? 'mute' : 'volume');
+      btn.title = muted ? '取消静音' : '静音';
+      btn.setAttribute('aria-label', btn.title);
+    }
+  }
+
+  function applyLoop(l) {
+    const btn = $('#rppMode');
+    if (!btn) return;
+    const ic = $('#rppModeIcon'), txt = $('#rppModeText');
+    if (ic) ic.innerHTML = icon(P.loopIcon);
+    if (txt) txt.textContent = P.loopLabel;
+    btn.title = '播放模式：' + P.loopLabel + '（点击切换）';
+    btn.classList.toggle('on', l !== 'all');
+  }
+
+  function applySleepTag(left, mode) {
+    const tag = $('#rppTagSleep');
+    if (!tag) return;
+    tag.classList.toggle('on', !!mode);
+    if (!mode) { tag.textContent = '定时'; tag.title = '定时关闭'; return; }
+    const min = Math.max(1, Math.ceil((left || 0) / 60000));
+    tag.textContent = '定时中';
+    tag.title = mode === 'chapter' ? '本档播完暂停' : min + ' 分钟后关闭';
+  }
+
+  /* ── 节目单渲染 ── */
+  function rowHtml(p, i, now) {
+    const onAir = now >= p.start && now < p.end;
+    const past = p.end <= now;
+    const playable = onAir || (past && !!p.url);
+    const badge = onAir
+      ? '<span class="rpp-prog-badge live"><i></i>直播中</span>'
+      : (past
+        ? (p.url ? '<span class="rpp-prog-badge back">回听</span>' : '<span class="rpp-prog-badge none">无回听</span>')
+        : '<span class="rpp-prog-badge todo">未播</span>');
+    const dur = durText(p.end - p.start);
+    const meta = '<span>' + rangeText(p) + '</span>' + (dur ? '<i class="dot"></i><span class="dur">' + icon('clock') + esc(dur) + '</span>' : '');
+    return '<button type="button" class="rpp-prog' + (onAir ? ' on-air' : '') + (past ? ' past' : ' future') + (playable ? '' : ' off') + '"' +
+      ' data-i="' + i + '" data-pid="' + esc(p.id) + '"' + (playable ? '' : ' data-off="1" aria-disabled="true"') + '>' +
+      '<span class="rpp-prog-eq" aria-hidden="true"><i></i><i></i><i></i></span>' +
+      '<span class="rpp-prog-main">' +
+        '<span class="rpp-prog-name">' + esc(p.name) + '</span>' +
+        '<span class="rpp-prog-meta">' + meta + '</span>' +
+      '</span>' +
+      badge +
+    '</button>';
+  }
+
+  function renderPrograms(c) {
+    const host = c.el.querySelector('#rppProgList');
+    const title = c.el.querySelector('#rppProgTitle');
+    const sub = c.el.querySelector('#rppProgSub');
+    if (!host) return;
+    if (title) title.textContent = DAY_LABEL[c.dayOff] || '节目单';
+    c.el.querySelectorAll('.rpp-day').forEach(function (b) {
+      const on = Number(b.dataset.off) === c.dayOff;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const now = Date.now();
+    if (!c.list.length) {
+      host.innerHTML = '<div class="rpp-empty">' + icon('calendar') + '<span>' + (DAY_TAG[c.dayOff] || '这一天') + '没有节目单</span></div>';
+      if (sub) sub.textContent = '';
+      return;
+    }
+    if (sub) {
+      const onAir = c.dayOff === 0 ? onAirProgram(c.today, now) : null;
+      sub.innerHTML = '<span>' + (DAY_TAG[c.dayOff] || '') + ' · 共 ' + c.list.length + ' 档</span>' +
+        (onAir ? '<i class="dot"></i><span class="live">正在直播《' + esc(onAir.name) + '》</span>' : '');
+    }
+    host.innerHTML = c.list.map(function (p, i) { return rowHtml(p, i, now); }).join('');
+    syncRows(c);
+    /* 节目列表在卡片内自己滚：首屏（或换日期后）把正在直播 / 正在回听的那一行滚进列表可视区，
+       不把整页滚走；列表末尾不补空位，避免当前节目在末尾时面板下方出现大片空白 */
+    if (!c.rowsScrolled) {
+      const row = host.querySelector('.rpp-prog.on-air, .rpp-prog.playing');
+      if (row && host.scrollHeight > host.clientHeight + 4) {
+        const top = row.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop;
+        host.scrollTop = Math.min(host.scrollHeight - host.clientHeight, Math.max(0, top - 6));
+      } else {
+        host.scrollTop = 0;
+      }
+      c.rowsScrolled = true;
+    }
+  }
+
+  function syncRows(c) {
+    if (!c || c.dead || !c.el) return;
+    const t = P.current;
+    const active = isActive(c);
+    const now = Date.now();
+    c.el.querySelectorAll('.rpp-prog').forEach(function (row) {
+      const p = c.list[Number(row.dataset.i)];
+      if (!p) return;
+      const onAir = now >= p.start && now < p.end;
+      const playing = !!(active && t && ((t.live && onAir) || (!t.live && t.prog && String(t.prog.id) === String(p.id))));
+      row.classList.toggle('on-air', onAir);
+      row.classList.toggle('playing', playing);
+    });
+  }
+
+  function paintFollowStates() {
+    applyFollow();
+  }
+
+  /* ── 进度条 ── */
+  function paintProgress(c) {
+    c = c || ctx;
+    if (!c || c.dead) return;
+    const scrub = $('#rppScrub'), tip = $('#rppTip'), startEl = $('#rppStart'), endEl = $('#rppEnd');
+    if (!scrub) return;
+    /* 拖动中填充/时间由 preview() 接管，别让每秒的 tick / time 事件把手指位置覆盖回去 */
+    if (scrub.classList.contains('dragging')) return;
+    const t = P.current;
+    const active = isActive(c);
+    const isBack = !!(active && t && !t.live);
+    let pct = 0, tipText = '--:--', sTxt = '--:--:--', eTxt = '--:--:--';
+    if (isBack) {
+      const d = (P.loaded && P.media && isFinite(P.media.duration) && P.media.duration > 0) ? P.media.duration : 0;
+      const dur = d || Number(t.duration) || (t.prog && t.prog.end > t.prog.start ? (t.prog.end - t.prog.start) / 1000 : 0) || 0;
+      const pos = P.loaded ? clamp(Number(P.media.currentTime) || 0, 0, dur || Infinity) : 0;
+      pct = dur > 0 ? clamp(pos / dur * 100, 0, 100) : 0;
+      tipText = fmtT(pos);
+      sTxt = fmtT(0);
+      eTxt = dur > 0 ? fmtT(dur) : '--:--';
+      scrub.classList.remove('live');
+      scrub.classList.add('seekable');
+    } else {
+      scrub.classList.add('live');
+      scrub.classList.remove('seekable');
+      const now = Date.now();
+      const onAir = onAirProgram(c.today, now);
+      tipText = fmtHMS(now);
+      if (onAir && onAir.end > onAir.start) {
+        pct = clamp((now - onAir.start) / (onAir.end - onAir.start) * 100, 0, 100);
+        sTxt = fmtHMS(onAir.start);
+        eTxt = fmtHMS(onAir.end);
+      } else {
+        pct = 100;
+        sTxt = '直播中';
+        eTxt = '直播中';
+      }
+    }
+    scrub.style.setProperty('--p', pct.toFixed(2) + '%');
+    scrub.style.setProperty('--tipx', clamp(pct, 8, 92).toFixed(2) + '%');
+    scrub.setAttribute('aria-valuenow', String(Math.round(pct)));
+    scrub.setAttribute('aria-valuetext', tipText);
+    if (tip) tip.textContent = tipText;
+    if (startEl) startEl.textContent = sTxt;
+    if (endEl) endEl.textContent = eTxt;
+  }
+
+  /* ── 主同步：把当前曲目 / 当天的直播节目映射到页面所有区块 ── */
+  function sync(c) {
+    c = c || ctx;
+    if (!c || c.dead || !c.el) return;
+    const st = c.station;
+    const now = Date.now();
+    const t = P.current;
+    const active = isActive(c);
+    const activeLive = !!(active && t && t.live);
+    const activeBack = !!(active && t && !t.live);
+    const onAir = onAirProgram(c.today, now);
+    /* 不要在此处更新 c.onAirId：它由 tick 用于「换档」检测，
+       若 sync 提前更新，恰逢换档时会让 tick 漏掉一次换档处理 */
+
+    /* 当前展示的节目：回听中是正在回听的那一档，其余时候跟着当天节目单走 */
+    const fallbackLive = activeLive ? {
+      id: '', name: (t.prog && t.prog.name) || radioLiveSub(t), start: t.prog ? t.prog.start : 0, end: t.prog ? t.prog.end : 0,
+      image: (t.prog && t.prog.image) || '', des: (t.prog && t.prog.des) || ''
+    } : null;
+    const nearest = nearestProgram(c.today, now);
+    let shown, mode;
+    if (activeBack) {
+      shown = t.prog || { id: '', name: t.title || '节目回听', start: 0, end: 0, image: '', des: '' };
+      mode = 'back';
+    } else if (onAir) {
+      shown = onAir;
+      mode = 'live';
+    } else if (fallbackLive) {
+      shown = fallbackLive;
+      mode = 'live';
+    } else if (nearest && nearest.start > now) {
+      shown = nearest;
+      mode = 'upcoming';
+    } else if (nearest) {
+      shown = nearest;
+      mode = 'idle';
+    } else {
+      shown = { id: '', name: st.sub || st.title || '电台', start: 0, end: 0, image: '', des: '' };
+      mode = 'idle';
+    }
+
+    /* 电台名称 / 主播信息 */
+    const nameEl = $('#rppStationName');
+    if (nameEl) nameEl.textContent = st.title || '电台';
+    const hostEl = $('#rppHostText');
+    if (hostEl) {
+      hostEl.textContent = (st.province ? '地方台官方主播' : '国家台官方主播') + ' · ' + (st.province ? '地方电台' : '24 小时直播');
+    }
+
+    /* 顶行状态 */
+    const top = $('#rppOnairText');
+    if (top) {
+      top.textContent = mode === 'live' ? '云听 · 正在直播' : mode === 'back' ? '云听 · 节目回听' : mode === 'upcoming' ? '云听 · 即将播出' : '云听 · 在线电台';
+    }
+    const dot = $('#rppOnairText') && $('#rppOnairText').parentNode && $('#rppOnairText').parentNode.querySelector('.rpp-onair-dot');
+    if (dot) dot.classList.toggle('off', mode !== 'live');
+
+    /* 封面：回听优先节目图，其余用台标（直播/未播时台标就是设计稿里的大白圆） */
+    const progCover = activeBack && safeUrl(shown.image) ? shown.image : '';
+    const cover = progCover || safeUrl(st.image);
+    paintCover(cover, !!progCover, initialOf(st));
+
+    /* 节目名 / 时间 / 标签 */
+    const progEl = $('#rppProgram');
+    if (progEl) {
+      progEl.textContent = shown.name || '暂无节目';
+      progEl.title = shown.name || '';
+    }
+    const timeEl = $('#rppTime');
+    if (timeEl) {
+      const range = rangeText(shown);
+      const dur = shown.end > shown.start ? durText(shown.end - shown.start) : '';
+      if (range) timeEl.textContent = range + (dur ? ' · 时长 ' + dur : '');
+      else if (mode === 'live') timeEl.textContent = '正在直播 · 24 小时不间断';
+      else if (mode === 'back' && t && t.duration) timeEl.textContent = '节目回听 · 时长 ' + durText(t.duration * 1000);
+      else timeEl.textContent = st.sub || '暂无节目单信息';
+    }
+    const tags = $('#rppTags');
+    if (tags) {
+      const first = mode === 'live' ? '<span class="rpp-tag live">直播</span>'
+        : mode === 'back' ? '<span class="rpp-tag back">回听</span>'
+          : mode === 'upcoming' ? '<span class="rpp-tag">即将播出</span>'
+            : '<span class="rpp-tag">电台</span>';
+      tags.innerHTML = first + '<span class="rpp-tag">标准</span>' +
+        '<button type="button" class="rpp-tag rpp-tag-btn" id="rppTagSleep" data-rpp="sleep" title="定时关闭">定时</button>';
+      applySleepTag(P.sleepLeft, P.sleepMode);
+    }
+
+    /* 直播卡片：平时是「收听直播」，回听中变成「回到直播」 */
+    const card = $('#rppLiveCard');
+    if (card) {
+      card.classList.toggle('is-back', mode === 'back');
+      card.classList.toggle('is-live', activeLive);
+      card.classList.toggle('is-playing', !!(active && P.playing));
+      const titleEl = $('#rppLiveTitle'), subEl = $('#rppLiveSub'), btnEl = $('#rppLiveBtn'), badge = $('#rppLiveBadge');
+      if (mode === 'back') {
+        paintThumb(shown.image || st.image);
+        if (badge) { badge.textContent = '回听'; badge.className = 'rpp-live-badge back'; }
+        if (titleEl) titleEl.textContent = '回听中 · ' + (shown.name || (t && t.title) || '节目回听');
+        if (subEl) subEl.textContent = (rangeText(shown) ? rangeText(shown) : '节目回听') + (shown.end > shown.start ? ' · ' + durText(shown.end - shown.start) : '');
+        if (btnEl) btnEl.textContent = '回到直播';
+        card.setAttribute('aria-label', '回到直播');
+      } else {
+        paintThumb((onAir && onAir.image) || st.image);
+        if (badge) { badge.textContent = 'LIVE'; badge.className = 'rpp-live-badge'; }
+        if (titleEl) titleEl.textContent = '直播电台';
+        if (subEl) {
+          subEl.textContent = onAir
+            ? onAir.name + ' · ' + rangeText(onAir)
+            : (st.sub || '24 小时不间断直播');
+        }
+        if (btnEl) btnEl.textContent = activeLive ? '直播中' : '收听直播';
+        card.setAttribute('aria-label', activeLive ? '正在收听直播' : '收听直播');
+      }
+    }
+
+    /* 播放 / 上下档状态 */
+    paintControls(c);
+    paintProgress(c);
+    syncRows(c);
+    applyFollow();
+    applyVolume(P.volume, P.muted);
+    applyLoop(P.loop);
+  }
+
+  function radioLiveSub(t) {
+    const raw = String((t && t.sub) || '').trim();
+    if (!raw) return '直播中';
+    if (raw.indexOf('正在直播') === 0) return raw.replace(/^正在直播[：:]\s*/, '').trim() || '直播中';
+    return raw;
+  }
+
+  function paintControls(c) {
+    if (!c || c.dead) return;
+    const t = P.current;
+    const active = isActive(c);
+    const playing = !!(active && P.playing);
+    const playBtn = $('#rppPlay');
+    if (playBtn) {
+      playBtn.innerHTML = icon(playing ? 'pause' : 'play');
+      playBtn.classList.toggle('playing', playing);
+      playBtn.classList.toggle('is-loading', !!c.loading);
+      playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+      playBtn.title = playing ? '暂停' : '播放';
+    }
+    const liveBtn = $('#rppLiveBtn');
+    if (liveBtn) liveBtn.classList.toggle('playing', playing && active && !!(t && t.live));
+    const prev = $('#rppPrev'), next = $('#rppNext');
+    const canNav = active && t && t.radio;
+    const hasPrev = !!(canNav && P.index > 0);
+    const hasNext = !!(canNav && P.index < P.queue.length - 1);
+    if (prev) {
+      prev.disabled = !hasPrev;
+      prev.title = hasPrev ? '上一档节目' : '已经是第一个节目';
+      prev.setAttribute('aria-label', prev.title);
+    }
+    if (next) {
+      next.disabled = !hasNext;
+      next.title = hasNext ? '下一档节目' : '已经是最后一个节目';
+      next.setAttribute('aria-label', next.title);
+    }
+  }
+
+  /* ── 起播 / 切档 ── */
+  async function playLive(st, opts) {
+    const o = opts || {};
+    if (!st || !st.id) return false;
+    const seq = ++playSeq;
+    const sid = String(st.id);
+    const cur = P.current, m = P.media;
+    /* 同台且媒体还在（在播 / 暂停 / 缓冲）：直接恢复；上次全线路失败时 src 已空，走下面重取 */
+    if (!o.force && cur && cur.id === liveIdOf(st) && m && m.src && !m.error) {
+      P.play();
+      if (ctx && ctx.id === sid && !ctx.dead) {
+        ctx.liveUrls = (cur.urls && cur.urls.length) ? cur.urls.slice() : ctx.liveUrls;
+        attachCurrentToQueue(ctx);
+      }
+      return true;
+    }
+    let live = remember(st) || Object.assign({}, st, { id: sid });
+    /* 开播前现取一次台信息，线路 key 过期时能换新的；已有线路且不是强制刷新时不额外打接口 */
+    if (o.fresh || !live.ytUrls || !live.ytUrls.length) {
+      try {
+        const list = await FM.ytradio.stations(live.province ? { provinceCode: live.province } : {});
+        (list || []).forEach(remember);
+        const hit = known(sid);
+        if (hit) {
+          hit.province = hit.province || live.province || '';
+          hit.sub = hit.sub || live.sub || '';
+          hit.image = hit.image || live.image || '';
+          live = hit;
+        }
+      } catch (e) {}
+    }
+    if (seq !== playSeq) return false;
+    let urls = [];
+    try { urls = await FM.ytradio.resolveStream(live); } catch (e) { urls = []; }
+    if (seq !== playSeq) return false;
+    let allUrls = urls && urls.length ? urls.slice() : (live.ytUrls || []).slice();
+    /* 刷新线路拿不到时用刚拿到的原线路兜底（refresh 失败不把可用线路丢掉） */
+    if (!allUrls.length && st.ytUrls && st.ytUrls.length) allUrls = st.ytUrls.slice();
+    if (!allUrls.length) { ui.toast('该台暂不可播，请稍后再试', 'warn'); return false; }
+    live.ytUrls = allUrls;
+    remember(live);
+    FM.ytradio.pushRecent(live);
+
+    if (ctx && ctx.id === sid && !ctx.dead) {
+      ctx.station = Object.assign({}, ctx.station, live, { province: live.province || ctx.station.province || '' });
+      ctx.liveUrls = allUrls;
+      const now = Date.now();
+      const prog = o.prog || onAirProgram(ctx.today, now);
+      const q = buildQueue(ctx, ctx.today, now, liveIdOf(ctx.station), liveItem(ctx.station, allUrls, prog));
+      let idx = indexOfId(q, liveIdOf(ctx.station));
+      if (idx < 0) {
+        q.unshift(liveItem(ctx.station, allUrls, prog));
+        idx = 0;
+      }
+      P.setQueue(q, idx, { autoplay: true });
+      sync(ctx);
+    } else {
+      P.setQueue([liveItem(live, allUrls, o.prog || null)], 0, { autoplay: true });
+    }
+    return true;
+  }
+
+  function playBack(st, prog) {
+    if (!prog || !prog.url) { ui.toast('该节目暂无回听', 'warn'); return false; }
+    const sid = String(st.id || '');
+    const entry = remember(st) || st;
+    if (ctx && ctx.id === sid && !ctx.dead) {
+      const now = Date.now();
+      const targetId = backIdOf(ctx.station, prog);
+      const extra = FM.ytradio.backTrack(ctx.station, prog);
+      const lists = [ctx.dayOff === 0 ? ctx.today : (ctx.list || []), ctx.today];
+      let q = null, idx = -1;
+      for (let i = 0; i < lists.length && idx < 0; i++) {
+        const list = lists[i];
+        if (!list || !list.length) continue;
+        const cand = buildQueue(ctx, list, now, targetId, extra);
+        const at = indexOfId(cand, targetId);
+        if (at >= 0) { q = cand; idx = at; }
+      }
+      if (idx < 0) { q = [extra]; idx = 0; }
+      P.setQueue(q, idx, { autoplay: true });
+      sync(ctx);
+      return true;
+    }
+    P.setQueue([FM.ytradio.backTrack(entry, prog)], 0, { autoplay: true });
+    return true;
+  }
+
+  /* 上一档 / 下一档：直接换队列下标，不触发 P.prev 的「回本条开头」、也不受随机模式影响 */
+  function step(dir) {
+    const t = P.current;
+    if (!t || !t.radio) return false;
+    const q = P.queue || [];
+    const n = P.index + dir;
+    if (n < 0) { ui.toast('已经是第一个节目', 'warn'); return false; }
+    if (n >= q.length) { ui.toast('已经是最后一个节目', 'warn'); return false; }
+    P.setQueue(q, n, { autoplay: true });
+    return true;
+  }
+
+  function togglePlay() {
+    if (!ctx || ctx.dead) return;
+    const c = ctx;
+    const active = isActive(c);
+    const t = P.current;
+    if (active && t) {
+      if (P.media && P.media.src) {
+        P.toggle();
+      } else if (t.live) {
+        playLive(c.station, { fresh: true });
+      } else if (t.directUrl) {
+        P.setQueue(P.queue && P.queue.length ? P.queue : [t], P.index, { autoplay: true });
+      } else {
+        playLive(c.station, {});
+      }
+      return;
+    }
+    /* 当前放的是别的台 / 有声书：点这个电台的播放键就从直播起播 */
+    startLiveFromPage();
+  }
+
+  async function startLiveFromPage(opts) {
+    if (!ctx || ctx.dead) return;
+    const c = ctx;
+    const o = opts || {};
+    c.starting = true;
+    c.loading = true;
+    paintControls(c);
+    try {
+      await playLive(c.station, { fresh: !!o.fresh, prog: o.prog || null });
+    } finally {
+      if (ctx === c && !c.dead) {
+        c.starting = false;
+        c.loading = false;
+        sync(c);
+      }
+    }
+  }
+
+  function playRow(p) {
+    if (!ctx || ctx.dead || !p) return;
+    const now = Date.now();
+    const onAir = now >= p.start && now < p.end;
+    if (onAir) { startLiveFromPage({ fresh: true, prog: p }); return; }
+    if (p.end > now) { ui.toast('该节目尚未播出', 'warn'); return; }
+    if (!p.url) { ui.toast('该节目暂无回听', 'warn'); return; }
+    playBack(ctx.station, p);
+  }
+
+  /* ── 节目单加载 ── */
+  async function loadDay(c, off, opts) {
+    const o = opts || {};
+    const seq = ++c.listSeq;
+    const dayChanged = c.dayOff !== off;
+    c.dayOff = off;
+    if (dayChanged) c.rowsScrolled = false;
+    const list = c.el.querySelector('#rppProgList');
+    const title = c.el.querySelector('#rppProgTitle');
+    if (title) title.textContent = DAY_LABEL[off] || '节目单';
+    c.el.querySelectorAll('.rpp-day').forEach(function (b) {
+      const on = Number(b.dataset.off) === off;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const cached = progCache[String(c.id) + '|' + dateStr(off)];
+    if (!cached && !o.keep && list) {
+      list.innerHTML = '<div class="rpp-loading"><i></i><span>正在加载节目单…</span></div>';
+    }
+    let arr;
+    try {
+      arr = await fetchPrograms(c.id, off, !!o.force);
+    } catch (e) {
+      if (c.dead || seq !== c.listSeq) return;
+      if (off === 0 && !c.today.length) c.today = [];
+      if (list) {
+        list.innerHTML = '<div class="rpp-empty err">' + icon('radio') + '<span>节目单加载失败：' + esc(e && e.message || '网络异常') + '</span>' +
+          '<button type="button" class="rpp-retry" data-rpp="retry-list">重试</button></div>';
+      }
+      return;
+    }
+    if (c.dead || seq !== c.listSeq) return;
+    c.list = arr.slice();
+    if (off === 0) {
+      c.today = arr.slice();
+      c.dayStamp = dateStr(0);
+      const oa0 = onAirProgram(c.today, Date.now());
+      c.onAirId = oa0 ? oa0.id : '';
+    }
+    renderPrograms(c);
+    if (off === 0 && !o.noAttach && !c.starting) attachCurrentToQueue(c);
+    sync(c);
+  }
+
+  function tick() {
+    const c = ctx;
+    if (!c || c.dead) return;
+    if (!c.el || !c.el.isConnected) return;
+    const now = Date.now();
+    if (c.dayStamp !== dateStr(0)) {
+      /* 跨天：刷新节目单。停留在历史页签时也要把「今天」换成新的一天，
+         否则直播识别 / 进度会沿用前一天的数据 */
+      c.dayStamp = dateStr(0);
+      if (c.dayOff !== 0) {
+        fetchPrograms(c.id, 0, true).then(function (arr) {
+          if (c.dead) return;
+          c.today = (arr || []).slice();
+          const oa = onAirProgram(c.today, Date.now());
+          c.onAirId = oa ? oa.id : '';
+          sync(c);
+        }).catch(function () {});
+      }
+      loadDay(c, c.dayOff, { force: true, keep: true, noAttach: true });
+      return;
+    }
+    const onAir = onAirProgram(c.today, now);
+    const id = onAir ? onAir.id : '';
+    if (id !== c.onAirId) {
+      c.onAirId = id;
+      /* 直播跨过节目边界：当前直播曲目的副标题/节目信息一起换代，底栏与播放页同时换新 */
+      if (onAir && isActive(c) && P.current && P.current.live) {
+        P.current.sub = '正在直播：' + onAir.name;
+        P.current.prog = { id: onAir.id, name: onAir.name, start: onAir.start, end: onAir.end, image: onAir.image, des: onAir.des };
+        if (FM.ui && typeof FM.ui.paintTrack === 'function') FM.ui.paintTrack(P.current);
+      }
+      if (c.dayOff === 0) renderPrograms(c);
+      sync(c);
+      return;
+    }
+    paintProgress(c);
+  }
+
+  /* ── 交互事件 ── */
+  function shareStation() {
+    if (!ctx) return;
+    const st = ctx.station;
+    const url = location.href.split('#')[0] + '#/radio/' + encodeURIComponent(ctx.id);
+    const title = (st.title || '电台') + ' · 星海 FM';
+    if (navigator.share) {
+      Promise.resolve(navigator.share({ title: title, text: '正在收听 ' + (st.title || '广播'), url: url }))
+        .catch(function (e) { if (e && e.name === 'AbortError') return; copyShare(url); });
+      return;
+    }
+    copyShare(url);
+  }
+  async function copyShare(url) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+        ok = true;
+      }
+    } catch (e) {}
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, url.length);
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch (e) {}
+    }
+    ui.toast(ok ? '电台链接已复制' : '分享链接：' + url, ok ? '' : 'warn');
+  }
+
+  function bind(c, wrap) {
+    wrap.addEventListener('click', function (e) {
+      const dayBtn = e.target.closest('.rpp-day');
+      if (dayBtn && wrap.contains(dayBtn)) {
+        const off = Number(dayBtn.dataset.off) || 0;
+        if (off === c.dayOff && c.list.length) return;
+        loadDay(c, off, {});
+        return;
+      }
+      const row = e.target.closest('.rpp-prog');
+      if (row && wrap.contains(row)) {
+        if (row.dataset.off) {
+          const p = c.list[Number(row.dataset.i)];
+          if (p) ui.toast(p.start > Date.now() ? '该节目尚未播出' : '该节目暂无回听', 'warn');
+          return;
+        }
+        playRow(c.list[Number(row.dataset.i)]);
+        return;
+      }
+      const act = e.target.closest('[data-rpp]');
+      if (act && wrap.contains(act)) {
+        const kind = act.dataset.rpp;
+        if (kind === 'share') { shareStation(); return; }
+        if (kind === 'follow') {
+          const on = FM.ytradio.toggleFollow(c.id);
+          applyFollow();
+          ui.toast(on ? '已关注 ' + c.station.title : '已取消关注 ' + c.station.title);
+          return;
+        }
+        if (kind === 'sleep') {
+          if (ui.sleepMenu) ui.sleepMenu(act);
+          return;
+        }
+        if (kind === 'programs') { scrollToPrograms(); return; }
+        if (kind === 'switch' || kind === 'back-list') { ui.go('#/radio'); return; }
+        if (kind === 'retry-list') { loadDay(c, c.dayOff, { force: true }); return; }
+        if (kind === 'retry-station') {
+          c.el.innerHTML = pageHtml(c.station);
+          c.coverUrl = '';
+          c.rowsScrolled = false;
+          /* 重建 DOM 后进度条 / 音量条是全新节点，必须重新挂事件 */
+          bindControls(c, wrap);
+          initPage(c).catch(function () {});
+          return;
+        }
+      }
+      if (e.target.closest('#rppLiveCard')) {
+        if (ctx !== c || c.dead) return;
+        if (isActive(c) && P.current && P.current.live) {
+          if (!P.playing) P.play();
+          else if (!P.media || !P.media.src) startLiveFromPage({ fresh: true });
+          return;
+        }
+        startLiveFromPage({ fresh: true });
+        return;
+      }
+      if (e.target.closest('#rppPlay')) { togglePlay(); return; }
+      if (e.target.closest('#rppPrev')) {
+        if (!e.currentTarget.querySelector('#rppPrev').disabled) step(-1);
+        return;
+      }
+      if (e.target.closest('#rppNext')) {
+        if (!e.currentTarget.querySelector('#rppNext').disabled) step(1);
+        return;
+      }
+      if (e.target.closest('#rppFav')) {
+        const on = FM.ytradio.toggleFollow(c.id);
+        applyFollow();
+        ui.toast(on ? '已关注 ' + c.station.title : '已取消关注 ' + c.station.title);
+        return;
+      }
+      if (e.target.closest('#rppVolBtn')) { P.toggleMute(); return; }
+      if (e.target.closest('#rppMode')) {
+        P.cycleLoop();
+        ui.toast('播放模式：' + P.loopLabel);
+        return;
+      }
+      if (e.target.closest('#rppMore')) {
+        const anchor = e.target.closest('#rppMore');
+        if (!ui.openMenu) return;
+        ui.openMenu(anchor, [
+          { label: '定时关闭', icon: 'moon', onClick: function () { if (ui.sleepMenu) ui.sleepMenu(anchor); } },
+          { label: '分享电台', icon: 'share', onClick: shareStation },
+          { label: '回到直播', icon: 'radio', onClick: function () { startLiveFromPage({ fresh: true }); } },
+          { sep: true },
+          { label: '换台', icon: 'swap', onClick: function () { ui.go('#/radio'); } }
+        ]);
+        return;
+      }
+    });
+
+    wrap.addEventListener('keydown', function (e) {
+      const card = e.target.closest && e.target.closest('#rppLiveCard');
+      if (card && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        /* 阻止冒泡到全局快捷键：否则空格会再触发一次播放/暂停 */
+        e.stopPropagation();
+        card.click();
+      }
+    });
+
+    bindControls(c, wrap);
+  }
+
+  /* 进度条 / 音量条事件：单独抽出，缺失电台「重新加载」重建 DOM 后可重新挂上 */
+  function bindControls(c, wrap) {
+    /* 进度条：回听可拖，直播只读（点击给一句解释，不假装能拖直播） */
+    const scrub = wrap.querySelector('#rppScrub');
+    let dragging = false, lastLiveTip = 0;
+    function ratioAt(clientX) {
+      const r = scrub.getBoundingClientRect();
+      return clamp((clientX - r.left) / Math.max(1, r.width), 0, 1);
+    }
+    function preview(r) {
+      const t = P.current;
+      if (!t || !t.radio || t.live) return;
+      const dur = P.loaded && isFinite(P.media.duration) ? P.media.duration : (Number(t.duration) || 0);
+      scrub.style.setProperty('--p', (r * 100).toFixed(2) + '%');
+      scrub.style.setProperty('--tipx', clamp(r * 100, 8, 92).toFixed(2) + '%');
+      const tip = wrap.querySelector('#rppTip');
+      if (tip) tip.textContent = fmtT(dur * r);
+    }
+    function endDrag(e, commit) {
+      if (!dragging) return;
+      dragging = false;
+      scrub.classList.remove('dragging');
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onCancel);
+      if (!scrub.classList.contains('seekable')) return;
+      if (commit && e) P.seekRatio(ratioAt(e.clientX));
+      paintProgress(c);
+    }
+    function onUp(e) { endDrag(e, true); }
+    function onCancel() { endDrag(null, false); }
+    scrub.addEventListener('pointerdown', function (e) {
+      if (!ctx || ctx !== c) return;
+      if (!scrub.classList.contains('seekable')) {
+        const now = Date.now();
+        if (now - lastLiveTip > 1800) { lastLiveTip = now; ui.toast('直播节目按实际时间推进，可回听已播节目'); }
+        return;
+      }
+      dragging = true;
+      scrub.classList.add('dragging');
+      try { scrub.setPointerCapture && scrub.setPointerCapture(e.pointerId); } catch (err) {}
+      document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onCancel);
+      preview(ratioAt(e.clientX));
+    });
+    scrub.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      preview(ratioAt(e.clientX));
+    });
+
+    /* 音量条 */
+    const vol = wrap.querySelector('#rppVol');
+    let volDragging = false;
+    function volAt(clientX) {
+      const r = vol.getBoundingClientRect();
+      return clamp((clientX - r.left) / Math.max(1, r.width), 0, 1);
+    }
+    function volEnd() {
+      if (!volDragging) return;
+      volDragging = false;
+      document.removeEventListener('pointerup', volEnd);
+      document.removeEventListener('pointercancel', volEnd);
+    }
+    vol.addEventListener('pointerdown', function (e) {
+      volDragging = true;
+      try { vol.setPointerCapture && vol.setPointerCapture(e.pointerId); } catch (err) {}
+      document.addEventListener('pointerup', volEnd);
+      document.addEventListener('pointercancel', volEnd);
+      P.setVolume(volAt(e.clientX));
+    });
+    vol.addEventListener('pointermove', function (e) {
+      if (!volDragging) return;
+      P.setVolume(volAt(e.clientX));
+    });
+    vol.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume - 0.05, 0, 1)); }
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume + 0.05, 0, 1)); }
+      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); e.stopPropagation(); P.toggleMute(); }
+    });
+    scrub.addEventListener('keydown', function (e) {
+      if (!scrub.classList.contains('seekable')) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); P.jumpBy(-5); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); P.jumpBy(5); }
+    });
+  }
+
+  function scrollToPrograms() {
+    const c = ctx;
+    if (!c || c.dead) return;
+    const el = c.el.querySelector('#rppPrograms');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  /* ── 初始化 / 卸载 ── */
+  async function initPage(c) {
+    if (!c || c.dead) return;
+    c.coverUrl = '';
+    c.loading = !!c.auto;
+    let st = known(c.id);
+    if (!st) {
+      /* 深链 / 缓存被清：先查一次全国目录；查不到给明确的缺失页，不空转 */
+      try { st = await findStation(c.id); } catch (e) { st = null; }
+      if (c.dead) return;
+      if (!st) {
+        c.el.innerHTML = missingHtml(c.id);
+        c.missing = true;
+        return;
+      }
+    }
+    c.station = remember(st) || st;
+    ui.titleChanged(c.id, c.station.title || '电台');
+    if (!c.liveUrls || !c.liveUrls.length) {
+      const cur = P.current;
+      if (cur && cur.live && cur.urls && cur.urls.length && stationOfTrack(cur) && String(stationOfTrack(cur).id) === c.id) {
+        c.liveUrls = cur.urls.slice();
+      } else if (c.station.ytUrls && c.station.ytUrls.length) {
+        c.liveUrls = c.station.ytUrls.slice();
+      } else {
+        c.liveUrls = [];
+      }
+    }
+    /* 先用已有信息铺一版，节目单到货再刷新；避免首屏空白 */
+    const nameEl = c.el.querySelector('#rppStationName');
+    if (nameEl) nameEl.textContent = c.station.title || '电台';
+    paintFollowStates();
+    applyVolume(P.volume, P.muted);
+    applyLoop(P.loop);
+    const auto = !!c.auto;
+    c.auto = false;
+    await loadDay(c, c.dayOff, { noAttach: true });
+    if (c.dead) return;
+    if (auto) {
+      await startLiveFromPage({ fresh: false });
+    } else {
+      attachCurrentToQueue(c);
+      sync(c);
+    }
+    if (c.dead) return;
+    if (!c.tick) c.tick = setInterval(tick, 1000);
+  }
+
+  function mount(stationId) {
+    teardown();
+    const id = String(stationId || '');
+    const cached = known(id);
+    const c = {
+      id: id,
+      dead: false,
+      el: null,
+      station: cached || { id: id, title: '电台', sub: '', image: '', province: '', ytUrls: [] },
+      dayOff: 0,
+      today: [],
+      list: [],
+      liveUrls: [],
+      listSeq: 0,
+      dayStamp: dateStr(0),
+      tick: 0,
+      auto: autoId === id,
+      starting: false,
+      loading: false,
+      missing: false,
+      coverUrl: '',
+      onAirId: '',
+      rowsScrolled: false
+    };
+    if (autoId === id) autoId = '';
+    ctx = c;
+    const wrap = U.el('div', { class: 'rpp-page', 'data-rid': id });
+    wrap.innerHTML = pageHtml(c.station);
+    c.el = wrap;
+    bind(c, wrap);
+    /* 安卓壳沿用播放页的竖屏锁；离开页面（teardown）会放开 */
+    if (FM.android && FM.android.lockPortrait) {
+      try { FM.android.lockPortrait(true); } catch (e) {}
+    }
+    initPage(c).catch(function () {});
+    return wrap;
+  }
+
+  function teardown() {
+    const c = ctx;
+    ctx = null;
+    if (!c) return;
+    c.dead = true;
+    if (c.tick) { clearInterval(c.tick); c.tick = 0; }
+    if (FM.android && FM.android.lockPortrait) {
+      try { FM.android.lockPortrait(false); } catch (e) {}
+    }
+  }
+
+  /* ── 对外接口 ── */
+  function stationHash(id) { return '#/radio/' + encodeURIComponent(String(id || '')); }
+  function openStation(st, opts) {
+    if (!st || !st.id) return;
+    const o = opts || {};
+    remember(st);
+    if (o.autoplay) autoId = String(st.id);
+    else if (!o.keepAuto) autoId = '';
+    ui.go(stationHash(st.id));
+  }
+  function titleFor(id) {
+    if (ctx && ctx.id === String(id || '') && ctx.station && ctx.station.title) return ctx.station.title;
+    const st = known(id);
+    return st && st.title ? st.title : '电台';
+  }
+  function isMountedFor(id) { return !!(ctx && ctx.id === String(id || '') && !ctx.dead); }
+  function activeStationId() { return (ctx && !ctx.dead) ? ctx.id : ''; }
+
+  function syncTrack(t) {
+    if (!ctx || ctx.dead) return;
+    if (t && t.radio) remember(stationOfTrack(t) || {});
+    sync(ctx);
+  }
+  function syncState() { if (ctx && !ctx.dead) { paintControls(ctx); syncRows(ctx); if ($('#rppLiveCard')) $('#rppLiveCard').classList.toggle('is-playing', !!(P.playing && isActive(ctx))); } }
+  function syncTime() { paintProgress(); }
+  function syncVolume(v, muted) { applyVolume(v, muted); }
+  function syncLoop(l) { applyLoop(l); }
+  function syncSleep(left, mode) { applySleepTag(left, mode); }
+  function syncLoading(on) {
+    if (!ctx || ctx.dead) return;
+    ctx.loading = !!on;
+    paintControls(ctx);
+  }
+  function stop() {
+    if (!ctx || ctx.dead) return;
+    ctx.starting = false;
+    ctx.loading = false;
+    sync(ctx);
+  }
+
+  FM.radiopage = {
+    configure, mount, teardown, openStation, stationHash, titleFor,
+    playLive, playBack, step, scrollToPrograms,
+    syncTrack, syncState, syncTime, syncVolume, syncLoop, syncSleep, syncLoading, stop,
+    stationOfTrack, isMountedFor, activeStationId
+  };
+})(window.FM);
