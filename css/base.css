@@ -20,6 +20,13 @@
   --accent-ink:color-mix(in srgb, var(--cyan) 32%, var(--txt));
   --danger-ink:#ff8a65;
   --danger-ink:color-mix(in srgb, #ff3b47 55%, var(--txt));
+  /* 状态文字色：浅色主题下同样随 --txt 压暗，避免浅底浅字 */
+  --ok-ink:#7ef7d0;
+  --ok-ink:color-mix(in srgb, #10b981 55%, var(--txt));
+  --warn-ink:#ffd166;
+  --warn-ink:color-mix(in srgb, #f59e0b 58%, var(--txt));
+  --bad-ink:#ff8095;
+  --bad-ink:color-mix(in srgb, #ef4444 55%, var(--txt));
   --grad:linear-gradient(120deg,#22d3ee 0%,#8b5cf6 52%,#f472b6 100%);
   --grad-soft:linear-gradient(120deg,rgba(34,211,238,.18),rgba(168,85,247,.18));
   --glow-cyan:0 0 32px -8px rgba(34,211,238,.65);

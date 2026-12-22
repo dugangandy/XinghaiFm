@@ -59,7 +59,6 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
 }
 .mp-page button{-webkit-tap-highlight-color:transparent}
 .mp-page button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:2px}
-.mp-ic{width:22px;height:22px;display:block;flex:none;pointer-events:none}
 
 /* ── 顶部标题 ── */
 .mp-header{
@@ -189,31 +188,31 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
   .mp-row:hover{background:var(--panel-2)}
 }
 
-/* ── 底部五栏：首页 / 有声书 / 广播 / 影视 / 我的 ── */
+/* ── 底部五栏：首页 / 有声书 / 广播 / 影视 / 我的 ──
+   与全局 .tabbar 保持完全一致（高度 / 字号 / 图标尺寸 / 图标源），
+   避免从「我的」切到其它顶层页时底部图标大小发生跳变。 */
 .mp-nav{
   position:sticky;bottom:0;z-index:30;flex:none;
-  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
-  align-items:end;
-  height:calc(64px + env(safe-area-inset-bottom,0px));
-  padding:5px 4px env(safe-area-inset-bottom,0px);
+  display:flex;align-items:stretch;
+  height:calc(56px + env(safe-area-inset-bottom,0px));
+  padding-bottom:env(safe-area-inset-bottom,0px);
   background:var(--bg);
   border-top:1px solid var(--line);
   box-shadow:0 -5px 16px -12px rgba(0,0,0,.28);
 }
 .mp-nav-item{
-  display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:3px;
-  height:100%;padding:0 0 3px;
+  flex:1 1 0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
   color:var(--txt-2);
-  font-size:11.5px;line-height:1.15;letter-spacing:.01em;
-  transition:transform .14s,color .16s;
+  font-size:10.5px;line-height:1.15;letter-spacing:.02em;
+  transition:color .18s var(--ease),transform .18s var(--ease);
 }
 .mp-nav-item:active{transform:scale(.94)}
-.mp-nav-ic{position:relative;width:27px;height:27px;display:grid;place-items:center}
-.mp-nav-ic .mp-ic{width:25px;height:25px;stroke-width:1.9}
+.mp-nav-ic{display:flex;align-items:center;justify-content:center}
+.mp-nav-ic .i{width:22px;height:22px}
 .mp-nav-item > span:last-child{color:inherit}
 .mp-nav-item.is-active{color:var(--mp-accent)}
-.mp-nav-item.is-active .mp-nav-ic .mp-ic{stroke-width:2.3}
-.mp-nav-item.is-active > span:last-child{font-weight:700}
+.mp-nav-item.is-active .mp-nav-ic .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.5))}
 
 /* ── 窄屏微调 ── */
 @media (max-width:760px){

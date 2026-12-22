@@ -1880,17 +1880,6 @@
      整页只在 #/me 生效（body.me-route 隐藏原侧栏 / 顶栏 / 播放条 / 全局底栏），
      内容：账户卡、我的内容、资源管理 / 维护 / 关于（与顶栏设置菜单共用 settingsGroups，
      权限与显隐口径一致）、底部五栏。配色全部走全局 CSS 变量，跟随浅色 / 深色主题自动切换。 */
-  const MP_ICONS = {
-    home: '<path d="M4 10.9 12 4l8 6.9v8.3a1.4 1.4 0 0 1-1.4 1.4H5.4A1.4 1.4 0 0 1 4 19.2Z"/><path d="M9.6 15.2h4.8"/>',
-    audiobook: '<path d="M4.5 15v-3a7.5 7.5 0 0 1 15 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="2"/><rect x="17" y="14" width="4" height="6.5" rx="2"/>',
-    radio: '<circle cx="12" cy="14" r="2.4"/><path d="M7.7 9.7a6 6 0 0 0 0 8.6M16.3 9.7a6 6 0 0 1 0 8.6"/><path d="M12 11.6V4.2l6-1.8"/>',
-    film: '<rect x="3" y="6.2" width="12" height="11.6" rx="2.4"/><path d="m15 11.2 6-3.2v8l-6-3.2z"/>',
-    user: '<circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.6a6.8 6.8 0 0 1 13.6 0Z"/>'
-  };
-  function mpIcon(name, cls) {
-    return '<svg class="mp-ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      (MP_ICONS[name] || '') + '</svg>';
-  }
 
   /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
   function settingsGroups() {
@@ -2047,13 +2036,12 @@
       if (sec) body.appendChild(sec);
     });
 
-    /* 底部五栏：复用 TOP_TABS，本页高亮「我的」 */
+    /* 底部五栏：复用 TOP_TABS 与同一套精灵图标（icon），与全局 .tabbar 完全一致 */
     const nav = wrap.querySelector('.mp-nav');
-    const ICON_MAP = { home: 'home', audiobook: 'audiobook', radio: 'radio', video: 'film', me: 'user' };
     nav.innerHTML = TOP_TABS.map(function (t) {
       const on = t.key === 'me';
       return '<button type="button" class="mp-nav-item' + (on ? ' is-active' : '') + '" data-tab="' + t.key + '"' +
-        (on ? ' aria-current="page"' : '') + '><span class="mp-nav-ic">' + mpIcon(ICON_MAP[t.key] || t.icon) + '</span>' +
+        (on ? ' aria-current="page"' : '') + '><span class="mp-nav-ic">' + icon(t.icon) + '</span>' +
         '<span>' + esc(t.label) + '</span></button>';
     }).join('');
     nav.addEventListener('click', function (e) {

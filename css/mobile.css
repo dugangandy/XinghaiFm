@@ -48,7 +48,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .tb-back.sm-only{display:grid;flex:none;width:34px;height:34px;color:var(--txt-2)}
   .tb-back.sm-only[hidden]{display:none}
   .tb-back .i{width:20px;height:20px;transform:rotate(180deg)}
-  .tb-back:active{transform:scale(.9);color:#fff}
+  .tb-back:active{transform:scale(.9);color:var(--txt)}
   .tb-brand.sm-only[hidden]{display:none}
   /* 子页标题：只在 paintTopbar 配了 title 的页面显示（目前是收听统计），
      和返回箭头搭一条，顶栏就不留空档 */
@@ -158,12 +158,12 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .m-tab:active{color:var(--txt)}
   .m-tabs-btn{
     flex:none;width:28px;height:28px;display:grid;place-items:center;border-radius:50%;
-    color:var(--dim);border:1px solid var(--line);background:rgba(255,255,255,.04);
+    color:var(--dim);border:1px solid var(--line);background:var(--panel-2);
     transition:.2s var(--ease);
   }
   .m-tabs-btn .i{width:14px;height:14px}
-  .m-tabs-btn:active{transform:scale(.92);color:#fff}
-  .m-tabs-add{color:var(--cyan);border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.1)}
+  .m-tabs-btn:active{transform:scale(.92);color:var(--txt)}
+  .m-tabs-add{color:var(--accent-ink);border-color:rgba(34,211,238,.4);background:rgba(34,211,238,.1)}
   .m-tabs-add .i{width:15px;height:15px}
   /* 「已隐藏 N」：tab 行最右的切换按钮，右上角挂数量角标（0 个时不渲染）。
      默认态保持中性，别和旁边的 ＋ 抢——有隐藏专辑时角标本身已经够醒目 */
@@ -232,12 +232,12 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .playerbar .play-btn{
     width:42px;height:42px;
     background:transparent;color:var(--txt);
-    border:1.5px solid rgba(255,255,255,.4);
+    border:1.5px solid var(--line-2);
     box-shadow:none;
   }
   .playerbar .play-btn .i{width:18px;height:18px;transform:none}
-  .playerbar .play-btn:hover{transform:none;box-shadow:none;border-color:rgba(255,255,255,.62)}
-  .playerbar .play-btn:active{transform:scale(.94);background:rgba(255,255,255,.08)}
+  .playerbar .play-btn:hover{transform:none;box-shadow:none;border-color:var(--accent-ink)}
+  .playerbar .play-btn:active{transform:scale(.94);background:var(--panel-3)}
   .icon-btn{width:38px;height:38px}
   /* 队列入口（写在 .icon-btn 之后，尺寸才不被上一条盖掉） */
   .playerbar .pb-queue{display:grid;width:40px;height:40px;margin-left:6px;color:var(--txt-2)}
@@ -340,7 +340,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .sheet-actions .icon-btn .i{width:24px;height:24px}
   .sheet-actions .icon-btn.on{color:var(--pink)}
   .sheet-actions .icon-btn.on .i{filter:drop-shadow(0 0 8px rgba(244,114,182,.7))}
-  .sheet-actions #shmLoop.on{color:var(--cyan)}
+  .sheet-actions #shmLoop.on{color:var(--accent-ink)}
   .sheet-actions #shmLoop.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.65))}
   .sheet-actions .icon-btn[hidden]{display:none}
   .sheet-actions .rate-chip{height:38px;min-width:74px;font-size:13.5px;font-weight:600;padding:0 14px}
@@ -380,7 +380,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .sheet-controls .play-btn.huge{width:64px;height:64px}
   .sheet-controls .icon-btn.sm-only{display:grid;width:50px;height:50px;color:var(--txt-2)}
   .sheet-controls .icon-btn.sm-only .i{width:23px;height:23px}
-  .sheet-controls .icon-btn.sm-only.on{color:var(--cyan)}
+  .sheet-controls .icon-btn.sm-only.on{color:var(--accent-ink)}
   .sheet-controls .icon-btn.sm-only.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.7))}
 
   /* 桌面那套 chip 在手机上收起来（功能已移到操作行 / 控制行 / 更多菜单） */
@@ -488,7 +488,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .card:hover::before{opacity:0}
   .icon-btn:hover{background:transparent;color:var(--txt-2);transform:none}
   .btn:hover,.chip:hover{transform:none}
-  .chip:hover{background:rgba(255,255,255,.035);border-color:var(--line);color:var(--txt-2)}
+  .chip:hover{background:var(--panel-2);border-color:var(--line);color:var(--txt-2)}
   .track:hover{background:transparent}
   /* 触屏没有 hover：卡片上不显示播放按钮（点卡片进详情页再播放），
      用 display:none 而不是 opacity:0，否则看不见但会吃掉中间的点击 */
@@ -528,22 +528,22 @@ body.app-fs .vstage{
    依旧不用 backdrop-filter：手机 GPU 扛不住，滚动时每帧都要重取背景。 */
 .sheet-album-card{
   align-items:center;cursor:pointer;
-  border:0;border-radius:16px;
-  background:linear-gradient(180deg,#1a2338,#121a2b);
-  box-shadow:0 16px 34px -22px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.07);
+  border:1px solid var(--line);border-radius:16px;
+  background:var(--panel);
+  box-shadow:0 16px 34px -22px rgba(0,0,0,.38),inset 0 1px 0 var(--line);
   transition:background .18s var(--ease),box-shadow .18s var(--ease),transform .18s var(--ease);
   -webkit-tap-highlight-color:transparent;
 }
 .sheet-album-card:active{
   transform:scale(.99);
-  background:linear-gradient(180deg,#222d47,#182138);
+  background:var(--panel-3);
 }
 .sheet-album-card:focus-visible{outline:2px solid rgba(34,211,238,.6);outline-offset:2px}
 /* 只在真能悬停的设备上给 hover，触屏点完不会「粘」住高亮 */
 @media (hover:hover){
   .sheet-album-card:hover{
-    background:linear-gradient(180deg,#1f2942,#16203a);
-    box-shadow:0 22px 44px -22px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.1);
+    background:var(--panel-3);
+    box-shadow:0 22px 44px -22px rgba(0,0,0,.4),inset 0 1px 0 var(--line-2);
   }
 }
 
@@ -571,7 +571,7 @@ body.app-fs .vstage{
   flex:0 1 auto;min-width:0;
   display:inline-flex;align-items:center;height:20px;padding:0 9px;
   border-radius:6px;font-size:11px;font-weight:500;letter-spacing:.02em;
-  color:var(--txt-2);background:rgba(255,255,255,.075);border:0;
+  color:var(--txt-2);background:var(--panel-2);border:1px solid var(--line);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 
@@ -725,20 +725,20 @@ body.app-fs .vstage{
     position:fixed;left:0;right:0;bottom:0;z-index:41;
     height:calc(var(--tabbar-h) + var(--sab));padding-bottom:var(--sab);
     display:flex;align-items:stretch;
-    background:linear-gradient(180deg,rgba(12,17,28,.9),rgba(6,9,16,.98));
-    border-top:1px solid rgba(255,255,255,.08);
-    -webkit-backdrop-filter:blur(18px) saturate(140%);
-    backdrop-filter:blur(18px) saturate(140%);
+    /* 跟随主题变量：深色默认值在 base.css，浅色由安卓壳注入的 :root 变量覆盖 */
+    background:var(--bg);
+    border-top:1px solid var(--line);
+    box-shadow:0 -5px 16px -12px rgba(0,0,0,.28);
   }
   .tabbar[hidden]{display:none}
   .tb-item{
     flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-    color:var(--dim);font-size:10.5px;letter-spacing:.02em;
+    color:var(--txt-2);font-size:10.5px;letter-spacing:.02em;
     transition:color .18s var(--ease),transform .18s var(--ease);
   }
   .tb-item:active{transform:scale(.94)}
   .tb-item .i{width:22px;height:22px}
-  .tb-item.on{color:var(--cyan)}
+  .tb-item.on{color:var(--accent-ink)}
   .tb-item.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.5))}
   /* 有底部栏时：播放条、内容留白、定位键、toast 再让出一截，避免被 tab 栏压住 */
   body.has-tabbar .playerbar{bottom:calc(var(--tabbar-h) + var(--sab))}
@@ -765,7 +765,7 @@ body.app-fs .vstage{
   .r-prog-name{font-size:13px}
   /* 广播全屏播放页：去掉操作行后，进度条/控制键沉到底部；台标铺顶做模糊底图，避免小图放大发糊 */
   .sheet.is-radio .sheet-art-img{filter:blur(22px) brightness(.58);transform:scale(1.16)}
-  .sheet.is-radio .sheet-art-veil{background:linear-gradient(180deg,rgba(5,7,14,.46) 0%,rgba(5,7,14,.18) 28%,rgba(5,7,14,.84) 68%,#05070e 100%)}
+  .sheet.is-radio .sheet-art-veil{background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 46%,transparent) 0%,color-mix(in srgb,var(--bg) 18%,transparent) 28%,color-mix(in srgb,var(--bg) 84%,transparent) 68%,var(--bg) 100%)}
   .sheet.is-radio .sheet-scrub-row{margin-top:auto;padding-top:22px}
   .sheet.is-radio-live .sheet-controls{margin-top:auto;padding-top:22px}
 }
