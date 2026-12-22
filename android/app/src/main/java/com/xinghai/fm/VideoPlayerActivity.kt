@@ -13,6 +13,8 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
@@ -120,7 +122,7 @@ class VideoPlayerActivity : Activity() {
     private lateinit var subtitleOverlay: SubtitleOverlay
     private lateinit var controls: View
     private lateinit var hud: TextView
-    private lateinit var centerBtn: ImageButton
+    private lateinit var centerBtn: CenterPlayButton
     private lateinit var lockBtn: ImageButton
     private lateinit var loading: ProgressBar
     private lateinit var titleView: TextView
@@ -135,6 +137,7 @@ class VideoPlayerActivity : Activity() {
     private lateinit var curView: TextView
     private lateinit var durView: TextView
     private lateinit var seek: VideoSeekBar
+    private lateinit var seekHud: SeekHudView      // 横滑进度中央浮层：大号目标时间 + 细进度线
 
     private var player: ExoPlayer? = null
     private var tracks: List<Track> = emptyList()
@@ -153,11 +156,13 @@ class VideoPlayerActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private var hideRunnable: Runnable? = null
     private val hudRunnable = Runnable { fadeHud(false) }
+    private val seekHudHide = Runnable { fadeSeekHud(false) }
     private val longRunnable = Runnable { enterFast() }
     private val singleTapRunnable = Runnable { toggleControls() }
     private var lastTapAt = 0L
 
     private var controlsShown = true
+    private var playingUi = false
     private var locked = false
     private var sheet: View? = null
     private var sheetBottom = false       // 当前面板是从底部弹出来的（竖屏），关闭时往下收
@@ -226,15 +231,44 @@ class VideoPlayerActivity : Activity() {
         if (radiusDp > 0) cornerRadius = dp(radiusDp).toFloat()
     }
 
+    private fun withAlpha(color: Int, alpha: Int) = (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+
+    /* 字幕搜索结果的小徽章：语言用主题色强调，来源/格式/下载次数用中性底色 */
+    private fun subBadge(text: String, accent: Boolean = false, first: Boolean = false): TextView {
+        val dark = themeDark()
+        return TextView(this).apply {
+            this.text = text
+            textSize = 10f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            setTextColor(if (accent) themePrimary() else themeSecondary())
+            background = if (accent)
+                themeSolid(withAlpha(themePrimary(), if (dark) 0x2E else 0x1C), 6)
+            else
+                themeSolid(if (dark) 0x17FFFFFF else 0x0E000000, 6)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = if (first) 0 else dp(4) }
+            if (text.length > 10) maxWidth = dp(96)
+        }
+    }
+
+    private fun fmtDownloads(n: Long): String = when {
+        n >= 100_000_000 -> String.format("%.1f", n / 100_000_000.0).trimEnd('0').trimEnd('.') + "亿"
+        n >= 10_000 -> String.format("%.1f", n / 10_000.0).trimEnd('0').trimEnd('.') + "万"
+        else -> n.toString()
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             val p = player ?: return
             val d = p.duration
             if (d > 0) {
                 if (seekDragging) {
-                    /* 拖动中进度条停在预览位置，别被每秒的 ticker 拽回起点 */
+                    /* 拖动中进度条停在预览位置（目标），左侧时间保持拖动起点，别被每秒的 ticker 拽回 */
                     seek.setProgress(seekTarget.toFloat() / d)
-                    curView.text = fmt(seekTarget)
+                    curView.text = fmt(seekStart)
                 } else {
                     seek.setProgress(p.currentPosition.toFloat() / d)
                     curView.text = fmt(p.currentPosition)
@@ -380,13 +414,13 @@ class VideoPlayerActivity : Activity() {
         /* 画面层：按视频原始宽高比摆放，不再拉伸铺满 */
         videoFrame = AspectLayout(this)
         applyScale(scaleMode)
+        videoFrame.onContentLayout = { syncSubtitleInsets() }
         videoFrame.addView(tex, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(videoFrame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        /* 字幕层在画面之上、手势层之下；自身不消费触摸，不挡手势 */
+        /* 字幕层：先建好，等控件层加入后再挂到其上方（见下方 addView），避免被底部渐变压暗 */
         subtitleOverlay = SubtitleOverlay(this)
         applySubStyle()
-        root.addView(subtitleOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         /* 手势层：覆盖全屏（含上下黑边），控件层在其上 */
         val gestureLayer = View(this)
@@ -394,6 +428,9 @@ class VideoPlayerActivity : Activity() {
 
         val frame = FrameLayout(this)
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        /* 字幕层在控件遮罩之上：自身不消费触摸，不挡手势，也不会被底部渐变压暗 */
+        root.addView(subtitleOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val scrimTop = View(this).apply { setBackgroundResource(R.drawable.scrim_top) }
         frame.addView(scrimTop, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120), Gravity.TOP))
@@ -458,16 +495,12 @@ class VideoPlayerActivity : Activity() {
 
         frame.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-        /* 中央播放键 */
-        centerBtn = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_play)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            setBackgroundResource(R.drawable.bg_circle_btn)
+        /* 中央播放/暂停键：白底圆形按钮 + 黑色图标（暂停=三角，播放=双竖条） */
+        centerBtn = CenterPlayButton(this).apply {
             visibility = View.GONE
             setOnClickListener { togglePlay() }
         }
-        root.addView(centerBtn, FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER))
+        root.addView(centerBtn, FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER))
 
         /* 右侧锁定 */
         lockBtn = iconBtn(R.drawable.ic_unlock, 42) { toggleLock() }
@@ -491,6 +524,11 @@ class VideoPlayerActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply { topMargin = -dp(96) })
+
+        /* 横滑进度浮层：居中的大号目标时间 + 下方一条细进度线（对齐主流播放器拖动画面） */
+        seekHud = SeekHudView(this)
+        seekHud.visibility = View.GONE
+        root.addView(seekHud, FrameLayout.LayoutParams(dp(220), dp(112), Gravity.CENTER))
 
         controls = frame
         bindGestures(gestureLayer)
@@ -1470,6 +1508,8 @@ class VideoPlayerActivity : Activity() {
                 val rawLabel = item.optString("label")
                 val label = rawLabel.ifEmpty { Subs.labelFor(item.optString("lang")) }
                 val fmt = item.optString("format").uppercase()
+                val source = item.optString("source").trim()
+                val downloads = item.optLong("downloads", 0L)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(10), dp(9), dp(10), dp(9))
@@ -1483,10 +1523,18 @@ class VideoPlayerActivity : Activity() {
                     text = title.ifEmpty { "未命名字幕" }
                     setTextColor(themePrimary()); textSize = 13f; maxLines = 2
                 })
-                row.addView(TextView(this).apply {
-                    text = listOf(label.ifEmpty { "未知语言" }, fmt).filter { it.isNotEmpty() }.joinToString(" · ")
-                    setTextColor(themeSecondary()); textSize = 11f; setPadding(0, dp(2), 0, 0)
-                })
+                /* 元信息统一用徽章展示：语言 / 格式 / 来源 / 下载次数，过长自动省略 */
+                val badges = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                badges.addView(subBadge(label.ifEmpty { "未知语言" }, accent = true, first = true))
+                if (fmt.isNotEmpty()) badges.addView(subBadge(fmt))
+                badges.addView(subBadge("来源 " + source.ifEmpty { "未知" }))
+                badges.addView(subBadge("↓ " + if (downloads > 0L) fmtDownloads(downloads) else "—"))
+                badges.setPadding(0, dp(6), 0, 0)
+                row.addView(badges, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT))
                 results.addView(row)
             }
         }
@@ -1893,6 +1941,10 @@ class VideoPlayerActivity : Activity() {
                                     seekWasPlaying = p.playWhenReady
                                     seekDragging = true
                                     if (p.playWhenReady) p.pause()
+                                    /* 拖动时把底栏（当前/总时长 + 进度条）一并亮出，和中央浮层配合着看 */
+                                    setControls(true, false)
+                                    hideRunnable?.let { ui.removeCallbacks(it) }
+                                    centerBtn.visibility = View.GONE   // 暂停态下别让中央播放键盖住大号时间
                                     updateSeekHud()
                                 }
                             }
@@ -1962,19 +2014,60 @@ class VideoPlayerActivity : Activity() {
         }
     }
 
-    /* 横滑拖动中 HUD 实时显示「当前时间 → 目标时间」，进度条同步预览目标位置 */
+    /* 横滑拖动中：中央浮层显示大号目标时间 + 细进度线；底栏左侧时间停在拖动起点，进度条预览目标 */
     private fun updateSeekHud() {
-        showHud(fmt(seekStart) + " → " + fmt(seekTarget))
+        val ratio = if (seekDuration > 0L) (seekTarget.toFloat() / seekDuration).coerceIn(0f, 1f) else 0f
+        ui.removeCallbacks(seekHudHide)
+        seekHud.setData(fmt(seekTarget), ratio)
+        fadeSeekHud(true)
         if (seekDuration > 0L) {
-            seek.setProgress(seekTarget.toFloat() / seekDuration)
-            curView.text = fmt(seekTarget)
+            seek.setProgress(ratio)
+            curView.text = fmt(seekStart)
         }
     }
 
     /* 播放键与中央大按钮跟随播放态：拖动预览暂停不走 onIsPlayingChanged，结束时靠它对齐 */
     private fun syncPlayUi(playing: Boolean) {
+        playingUi = playing
         playPauseBtn.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-        centerBtn.visibility = if (!playing && !locked) View.VISIBLE else View.GONE
+        centerBtn.setPlaying(playing)
+        applyCenterVisibility()
+    }
+
+    /* 中央按钮显隐：暂停时常驻「播放」；播放中跟随控件层显示「暂停」，控件隐藏后一起收起；锁定隐藏 */
+    private fun applyCenterVisibility(animate: Boolean = true) {
+        if (!::centerBtn.isInitialized || player == null) return
+        val show = !locked && (!playingUi || controlsShown)
+        if (show) {
+            /* 从 GONE 或半透明态出现时做一次「缩放 + 淡入」，切换更有质感 */
+            if (centerBtn.visibility != View.VISIBLE || centerBtn.alpha < 1f) {
+                centerBtn.animate().cancel()
+                if (!animate) {
+                    centerBtn.visibility = View.VISIBLE
+                    centerBtn.alpha = 1f
+                    centerBtn.scaleX = 1f
+                    centerBtn.scaleY = 1f
+                } else {
+                    centerBtn.visibility = View.VISIBLE
+                    centerBtn.alpha = 0f
+                    centerBtn.scaleX = 0.82f
+                    centerBtn.scaleY = 0.82f
+                    centerBtn.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
+                }
+            }
+        } else if (centerBtn.visibility == View.VISIBLE) {
+            centerBtn.animate().cancel()
+            if (!animate) {
+                centerBtn.alpha = 1f
+                centerBtn.scaleX = 1f
+                centerBtn.scaleY = 1f
+                centerBtn.visibility = View.GONE
+            } else {
+                centerBtn.animate().alpha(0f).setDuration(150).withEndAction {
+                    if (centerBtn.alpha < 0.05f) centerBtn.visibility = View.GONE
+                }.start()
+            }
+        }
     }
 
     /* 松手：跳转到目标位置并按拖动前的播放态恢复；取消手势则原地恢复、不跳转 */
@@ -1984,16 +2077,22 @@ class VideoPlayerActivity : Activity() {
         if (p != null && commit) {
             val target = seekTarget.coerceIn(0L, seekDuration.coerceAtLeast(0L))
             p.seekTo(target)
-            showHud(fmt(seekStart) + " → " + fmt(target))
-            hideHudSoon()
+            /* 松手先让浮层停在最终目标上，稍作停留再淡出，跳转结果看得清 */
+            val ratio = if (seekDuration > 0L) (target.toFloat() / seekDuration).coerceIn(0f, 1f) else 0f
+            seekHud.setData(fmt(target), ratio)
+            fadeSeekHud(true)
+            ui.removeCallbacks(seekHudHide)
+            ui.postDelayed(seekHudHide, 650)
         } else {
-            /* 取消手势：不跳转，进度条/当前时间回到拖动前，HUD 立即淡出别留残影 */
+            /* 取消手势：不跳转，进度条/当前时间回到拖动前，浮层立即淡出别留残影 */
             if (seekDuration > 0L) {
                 seek.setProgress(seekStart.toFloat() / seekDuration)
                 curView.text = fmt(seekStart)
             }
             ui.removeCallbacks(hudRunnable)
+            ui.removeCallbacks(seekHudHide)
             fadeHud(false)
+            fadeSeekHud(false)
         }
         if (p == null) return
         if (seekWasPlaying) {
@@ -2053,6 +2152,20 @@ class VideoPlayerActivity : Activity() {
         fadeHud(true)
     }
 
+    /* 横滑进度浮层的显隐：淡入快、淡出稍慢，拖动中每次移动都重置淡出计时 */
+    private fun fadeSeekHud(show: Boolean) {
+        if (!::seekHud.isInitialized) return
+        if (show) {
+            seekHud.visibility = View.VISIBLE
+            seekHud.animate().cancel()
+            seekHud.animate().alpha(1f).setDuration(90).start()
+        } else {
+            seekHud.animate().cancel()
+            seekHud.animate().alpha(0f).setDuration(220)
+                .withEndAction { seekHud.visibility = View.GONE }.start()
+        }
+    }
+
     private fun hideHudSoon() = hideHudAfter(700)
 
     private fun hideHudAfter(ms: Long) {
@@ -2070,7 +2183,9 @@ class VideoPlayerActivity : Activity() {
         seekResuming = false
         ui.removeCallbacks(seekResumeClear)
         ui.removeCallbacks(hudRunnable)
+        ui.removeCallbacks(seekHudHide)
         if (::hud.isInitialized && hud.visibility == View.VISIBLE) fadeHud(false)
+        if (::seekHud.isInitialized && seekHud.visibility == View.VISIBLE) fadeSeekHud(false)
         index = i.coerceIn(0, tracks.size - 1)
         val t = tracks[index]
         titleView.text = t.title
@@ -2153,6 +2268,7 @@ class VideoPlayerActivity : Activity() {
         p.playWhenReady = auto
         if (auto) p.play() else p.pause()
         player = p
+        if (!auto) syncPlayUi(false)
         syncKeepScreenOn()
         ui.removeCallbacks(ticker)
         ui.post(ticker)
@@ -2214,7 +2330,7 @@ class VideoPlayerActivity : Activity() {
             centerBtn.visibility = View.GONE
         } else {
             showControls()
-            if (player?.isPlaying != true) centerBtn.visibility = View.VISIBLE
+            if (player?.isPlaying != true) syncPlayUi(false)
         }
     }
 
@@ -2326,18 +2442,31 @@ class VideoPlayerActivity : Activity() {
     }
 
     /* ── 控件显隐 ── */
+    /* 字幕锚点：画面底边到窗口底部的距离（横屏上下有黑边时字幕贴画面底边，不落进黑边） */
+    private fun syncSubtitleInsets() {
+        if (!::subtitleOverlay.isInitialized || !::rootLayout.isInitialized || !::videoFrame.isInitialized) return
+        val inset = (rootLayout.height - videoFrame.contentBottom).coerceAtLeast(0)
+        subtitleOverlay.setVideoBottomInset(inset.toFloat())
+    }
+
     private fun setControls(show: Boolean, animate: Boolean) {
         controlsShown = show
+        if (::subtitleOverlay.isInitialized) {
+            /* 控件层显示时把字幕抬到底栏上方，避免被底部渐变和进度条压住 */
+            subtitleOverlay.setBottomLift(if (isFullscreen && show) dp(58).toFloat() else 0f)
+        }
         controls.animate().cancel()
         lockBtn.visibility = if (isFullscreen && (show || locked)) View.VISIBLE else View.GONE
         if (!animate) {
             controls.alpha = if (show) 1f else 0f
             controls.visibility = if (show) View.VISIBLE else View.GONE
+            applyCenterVisibility(false)
             return
         }
         controls.visibility = View.VISIBLE
         controls.animate().alpha(if (show) 1f else 0f).setDuration(200)
             .withEndAction { if (!controlsShown) controls.visibility = View.GONE }.start()
+        applyCenterVisibility(true)
     }
 
     private fun showControls() {
@@ -2442,7 +2571,9 @@ class VideoPlayerActivity : Activity() {
             seekDragging = false
             gesture = -1
             ui.removeCallbacks(hudRunnable)
+            ui.removeCallbacks(seekHudHide)
             fadeHud(false)
+            fadeSeekHud(false)
             if (seekDuration > 0L) {
                 seek.setProgress(seekStart.toFloat() / seekDuration)
                 curView.text = fmt(seekStart)
@@ -2545,6 +2676,7 @@ class VideoPlayerActivity : Activity() {
         ui.removeCallbacks(longRunnable)
         ui.removeCallbacks(singleTapRunnable)
         ui.removeCallbacks(seekResumeClear)
+        ui.removeCallbacks(seekHudHide)
         hideRunnable?.let { ui.removeCallbacks(it) }
         stopSubtitleWork()
         player?.release()
@@ -2632,6 +2764,141 @@ class VideoSeekBar(ctx: Context) : View(ctx) {
     fun setBuffered(b: Float) { buffered = b.coerceIn(0f, 1f); invalidate() }
 }
 
+/* ── 中央播放/暂停键：白色圆盘 + 黑色图标（参考截图：播放=三角，暂停=双竖条）──
+ * 圆盘略透，保留按下轻微缩小反馈；三角按视觉重心略右移，并用圆角描边收边。
+ */
+class CenterPlayButton(ctx: Context) : View(ctx) {
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+
+    private var playing = false
+
+    private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt() }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0B0B0B.toInt() }
+    private val triPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF0B0B0B.toInt()
+        style = Paint.Style.FILL_AND_STROKE
+        strokeWidth = dp(2.4f)
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val tri = Path()
+
+    init {
+        isClickable = true
+        isFocusable = true
+        contentDescription = "播放"
+    }
+
+    fun setPlaying(p: Boolean) {
+        if (playing != p) {
+            playing = p
+            contentDescription = if (p) "暂停" else "播放"
+            invalidate()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+    }
+
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val sc = if (isPressed) 0.93f else 1f
+        c.save()
+        c.scale(sc, sc, cx, cy)
+
+        val r = minOf(cx, cy) - dp(2f)
+        c.drawCircle(cx, cy, r, discPaint)
+
+        if (playing) {
+            /* 暂停：两条圆角竖条，整体水平居中 */
+            val barH = r * 0.85f
+            val barW = r * 0.23f
+            val gap = r * 0.26f
+            val rad = barW * 0.32f
+            val top = cy - barH / 2f
+            val bottom = cy + barH / 2f
+            val left = cx - (barW * 2 + gap) / 2f
+            c.drawRoundRect(left, top, left + barW, bottom, rad, rad, iconPaint)
+            val right = left + barW + gap
+            c.drawRoundRect(right, top, right + barW, bottom, rad, rad, iconPaint)
+        } else {
+            /* 播放：圆角三角，往右挪一点抵消竖直直边的视觉偏重 */
+            val triH = r * 0.85f
+            val triW = triH * 0.86f
+            val left = cx - triW / 2f + triW * 0.06f
+            val top = cy - triH / 2f
+            tri.reset()
+            tri.moveTo(left, top)
+            tri.lineTo(left, top + triH)
+            tri.lineTo(left + triW, cy)
+            tri.close()
+            c.drawPath(tri, triPaint)
+        }
+
+        c.restore()
+    }
+
+    override fun setPressed(pressed: Boolean) {
+        if (isPressed != pressed) {
+            super.setPressed(pressed)
+            invalidate()
+        }
+    }
+}
+
+/* ── 横滑进度浮层：大号目标时间 + 下方一条细进度线 ──
+ * 参照主流播放器拖动时的观感：正中间一个很醒目的大字时间（拖动目标位置），
+ * 下面用一条细线 + 圆点标出目标在整段时长里的位置；不加背板，白字带阴影直接压在画面上。
+ */
+class SeekHudView(ctx: Context) : View(ctx) {
+
+    private var timeText = "0:00"
+    private var ratio = 0f
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+
+    private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        textSize = dp(40f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(dp(6f), 0f, dp(1f), 0xCC000000.toInt())
+    }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x59FFFFFF }
+    private val progPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+
+    fun setData(text: String, r: Float) {
+        timeText = text
+        ratio = r.coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(112f).toInt())
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        /* 大号时间：基线略高于竖直中线，视觉重心更稳 */
+        c.drawText(timeText, w / 2f, height * 0.44f, timePaint)
+
+        /* 细进度线：目标位置之前的填白，再叠一个圆点 */
+        val trackW = (w - dp(28f)).coerceAtLeast(1f)
+        val left = (w - trackW) / 2f
+        val cy = height * 0.78f
+        val th = dp(3f)
+        c.drawRoundRect(left, cy - th / 2f, left + trackW, cy + th / 2f, th / 2f, th / 2f, trackPaint)
+        val px = left + trackW * ratio
+        c.drawRoundRect(left, cy - th / 2f, px, cy + th / 2f, th / 2f, th / 2f, progPaint)
+        c.drawCircle(px, cy, dp(4.5f), thumbPaint)
+    }
+}
+
 /* ── 画面容器：stretch=false 保持原比例居中留黑边；true 拉伸铺满 ──
  * 只决定视频画面在屏幕上的尺寸与居中方式，容器本身始终占满全屏。
  */
@@ -2650,6 +2917,13 @@ class AspectLayout(ctx: Context) : ViewGroup(ctx) {
 
     private var childW = 0
     private var childH = 0
+
+    /** 画面内容底边在容器内的 y 坐标（含上下黑边时用于字幕贴画面底边） */
+    var contentBottom = 0
+        private set
+
+    /** 画面内容布局完成后回调（尺寸/比例变化时刷新字幕锚点） */
+    var onContentLayout: (() -> Unit)? = null
 
     init { setClipChildren(true) }
 
@@ -2687,6 +2961,8 @@ class AspectLayout(ctx: Context) : ViewGroup(ctx) {
         val cx = (width - childW) / 2
         val cy = (height - childH) / 2
         getChildAt(0).layout(cx, cy, cx + childW, cy + childH)
+        contentBottom = cy + childH
+        onContentLayout?.invoke()
     }
 }
 

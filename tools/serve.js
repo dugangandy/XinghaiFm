@@ -2290,8 +2290,8 @@ const server = http.createServer(async function (req, res) {
       }
       const q = String(b.q || ASSUBS.guessQuery(rel)).trim();
       try {
-        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs });
-        const ranked = ASSUBS.rankCandidates(raw, langs, q).slice(0, 12);
+        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs, isFile: false });
+        const ranked = ASSUBS.relevanceResults(raw).slice(0, 12);
         return json(res, {
           configured: true,
           results: ranked.map(function (c) {
@@ -2299,7 +2299,8 @@ const server = http.createServer(async function (req, res) {
               id: c.id, provider: c.provider, title: c.title, filename: c.filename || '',
               lang: c.lang || '', langs: Array.isArray(c.langs) ? c.langs : (c.lang ? [c.lang] : []),
               label: c.label || ASSUBS.labelFor(c.lang),
-              format: c.format || '', score: c.score || 0
+              format: c.format || '', source: c.source || '',
+              downloads: c.downloads || c.score || 0, score: c.score || 0
             };
           })
         });
@@ -2369,7 +2370,7 @@ const server = http.createServer(async function (req, res) {
     if (!task) {
       task = (async function () {
         const q = ASSUBS.guessQuery(String(b.title || '').trim() || rel) || ASSUBS.guessQuery(rel);
-        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs });
+        const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs, isFile: true });
         const ranked = ASSUBS.rankCandidates(raw, langs, q);
         if (!ranked.length) throw ASSUBS.subError('ASSRT_NOT_FOUND', '没有找到匹配的字幕', 404);
         let lastErr = null;

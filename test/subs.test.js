@@ -180,6 +180,25 @@ test('候选排序：语言偏好优先，其次标题匹配与热度', function
   assert.equal(S.langRank('zh-Hant', ['zh-Hans', 'zh-Hant']), 10);
 });
 
+test('搜索接口：手动搜索按普通关键词，自动匹配才带 is_file', function () {
+  const manual = S.assrtSearchUrl('侏罗纪公园1', false);
+  assert.ok(manual.indexOf('is_file=1') < 0, '手动搜索不应限制为文件名');
+  assert.ok(manual.indexOf(encodeURIComponent('侏罗纪公园1')) > 0);
+  const auto = S.assrtSearchUrl('Jurassic.Park.1993', true);
+  assert.ok(auto.indexOf('is_file=1') > 0, '自动匹配应按视频文件名搜索');
+});
+
+test('搜索面板保持 Assrt 返回的相关度顺序，不按语言/热度重排', function () {
+  const raw = [
+    { id: '638273', title: '侏罗纪公园 1 2 3', lang: 'zh-Hans', score: 1886 },
+    { id: '33165', title: '侏罗纪公园1', lang: 'zh-Hans', score: 315 },
+    { id: '158940', title: '侏罗纪公园1-3', lang: 'zh-Hans', score: 408 }
+  ];
+  const out = S.relevanceResults(raw);
+  assert.deepEqual(out.map(function (x) { return x.id; }), ['638273', '33165', '158940']);
+  assert.notStrictEqual(out, raw, '返回新数组，避免调用方修改原结果');
+});
+
 test('Assrt 搜索结果归一化：新版 id/lang 映射与旧版 fileid/m_* 两种格式', function () {
   /* 新版（人人影视）：id + native_name + subtype + lang.langlist 对象 */
   const newer = S.assrtNormalizeSearch({
@@ -205,6 +224,14 @@ test('Assrt 搜索结果归一化：新版 id/lang 映射与旧版 fileid/m_* �
   assert.equal(older.format, 'srt');
   assert.equal(older.label, '简 繁');
   assert.equal(older.score, 7462);
+  assert.equal(older.downloads, 7462, '旧版搜索结果的下载次数应保留');
+
+  const withSource = S.assrtNormalizeSearch({
+    id: 715079, native_name: '侏罗纪公园1', release_site: '人人影视YYeTs', down_count: 1886,
+    subtype: 'Subrip(srt)', lang: { desc: '简', langlist: { langchs: true } }
+  });
+  assert.equal(withSource.source, '人人影视YYeTs');
+  assert.equal(withSource.downloads, 1886);
 
   /* 双语 / SUP 图片字幕 / 繁体 */
   assert.equal(S.assrtLang({ lang: { langlist: { langdou: true, langeng: true, langchs: true } } }), 'zh-Hans');

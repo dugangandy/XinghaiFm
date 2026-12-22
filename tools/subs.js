@@ -802,6 +802,8 @@ function assrtNormalizeSearch(s) {
   const title = String(src.native_name || src.m_title || src.m_videoname || src.videoname || src.sub_name || src.filename || '');
   const filename = String(src.filename || src.sub_name || '');
   const score = Number(src.down_count || src.vote_score || src.score || 0) || 0;
+  const downloads = Number(src.down_count != null ? src.down_count : (src.download_count != null ? src.download_count : 0)) || 0;
+  const source = String(src.release_site || src.source || '').trim();
   return {
     provider: 'assrt',
     id: id == null ? '' : String(id),
@@ -811,19 +813,33 @@ function assrtNormalizeSearch(s) {
     langs: langs,
     label: String((src.lang && src.lang.desc) || src.m_lang || labelFor(lang)).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim(),
     format: assrtFormat(src),
+    source: source,
+    downloads: downloads,
     score: score
   };
+}
+
+function assrtSearchUrl(q, isFile) {
+  /* 手动搜索按普通关键词查（和网页搜索一致，交给 Assrt 按相关度返回）；
+     自动匹配传的是视频文件名，才加 is_file=1 让它忽略片名外的发布参数 */
+  return '/v1/sub/search?q=' + encodeURIComponent(q) + '&cnt=15&pos=0' + (isFile ? '&is_file=1' : '');
 }
 
 function assrtSearch(cfg, opts) {
   const o = opts || {};
   const q = String(o.q || '').trim();
   if (q.length < 2) return Promise.resolve([]);
-  const api = '/v1/sub/search?q=' + encodeURIComponent(q) + '&cnt=15&pos=0&is_file=1';
+  const api = assrtSearchUrl(q, o.isFile !== false);
   return assrtGet(cfg, api).then(function (j) {
     const list = (j && j.sub && Array.isArray(j.sub.subs)) ? j.sub.subs : [];
     return list.map(assrtNormalizeSearch).filter(function (x) { return x.id; });
   });
+}
+
+/* 搜索面板的结果排序：保持 Assrt 搜索接口返回的顺序（其默认即按相关度），
+   不再按语言偏好/下载量重排，与网页 ?sort=relevance 的观感一致。 */
+function relevanceResults(list) {
+  return (Array.isArray(list) ? list : []).slice();
 }
 
 function assrtDetail(cfg, id) {
@@ -1147,6 +1163,8 @@ module.exports = {
   providers: providers,
   getProvider: getProvider,
   assrtSearch: assrtSearch,
+  assrtSearchUrl: assrtSearchUrl,
+  relevanceResults: relevanceResults,
   assrtDetail: assrtDetail,
   assrtLang: assrtLang,
   assrtLangs: assrtLangs,

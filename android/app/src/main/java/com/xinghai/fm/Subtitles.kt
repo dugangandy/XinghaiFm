@@ -301,7 +301,7 @@ fun parseSubTracks(arr: JSONArray?, base: String): List<Subs.Track> {
     return out
 }
 
-/* 视频上方的字幕层：单个 View 自绘多行文本，居中贴底（留出控制栏高度）。
+/* 视频上方的字幕层：单个 View 自绘多行文本，居中贴底（横屏贴近底部，竖屏留出控制栏高度）。
    注意：不能可点击/可聚焦，否则会把全屏手势层的触摸吃掉。
    字幕文本由 App 自己解析后按播放进度喂进来，不再挂 ExoPlayer 文本轨，换字幕无需重建视频源；
    折行结果会缓存，只有当前显示内容/字号/宽度变化时才重新排版。 */
@@ -324,11 +324,16 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         strokeJoin = Paint.Join.ROUND
         color = 0xE6000000.toInt()
     }
-    private var lines: List<String> = emptyList()
+    private var lines: List<Line> = emptyList()
     private var linesDirty = true
     private var cachedMaxW = -1f
+    private var cachedLandscape = false
     private var lineH = 0f
-    private var fontTop = 0f
+    private var bottomLift = 0f           // 控件层显示时整体抬高，避免被底栏和底部渐变压住
+    private var videoBottomInset = 0f     // 画面底部到窗口底部的黑边高度（横屏锚定画面底边用）
+
+    /* 一行字幕：文本、本行字号（横屏长行会单独缩小）、下行高度（用于贴底对齐） */
+    private data class Line(val text: String, val sizePx: Float, val descent: Float)
 
     init {
         isClickable = false
@@ -346,6 +351,20 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
     }
 
     fun hasCues(): Boolean = cues.isNotEmpty()
+
+    /* 控件显示/隐藏时调整字幕的贴底高度（横屏用） */
+    fun setBottomLift(px: Float) {
+        if (bottomLift == px) return
+        bottomLift = px
+        invalidate()
+    }
+
+    /* 画面底部到窗口底部的黑边高度：横屏字幕锚定画面底边，不落进上下黑边 */
+    fun setVideoBottomInset(px: Float) {
+        if (videoBottomInset == px) return
+        videoBottomInset = px
+        invalidate()
+    }
 
     /* 整轨替换（解析好的时间轴列表，按 start 升序） */
     fun setTimedCues(list: List<Subs.TimedCue>) {
@@ -408,29 +427,41 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         invalidate()
     }
 
-    private fun buildLines(maxW: Float) {
-        val sizePx = textSizeSp * scaled
-        fill.textSize = sizePx
-        stroke.textSize = sizePx
-        stroke.strokeWidth = Math.max(3f * density, sizePx * 0.09f)
-        val out = ArrayList<String>(activeIdx.size * 2)
+    private fun buildLines(maxW: Float, landscape: Boolean) {
+        val raws = ArrayList<String>()
         for (idx in activeIdx) {
             val block = cues[idx].text
             if (block.isEmpty()) continue
             for (raw in block.split('\n')) {
-                var s = raw.trim()
-                while (s.isNotEmpty()) {
-                    val n = Math.max(1, fill.breakText(s, true, maxW, null))
-                    out.add(s.substring(0, n))
-                    s = s.substring(n).trimStart()
-                }
+                val s = raw.trim()
+                if (s.isNotEmpty()) raws.add(s)
             }
         }
+        val basePx = textSizeSp * scaled
+        /* 横屏尽量一行完整显示：逐行等比缩小（不低于 12sp 与基础字号 55% 的较大值），仍放不下才折行 */
+        val minPx = Math.max(12f * scaled, basePx * 0.55f)
+        val out = ArrayList<Line>(raws.size * 2)
+        for (raw in raws) {
+            fill.textSize = basePx
+            var sizePx = basePx
+            if (landscape) {
+                val textW = fill.measureText(raw)
+                if (textW > maxW) sizePx = Math.max(minPx, basePx * maxW / textW)
+            }
+            fill.textSize = sizePx
+            var s = raw
+            while (s.isNotEmpty()) {
+                val n = Math.max(1, fill.breakText(s, true, maxW, null))
+                out.add(Line(s.substring(0, n), sizePx, fill.fontMetrics.descent))
+                s = s.substring(n).trimStart()
+            }
+        }
+        fill.textSize = basePx
         val fm = fill.fontMetrics
         lineH = fm.bottom - fm.top + 2f * density
-        fontTop = fm.top
         lines = out
         cachedMaxW = maxW
+        cachedLandscape = landscape
         linesDirty = false
     }
 
@@ -442,17 +473,25 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         val pad = 10f * density
         val maxW = w - pad * 2
         if (maxW <= 0) return
-        if (linesDirty || maxW != cachedMaxW) buildLines(maxW)
+        val landscape = w > h
+        if (linesDirty || maxW != cachedMaxW || landscape != cachedLandscape) buildLines(maxW, landscape)
         if (lines.isEmpty()) return
 
-        val totalH = lineH * lines.size
-        /* 字幕贴底一些：原来 58dp/10% 偏高，压到 50dp/7%；底栏控件约 54dp，仍留出约 8dp 间隙 */
-        val bottomInset = Math.max(50f * density, h * 0.07f)
-        var baseline = h - bottomInset - pad - totalH - fontTop
+        /* 字块底边位置：横屏贴近画面底边（与参考截图对齐），竖屏仍留在底栏控件上方 */
+        val inset = if (landscape) videoBottomInset else 0f
+        val lift = if (landscape) bottomLift else 0f
+        val bottomGap = if (landscape) Math.max(6f * density, h * 0.02f)
+                        else Math.max(50f * density, h * 0.07f) + pad
+        val bottomY = h - inset - bottomGap - lift
+        val last = lines[lines.size - 1]
+        var baseline = bottomY - last.descent - lineH * (lines.size - 1)
         fill.color = textColor
         for (line in lines) {
-            canvas.drawText(line, w / 2f, baseline, stroke)
-            canvas.drawText(line, w / 2f, baseline, fill)
+            fill.textSize = line.sizePx
+            stroke.textSize = line.sizePx
+            stroke.strokeWidth = Math.max(1.2f * density, line.sizePx * 0.09f)
+            canvas.drawText(line.text, w / 2f, baseline, stroke)
+            canvas.drawText(line.text, w / 2f, baseline, fill)
             baseline += lineH
         }
     }
