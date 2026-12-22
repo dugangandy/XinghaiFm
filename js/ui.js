@@ -32,7 +32,6 @@
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
   let statsViewTeardown = null;   // 统计页的实时订阅与定时器，换页时必须显式清掉
   let albumViewTeardown = null;   // 专辑管理页的批量抓取任务，换页 / 换库时必须停掉
-  let meLayerCloser = null;       // 「我的」页自己的弹层 / 搜索层：返回键优先收它，重绘 / 换页时清空
   /* 批量补封面的任务状态：只在本次会话内有效，不落盘。
      rows 以专辑 id 为键（渲染时按 albumId 合并），离开页面再回来还能看到上次的抓取结果 */
   let coverJob = null;
@@ -925,7 +924,7 @@
   }
 
   /* 手机底部 tab 栏：只在 5 个顶层视图显示，子页 / 搜索 / 详情页隐藏（对齐云听）；
-     「我的」是带自己底部五栏的独立浅色页，这里不再叠一条旧底栏 */
+     「我的」是带自己底部五栏的独立页，这里不再叠一条旧底栏 */
   function paintTabbar() {
     const show = isPhone() && isTopTab(state.view) && !state.q && state.view !== 'me';
     if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
@@ -1308,9 +1307,9 @@
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
-    /* 「我的」独立浅色页自带顶栏，隐藏原顶栏齿轮；其余页面保留齿轮，
-       让手机端仍能从顶栏设置菜单进入资源库 / 存储 / 统计 / 关于等原有功能 */
-    if (refs.btnSettings) refs.btnSettings.hidden = meMode;
+    /* 手机端设置全部收进「我的」tab：顶栏齿轮隐藏；桌面端保留齿轮，
+       两边共用 settingsGroups()，权限与显隐口径一致 */
+    if (refs.btnSettings) refs.btnSettings.hidden = isPhone() || meMode;
     /* 搜索态下一律按常规顶栏走：搜索框必须还在 */
     const cfg = (isPhone() && !state.q) ? PHONE_TOPBAR[state.view] : null;
     if (refs.topbar) {
@@ -1397,7 +1396,6 @@
     if (albumViewTeardown) { try { albumViewTeardown(); } catch (e) {} albumViewTeardown = null; }
     /* 大图预览挂在 body 上，换页 / 刷新时必须手动收掉 */
     closeCoverViewer();
-    meLayerCloser = null;
     v.innerHTML = '';
     gridTail = null;
     trackTail = null;
@@ -1878,258 +1876,203 @@
     return wrap;
   }
 
-  /* ── 「我的」：浅色独立页 ──
-     整页只在 #/me 生效（body.me-route 隐藏原侧栏/顶栏/播放条/底部栏），
-     页面只保留：顶栏（搜索/扫码/消息）、四个快捷入口、收藏/最近播放/下载管理、
-     观看历史、活动横幅、更多功能、底部五栏（首页/有声书/广播/影视/我的）。 */
+  /* ── 「我的」：独立页 ──
+     整页只在 #/me 生效（body.me-route 隐藏原侧栏 / 顶栏 / 播放条 / 全局底栏），
+     内容：账户卡、我的内容、资源管理 / 维护 / 关于（与顶栏设置菜单共用 settingsGroups，
+     权限与显隐口径一致）、底部五栏。配色全部走全局 CSS 变量，跟随浅色 / 深色主题自动切换。 */
   const MP_ICONS = {
-    search: '<circle cx="11" cy="11" r="6.6"/><path d="m16 16 4.4 4.4"/>',
-    scan: '<path d="M4 8.5V5.6A1.6 1.6 0 0 1 5.6 4h2.9M20 8.5V5.6A1.6 1.6 0 0 0 18.4 4h-2.9M4 15.5v2.9A1.6 1.6 0 0 0 5.6 20h2.9M20 15.5v2.9a1.6 1.6 0 0 1-1.6 1.6h-2.9"/><path d="M8.1 12h7.8"/>',
-    bell: '<path d="M6.3 17.2h11.4l-1.3-1.9V10a4.4 4.4 0 0 0-8.8 0v5.3z"/><path d="M10.1 19.4a2.1 2.1 0 0 0 3.8 0"/>',
-    follow: '<circle cx="9.7" cy="7" r="3.2"/><path d="M3.8 20v-1.4A5.9 5.9 0 0 1 9.7 12.7c1.4 0 2.6.4 3.7 1.2"/><path class="mp-red" d="M18.5 14.2v6M15.5 17.2h6"/>',
-    cache: '<path d="M5 13.4v4.3A1.8 1.8 0 0 0 6.8 19.5h10.4a1.8 1.8 0 0 0 1.8-1.8v-4.3"/><path class="mp-red" d="M12 4.4v10.3m0 0 3.2-3.2M12 14.7l-3.2-3.2"/>',
-    star: '<path d="m12 4.1 2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 16.4 7.2 19l.9-5.4-3.9-3.8 5.4-.8Z"/><path class="mp-red" d="M10.1 11.4c1 .7 2.8.7 3.8 0" stroke-width="1.6"/>',
-    order: '<rect x="5" y="3.8" width="14" height="16.4" rx="2.5"/><path d="M8.5 8.2h7"/><path class="mp-red" d="M8.5 12h7M8.5 15.6h4.6"/>',
-    fav: '<path d="M12 20s-7.5-4.6-7.5-9.6A4.4 4.4 0 0 1 12 7.5a4.4 4.4 0 0 1 7.5 2.9C19.5 15.4 12 20 12 20Z"/>',
-    recent: '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.6V12l3 1.9"/>',
-    download: '<path d="M12 4v10m0 0 4.2-4.2M12 14l-4.2-4.2M5 19h14"/>',
-    chevron: '<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
-    collect: '<path d="M4 13.4V6.2A1.7 1.7 0 0 1 5.7 4.5h12.6A1.7 1.7 0 0 1 20 6.2v7.2"/><path d="M4 13.4h4.8l1.2 2.2h4l1.2-2.2H20v4.7a1.7 1.7 0 0 1-1.7 1.7H5.7A1.7 1.7 0 0 1 4 18.1Z"/><path d="M12 14V7.7m0 0-2.2 2.2M12 7.7l2.2 2.2"/>',
-    circle: '<path d="M18.8 8.6A8.1 8.1 0 1 0 20 13.2"/><circle cx="15.2" cy="13.4" r="2.1"/>',
-    comment: '<path d="M4.5 6.3A2.3 2.3 0 0 1 6.8 4h10.4a2.3 2.3 0 0 1 2.3 2.3v7.2a2.3 2.3 0 0 1-2.3 2.3h-6.8L6 19v-3.2h-.2a1.3 1.3 0 0 1-1.3-1.2Z"/><circle cx="9.4" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="14.6" cy="10" r="1" fill="currentColor" stroke="none"/>',
-    vip: '<path d="M4.2 8.6 7.8 4.7h8.4l3.6 3.9-7.8 11.1Z"/><path d="M4.5 8.9h15M9.4 8.9 12 18.2l2.6-9.3"/><path d="M8.8 12.7h6.4"/>',
-    gamepad: '<path d="M7.3 7.8h9.4a4.2 4.2 0 0 1 4.2 5l-.6 3.1a2.5 2.5 0 0 1-4.4 1.2l-1.1-1.3H9.2l-1.1 1.3a2.5 2.5 0 0 1-4.4-1.2l-.6-3.1a4.2 4.2 0 0 1 4.2-5Z"/><path d="M8 10.4v2.8M6.6 11.8h2.8"/><circle cx="15.3" cy="11" r=".9" fill="currentColor" stroke="none"/><circle cx="17.3" cy="13" r=".9" fill="currentColor" stroke="none"/>',
-    video: '<path d="M13.4 4.2H6.1a2 2 0 0 0-2 2v11.6a2 2 0 0 0 2 2h11.8a2 2 0 0 0 2-2v-7.4"/><path d="M18.6 4.2v5M16.1 6.7h5"/>',
-    feedback: '<path d="M19.4 12.9v4.9a2 2 0 0 1-2 2H6.2a2 2 0 0 1-2-2V6.6a2 2 0 0 1 2-2h5.6"/><path d="m10 14.2.6-3L17 4.8l2.3 2.3-6.4 6.4Z"/>',
-    settings: '<path d="m12 3.2 7.2 4.2v9.2L12 20.8l-7.2-4.2V7.4Z"/><circle cx="12" cy="12" r="2.4"/>',
     home: '<path d="M4 10.9 12 4l8 6.9v8.3a1.4 1.4 0 0 1-1.4 1.4H5.4A1.4 1.4 0 0 1 4 19.2Z"/><path d="M9.6 15.2h4.8"/>',
     audiobook: '<path d="M4.5 15v-3a7.5 7.5 0 0 1 15 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="2"/><rect x="17" y="14" width="4" height="6.5" rx="2"/>',
     radio: '<circle cx="12" cy="14" r="2.4"/><path d="M7.7 9.7a6 6 0 0 0 0 8.6M16.3 9.7a6 6 0 0 1 0 8.6"/><path d="M12 11.6V4.2l6-1.8"/>',
     film: '<rect x="3" y="6.2" width="12" height="11.6" rx="2.4"/><path d="m15 11.2 6-3.2v8l-6-3.2z"/>',
-    user: '<circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.6a6.8 6.8 0 0 1 13.6 0Z"/>',
-    close: '<path d="m6 6 12 12M18 6 6 18"/>'
+    user: '<circle cx="12" cy="8.2" r="3.4"/><path d="M5.2 19.6a6.8 6.8 0 0 1 13.6 0Z"/>'
   };
-  const MP_HISTORY = [
-    { img: 'hist-jet.svg', title: '《24小时》', sub: '20261219 【2…', full: '20261219 完整版：聚焦今日全球热点' },
-    { img: 'hist-football.svg', title: '英超｜马奎尔伤', sub: '停补时咬牙百…', full: '英超：马奎尔伤停补时咬牙百秒坚守' },
-    { img: 'hist-warship.svg', title: '《兵器面面观》', sub: '20261217 砺剑…', full: '20261217 砺剑大洋：歼-15“飞鲨”的迭代升级' },
-    { img: 'hist-drama.svg', title: '《当幸福来敲门》', sub: '骗局背后的真相', full: '当幸福来敲门：骗局背后的真相' }
-  ];
-  const MP_MORE = [
-    { icon: 'collect', label: '征集' },
-    { icon: 'circle', label: '我的圈子' },
-    { icon: 'comment', label: '我的评论' },
-    { icon: 'vip', label: '会员权益' },
-    { icon: 'gamepad', label: '休闲时刻' },
-    { icon: 'video', label: '入驻中视频' },
-    { icon: 'feedback', label: '用户反馈' },
-    { icon: 'settings', label: '设置' }
-  ];
-  let mpToastTimer = 0;
-
   function mpIcon(name, cls) {
     return '<svg class="mp-ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       (MP_ICONS[name] || '') + '</svg>';
   }
 
-  function bindMe(wrap) {
-    const head = wrap.querySelector('.mp-header');
-    const mask = wrap.querySelector('[data-mp-mask]');
-    const sheetBody = wrap.querySelector('[data-mp-sheet-body]');
-    const toastEl = wrap.querySelector('.mp-toast');
-    const searchInput = wrap.querySelector('.mp-search-box input');
-    let sheetReturnFocus = null;
-
-    function showToast(msg) {
-      if (!toastEl) return;
-      toastEl.textContent = msg || '功能即将开放';
-      toastEl.classList.add('show');
-      clearTimeout(mpToastTimer);
-      mpToastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1800);
+  /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
+  function settingsGroups() {
+    const resource = [];
+    if (canManageLib()) {
+      resource.push({ key: 'libs', label: '资源库设置', icon: 'library', sub: '添加 / 重命名 / 重新定位 / 移除', onClick: openLibDrawer });
     }
-    function closeSearch() {
-      if (!head.classList.contains('is-searching')) return false;
-      head.classList.remove('is-searching');
-      if (searchInput && document.activeElement === searchInput) searchInput.blur();
-      return true;
+    if (canManageUsers()) {
+      resource.push({ key: 'users', label: '用户管理', icon: 'users', sub: '服务端多用户', onClick: openUserDrawer });
     }
-    function openSheet() {
-      if (!mask) return;
-      if (mask.hidden) sheetReturnFocus = document.activeElement;
-      mask.hidden = false;
-      requestAnimationFrame(function () { if (!mask.hidden) mask.classList.add('show'); });
-      const x = mask.querySelector('.mp-sheet-x');
-      if (x) x.focus();
-    }
-    function closeSheet() {
-      if (!mask || mask.hidden) return;
-      mask.classList.remove('show');
-      const back = sheetReturnFocus;
-      sheetReturnFocus = null;
-      setTimeout(function () {
-        if (mask.classList.contains('show')) return;   /* 220ms 内又打开了：别把新弹层和焦点收掉 */
-        mask.hidden = true;
-        if (back && back.isConnected && typeof back.focus === 'function') back.focus();
-      }, 220);
-    }
-    /* 键盘 Esc / 安卓系统返回键共用一个收口：先收底部弹层，再收搜索层 */
-    function closeMeTop() {
-      if (mask && !mask.hidden) { closeSheet(); return true; }
-      return closeSearch();
-    }
-    meLayerCloser = closeMeTop;
-
-    function openHistory(it) {
-      if (!it) return;
-      sheetBody.innerHTML = '<div class="mp-sheet-title">观看历史</div>' +
-        '<div class="mp-hist-preview"><img src="assets/me/' + esc(it.img) + '" alt="">' +
-        '<div><b>' + esc(it.title) + '</b><small>' + esc(it.full) + '</small></div></div>' +
-        '<div class="mp-sheet-actions"><button type="button" class="mp-btn mp-btn-ghost" data-mp="sheet-close">关闭</button>' +
-        '<button type="button" class="mp-btn mp-btn-primary" data-mp="sheet-toast" data-msg="正在打开「' + esc(it.title) + '」">继续观看</button></div>';
-      openSheet();
-    }
-
-    wrap.addEventListener('click', function (e) {
-      const el = e.target.closest('[data-mp]');
-      if (!el || !wrap.contains(el)) return;
-      const act = el.dataset.mp;
-      if (act === 'toast') { showToast(el.dataset.msg); return; }
-      if (act === 'search') {
-        head.classList.add('is-searching');
-        if (searchInput) { searchInput.value = ''; setTimeout(function () { searchInput.focus(); }, 20); }
-        return;
-      }
-      if (act === 'search-cancel') { closeSearch(); return; }
-      if (act === 'scan') { showToast('扫一扫即将开放'); return; }
-      if (act === 'nav') { if (el.dataset.href) go(el.dataset.href); return; }
-      if (act === 'downloads') {
-        if (canDownload()) go('#/downloads');
-        else showToast('下载管理仅在 App 内可用');
-        return;
-      }
-      if (act === 'bell') { showToast('暂无新消息'); return; }
-      if (act === 'history-all') {
-        const sc = wrap.querySelector('[data-mp-hist-scroll]');
-        if (sc) sc.scrollTo({ left: sc.scrollWidth, behavior: 'smooth' });
-        return;
-      }
-      if (act === 'history') { openHistory(MP_HISTORY[Number(el.dataset.idx)]); return; }
-      if (act === 'sheet-close') { closeSheet(); return; }
-      if (act === 'sheet-toast') {
-        const msg = el.dataset.msg || '';
-        closeSheet();
-        if (msg) showToast(msg);
-        return;
-      }
-      if (act === 'tab') {
-        const tab = el.dataset.tab;
-        if (tab === 'me') { refs.view.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-        /* 首页 / 有声书 / 广播 / 影视走全站统一的切换逻辑（有声书、影视会各自记库） */
-        switchToTab(tab);
-      }
-    });
-
-    wrap.addEventListener('submit', function (e) {
-      const f = e.target;
-      if (f.matches('.mp-search-box')) {
-        e.preventDefault();
-        const val = f.querySelector('input').value.trim();
-        if (!val) { showToast('请输入搜索内容'); return; }
-        showToast('正在搜索「' + val + '」');
-      }
-    });
-
-    wrap.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape') return;
-      if (closeMeTop()) e.stopPropagation();
-    });
-    if (mask) {
-      mask.addEventListener('click', function (e) { if (e.target === mask) closeSheet(); });
-      /* 弹层内 Tab 循环，避免键盘焦点跑到被遮罩的页面上 */
-      mask.addEventListener('keydown', function (e) {
-        if (e.key !== 'Tab') return;
-        const items = Array.prototype.slice.call(mask.querySelectorAll('button, input, a[href], select, textarea'))
-          .filter(function (el) { return !el.disabled && !el.hidden; });
-        if (!items.length) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        const active = document.activeElement;
-        if (e.shiftKey && (active === first || !mask.contains(active))) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    /* 目录结构只在桌面端改（canEditGroup 判定），dirModeItems 自带分组标题 */
+    const curLib = FM.fs.active();
+    if (curLib && canEditGroup()) {
+      dirModeItems(curLib, function () { renderAll({ quiet: true }); }).forEach(function (it) {
+        if (it.head) {
+          resource.push({ head: it.head });
+        } else {
+          resource.push({
+            key: 'dirMode', label: it.label, icon: it.icon || 'folder', sub: it.sub || '',
+            right: it.right === 'check' ? 'check' : '', onClick: it.onClick
+          });
+        }
       });
     }
+    /* 扫描是主机上的重活，只有管理权限才给入口（网页端普通用户只读） */
+    if (canManageLib()) {
+      resource.push({ key: 'scan', label: '重新扫描', icon: 'refresh', sub: '重新读取主机上的资源库目录', onClick: doScan });
+    }
+    /* 服务器设置属于主机级配置，只有管理员可见；外观（浅色 / 深色主题）在安卓壳里切换 */
+    if (canManageLib()) {
+      if (FM.fs.desktop) {
+        resource.push({
+          key: 'remote', label: FM.fs.remote ? '远程服务器设置' : '连接远程服务器',
+          icon: 'server', onClick: openRemoteDialog
+        });
+      } else if (FM.android) {
+        resource.push({ key: 'server', label: '服务器设置', icon: 'server', onClick: function () { FM.android.openSettings(); } });
+        resource.push({ key: 'appearance', label: '外观设置', icon: 'settings', onClick: function () { FM.android.openAppearance(); } });
+      }
+    }
+    /* 字幕源和 Alist 配置同一道闸门：服务端管理员 + 非免密。手机 / 网页都能配 */
+    if (canConfigAlist()) {
+      resource.push({ key: 'subs', label: '字幕源设置', icon: 'settings', onClick: openSubsConfigDialog });
+    }
+
+    const maintenance = [
+      { key: 'storage', label: '存储管理', icon: 'broom', sub: '索引 / 封面 / 下载数据', onClick: openStorageManager }
+    ];
+    if (FM.android && FM.android.native) {
+      maintenance.push({
+        key: 'update', label: '软件更新', icon: 'update', cls: 'upd-item', rightText: updMenuTail(),
+        updTail: true, onClick: onUpdateMenu
+      });
+    }
+
+    const ver = appVersion();
+    const other = [
+      /* 收听统计是整页视图，在「我的」页归入「我的内容」，顶栏菜单里仍保留入口 */
+      { key: 'stats', label: '收听统计', icon: 'chart', onClick: function () { go('#/stats'); } },
+      { key: 'about', label: '关于', icon: 'headphones', rightText: ver ? 'v' + ver : '', onClick: openAbout }
+    ];
+    /* 退出登录：安卓壳走原生桥（清会话回登录页），浏览器直连走服务端登出 */
+    if (FM.android || (!FM.fs.desktop && FM.fs.serverReached)) {
+      other.push({
+        key: 'logout', label: '退出登录', icon: 'logout', danger: true,
+        onClick: function () {
+          /* 旧 APK 没有 logout 桥：退回服务端登出，WebView 会显示登录页 */
+          if (!(FM.android && FM.android.logout && FM.android.logout())) {
+            location.href = '/__auth/logout';
+          }
+        }
+      });
+    }
+
+    return [
+      { id: 'resource', title: '资源管理', items: resource },
+      { id: 'maintenance', title: '维护', items: maintenance },
+      { id: 'other', title: '关于', items: other }
+    ].filter(function (g) { return g.items.length; });
+  }
+
+  function meRow(it) {
+    const b = U.el('button', { class: 'mp-row' + (it.danger ? ' danger' : ''), type: 'button' });
+    let right = '';
+    if (it.right === 'check') {
+      right = '<span class="mp-row-check">' + icon('check') + '</span>';
+    } else {
+      if (it.rightText != null || it.updTail) {
+        right += '<span class="mp-row-tail"' + (it.updTail ? ' data-upd-tail' : '') + '>' + esc(it.rightText || '') + '</span>';
+      }
+      right += '<span class="mp-row-arrow">' + icon('chevron') + '</span>';
+    }
+    b.innerHTML = '<span class="mp-row-ic">' + icon(it.icon || 'chevron') + '</span>' +
+      '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>' +
+      right;
+    b.addEventListener('click', function () { if (typeof it.onClick === 'function') it.onClick(); });
+    return b;
+  }
+  function meSection(title, rows) {
+    if (!rows || !rows.length) return null;
+    const sec = U.el('section', { class: 'mp-card mp-sec', 'aria-label': title });
+    sec.appendChild(U.el('h2', { class: 'mp-sec-title', text: title }));
+    rows.forEach(function (r) { sec.appendChild(r); });
+    return sec;
   }
 
   function viewMe() {
     const wrap = U.el('div', { class: 'mp-page' });
-    const quick = [
-      { icon: 'follow', label: '我的关注', msg: '还没有关注的内容' },
-      { icon: 'cache', label: '我的缓存', msg: '暂无缓存内容' },
-      { icon: 'star', label: '收藏和预约', msg: '还没有收藏和预约' },
-      { icon: 'order', label: '我的订单', msg: '暂无订单' }
+    const lib = FM.fs.active();
+    const role = FM.fs.isAdmin ? '管理员'
+      : (FM.fs.desktop ? '本地用户' : (FM.fs.noAuth ? '免密用户' : '普通用户'));
+
+    wrap.innerHTML = '<header class="mp-header"><h1>我的</h1></header>' +
+      '<main class="mp-body"></main>' +
+      '<nav class="mp-nav" aria-label="底部导航"></nav>';
+    const body = wrap.querySelector('.mp-body');
+
+    /* 账户卡 */
+    const account = U.el('section', { class: 'mp-account' });
+    account.innerHTML = '<span class="mp-avatar">' + icon('users') + '</span>' +
+      '<span class="mp-account-txt"><b>' + esc(FM.fs.desktop ? '本地用户' : role) + '</b>' +
+      '<small>' + (lib ? esc(lib.name) : '未选择资源库') + '</small></span>';
+    body.appendChild(account);
+
+    /* 我的内容 */
+    const content = [
+      { label: '我的收藏', icon: 'heart', onClick: function () { go('#/fav'); } },
+      { label: '最近播放', icon: 'headphones', onClick: function () { go('#/recent'); } },
+      { label: '继续收听', icon: 'clock', onClick: function () { go('#/continue'); } },
+      { label: '收听统计', icon: 'chart', onClick: function () { go('#/stats'); } }
     ];
-    wrap.innerHTML =
-      '<header class="mp-header">' +
-        '<button type="button" class="mp-hbtn mp-search-btn" data-mp="search" aria-label="搜索">' + mpIcon('search', 'mp-ic-bold') + '</button>' +
-        '<div class="mp-header-right">' +
-          '<button type="button" class="mp-hbtn" data-mp="scan" aria-label="扫一扫">' + mpIcon('scan', 'mp-ic-bold') + '</button>' +
-          '<button type="button" class="mp-hbtn" data-mp="bell" aria-label="消息">' + mpIcon('bell', 'mp-ic-bold') + '</button>' +
-        '</div>' +
-        '<div class="mp-search-layer">' +
-          '<form class="mp-search-box" role="search">' + mpIcon('search') +
-            '<input type="search" placeholder="搜索视频、电视节目" autocomplete="off" enterkeyhint="search" aria-label="搜索">' +
-          '</form>' +
-          '<button type="button" class="mp-search-cancel" data-mp="search-cancel">取消</button>' +
-        '</div>' +
-      '</header>' +
-      '<main class="mp-body">' +
-        '<section class="mp-card mp-quick" aria-label="快捷入口">' +
-          quick.map(function (q) {
-            return '<button type="button" class="mp-quick-item" data-mp="toast" data-msg="' + esc(q.msg) + '">' +
-              '<span class="mp-quick-ic">' + mpIcon(q.icon) + '</span><span>' + esc(q.label) + '</span></button>';
-          }).join('') +
-        '</section>' +
-        '<section class="mp-card mp-content" aria-label="我的内容">' +
-          '<button type="button" class="mp-content-item" data-mp="nav" data-href="#/fav"><span class="mp-content-ic">' + mpIcon('fav') + '</span><span>收藏</span></button>' +
-          '<button type="button" class="mp-content-item" data-mp="nav" data-href="#/recent"><span class="mp-content-ic">' + mpIcon('recent') + '</span><span>最近播放</span></button>' +
-          '<button type="button" class="mp-content-item" data-mp="downloads"><span class="mp-content-ic">' + mpIcon('download') + '</span><span>下载管理</span></button>' +
-        '</section>' +
-        '<section class="mp-card mp-history" aria-label="观看历史">' +
-          '<div class="mp-card-head"><h2>观看历史</h2>' +
-            '<button type="button" class="mp-more-arrow" data-mp="history-all" aria-label="查看全部观看历史">' + mpIcon('chevron') + '</button></div>' +
-          '<div class="mp-hist-scroll" data-mp-hist-scroll>' +
-            MP_HISTORY.map(function (it, i) {
-              return '<button type="button" class="mp-hist-item" data-mp="history" data-idx="' + i + '">' +
-                '<span class="mp-hist-thumb"><img src="assets/me/' + esc(it.img) + '" alt="' + esc(it.title) + '" draggable="false"></span>' +
-                '<span class="mp-hist-t">' + esc(it.title) + '</span>' +
-                '<span class="mp-hist-s">' + esc(it.sub) + '</span></button>';
-            }).join('') +
-          '</div>' +
-        '</section>' +
-        '<button type="button" class="mp-banner" data-mp="toast" data-msg="活动页面即将开放" aria-label="高清修复 经典焕新：观影领积分 赢折叠屏手机">' +
-          '<img src="assets/me/banner.svg" alt="" draggable="false"></button>' +
-        '<section class="mp-card mp-more" aria-label="更多功能">' +
-          '<h2 class="mp-card-title">更多功能</h2>' +
-          '<div class="mp-more-grid">' +
-            MP_MORE.map(function (it) {
-              return '<button type="button" class="mp-more-item" data-mp="toast" data-msg="「' + esc(it.label) + '」即将开放">' +
-                '<span class="mp-more-ic">' + mpIcon(it.icon) + '</span><span>' + esc(it.label) + '</span></button>';
-            }).join('') +
-          '</div>' +
-        '</section>' +
-      '</main>' +
-      '<nav class="mp-nav" aria-label="底部导航">' +
-        '<button type="button" class="mp-nav-item" data-mp="tab" data-tab="home"><span class="mp-nav-ic">' + mpIcon('home') + '</span><span>首页</span></button>' +
-        '<button type="button" class="mp-nav-item" data-mp="tab" data-tab="audiobook"><span class="mp-nav-ic">' + mpIcon('audiobook') + '</span><span>有声书</span></button>' +
-        '<button type="button" class="mp-nav-item" data-mp="tab" data-tab="radio"><span class="mp-nav-ic">' + mpIcon('radio') + '</span><span>广播</span></button>' +
-        '<button type="button" class="mp-nav-item" data-mp="tab" data-tab="video"><span class="mp-nav-ic">' + mpIcon('film') + '</span><span>影视</span></button>' +
-        '<button type="button" class="mp-nav-item is-active" data-mp="tab" data-tab="me" aria-current="page"><span class="mp-nav-ic">' + mpIcon('user') + '<i class="mp-nav-reddot"></i></span><span>我的</span></button>' +
-      '</nav>' +
-      '<div class="mp-toast" role="status" aria-live="polite"></div>' +
-      '<div class="mp-mask" data-mp-mask hidden><div class="mp-sheet" role="dialog" aria-modal="true" aria-label="操作面板">' +
-        '<button type="button" class="mp-sheet-x" data-mp="sheet-close" aria-label="关闭">' + mpIcon('close') + '</button>' +
-        '<div class="mp-sheet-body" data-mp-sheet-body></div></div></div>';
-    bindMe(wrap);
+    if (canDownload()) content.push({ label: '下载管理', icon: 'download', onClick: function () { go('#/downloads'); } });
+    const contentSec = U.el('section', { class: 'mp-card mp-sec', 'aria-label': '我的内容' });
+    contentSec.appendChild(U.el('h2', { class: 'mp-sec-title', text: '我的内容' }));
+    const grid = U.el('div', { class: 'mp-grid' });
+    grid.style.setProperty('--mp-cols', String(content.length));
+    content.forEach(function (it) {
+      const b = U.el('button', { class: 'mp-grid-item', type: 'button' });
+      b.innerHTML = '<span class="mp-grid-ic">' + icon(it.icon) + '</span><span>' + esc(it.label) + '</span>';
+      b.addEventListener('click', it.onClick);
+      grid.appendChild(b);
+    });
+    contentSec.appendChild(grid);
+    body.appendChild(contentSec);
+
+    /* 设置：资源管理 / 维护 / 关于（收听统计已在「我的内容」，不重复） */
+    settingsGroups().forEach(function (g) {
+      const rows = [];
+      g.items.forEach(function (it) {
+        if (it.key === 'stats') return;
+        if (it.head) {
+          rows.push(U.el('div', { class: 'mp-subhead', text: it.head }));
+          return;
+        }
+        rows.push(meRow(it));
+      });
+      const sec = meSection(g.title, rows);
+      if (sec) body.appendChild(sec);
+    });
+
+    /* 底部五栏：复用 TOP_TABS，本页高亮「我的」 */
+    const nav = wrap.querySelector('.mp-nav');
+    const ICON_MAP = { home: 'home', audiobook: 'audiobook', radio: 'radio', video: 'film', me: 'user' };
+    nav.innerHTML = TOP_TABS.map(function (t) {
+      const on = t.key === 'me';
+      return '<button type="button" class="mp-nav-item' + (on ? ' is-active' : '') + '" data-tab="' + t.key + '"' +
+        (on ? ' aria-current="page"' : '') + '><span class="mp-nav-ic">' + mpIcon(ICON_MAP[t.key] || t.icon) + '</span>' +
+        '<span>' + esc(t.label) + '</span></button>';
+    }).join('');
+    nav.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-tab]');
+      if (!b) return;
+      const tab = b.dataset.tab;
+      if (tab === 'me') { if (refs.view) refs.view.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+      switchToTab(tab);
+    });
+
+    /* 与顶栏齿轮菜单同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
+    if (FM.android && FM.android.native && FM.android.canUpdate) {
+      checkUpdate({}).then(updPaintMenu);
+    }
+
     return wrap;
   }
 
@@ -4209,7 +4152,7 @@
 
   /* ── 欢迎页 ── */
   function renderWelcome() {
-    /* 「我的」不依赖资源库：直链 #/me 且还没库时也照常画浅色页，不落回选库引导 */
+    /* 「我的」不依赖资源库：直链 #/me 且还没库时也照常画独立页，不落回选库引导 */
     if (state.view === 'me' && !state.q) { renderMain(); return; }
     const v = refs.view;
     const srv = !!FM.fs.server;
@@ -6871,7 +6814,7 @@
         if (e.key === 'Escape') document.activeElement.blur();
         return;
       }
-      /* 「我的」独立浅色页不显示播放条：全局播放快捷键（空格 / 方向键 / F 等）不生效，
+      /* 「我的」独立页不显示播放条：全局播放快捷键（空格 / 方向键 / F 等）不生效，
          避免在页面上误触后台播放或打开被隐藏的播放页 */
       if (document.body.classList.contains('me-route')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -6988,9 +6931,6 @@
     openMenu(anchor, items);
   }
 
-  /* ── 设置（顶栏齿轮，三端共用）──
-     侧栏在手机上不出现，资源库 / 扫描 / 服务器入口全部收进这个菜单；
-     资源 / 维护 / 其他三段只用分隔线隔开，不加分组标题（手机上标题太占高度） */
   /* 字幕源（Assrt）配置：仅服务端管理员，token 只写不读，接口只回 configured */
   function openSubsConfigDialog() {
     if (!canConfigAlist()) { toast('只有服务端管理员可以配置字幕源', 'warn'); return; }
@@ -7036,85 +6976,15 @@
     })();
   }
 
+  /* ── 设置（顶栏齿轮，桌面端保留）──
+     手机端顶栏齿轮隐藏，所有设置入口统一收进「我的」页；
+     两份界面共用 settingsGroups()，权限 / 显隐口径只维护一处 */
   function openSettingsMenu() {
-    const resource = [];
-    if (canManageLib()) resource.push({ label: '资源库设置', icon: 'library', onClick: openLibDrawer });
-    if (canManageUsers()) resource.push({ label: '用户管理', icon: 'users', onClick: openUserDrawer });
-    /* 目录结构只在桌面端改（canEditGroup 判定），dirModeItems 自带分组标题 */
-    const curLib = FM.fs.active();
-    if (curLib && canEditGroup()) {
-      dirModeItems(curLib, function () { renderAll({ quiet: true }); })
-        .forEach(function (it) { resource.push(it); });
-    }
-    /* 扫描是主机上的重活，只有管理权限才给入口（网页端普通用户只读）。
-       三端统一叫「重新扫描」：主动触发一次主机重扫并即时拉取，
-       不用等 30 秒轮询；sub 说明它只读取主机目录，不是上传同步 */
-    if (canManageLib()) {
-      resource.push({
-        label: '重新扫描', icon: 'refresh', sub: '重新读取主机上的资源库目录', onClick: doScan
-      });
-    }
-    /* 服务器设置属于主机级配置：只有管理员可见。
-       连不上服务端时拿不到角色，保留入口以便管理员修正地址后恢复连接 */
-    if (canManageLib()) {
-      if (FM.fs.desktop) {
-        resource.push({ label: FM.fs.remote ? '远程服务器设置…' : '连接远程服务器…', icon: 'server', onClick: openRemoteDialog });
-      } else if (FM.android) {
-        resource.push({ label: '服务器设置…', icon: 'server', onClick: function () { FM.android.openSettings(); } });
-        resource.push({ label: '外观…', icon: 'settings', onClick: function () { FM.android.openAppearance(); } });
-      }
-    }
-    /* 字幕源和 Alist 配置同一道闸门：服务端管理员 + 非免密。手机/网页都能配 */
-    if (canConfigAlist()) {
-      resource.push({ label: '字幕源设置…', icon: 'settings', onClick: openSubsConfigDialog });
-    }
-
-    const maintenance = [];
-    /* 本机占空间的东西分三类：索引缓存（index:<libId>）、封面缓存、离线下载。
-       索引随库变大，而所有库共用 WebView 那点 localStorage 配额，所以给个随时能清的出口；
-       三类的体积统计和清理都在「存储管理」弹窗里（openStorageManager）。
-       菜单不显示库数：数量得遍历键名，且在这里也没有决策价值 */
-    maintenance.push({
-      label: '存储管理', icon: 'broom',
-      onClick: openStorageManager
-    });
-    /* 在线更新只在 APK 里有（下载/安装都得壳配合）。状态走右侧小字、不占第二行；
-       静默查到新版本后直接改那行字，不用重开菜单 */
-    if (FM.android && FM.android.native) {
-      maintenance.push({
-        label: '软件更新', icon: 'update', cls: 'upd-item', rightText: updMenuTail(),
-        onClick: onUpdateMenu
-      });
-    }
-
-    const other = [];
-    /* 收听统计是整页视图，手机上不在首页快捷入口里，统一从设置菜单进 */
-    other.push({ label: '收听统计', icon: 'chart', onClick: function () { go('#/stats'); } });
-    const ver = appVersion();
-    other.push({ label: '关于', icon: 'headphones', rightText: ver ? 'v' + ver : '', onClick: openAbout });
-    /* 退出登录：安卓壳走原生桥（清会话回登录页），浏览器直连走服务端登出。
-       Electron 界面没有登录态；serverReached 只约束网页端，安卓离线时也要能登出 */
-    if (FM.android || (!FM.fs.desktop && FM.fs.serverReached)) {
-      other.push({
-        label: '退出登录', icon: 'logout', danger: true,
-        onClick: function () {
-          /* 旧 APK 没有 logout 桥：退回服务端登出，WebView 会显示登录页 */
-          if (!(FM.android && FM.android.logout && FM.android.logout())) {
-            location.href = '/__auth/logout';
-          }
-        }
-      });
-    }
-
     const items = [];
-    function section(list) {
-      if (!list.length) return;
-      if (items.length) items.push({ sep: true });
-      list.forEach(function (it) { items.push(it); });
-    }
-    section(resource);
-    section(maintenance);
-    section(other);
+    settingsGroups().forEach(function (g, gi) {
+      if (gi) items.push({ sep: true });
+      g.items.forEach(function (it) { items.push(it); });
+    });
     updMenu = openMenu(refs.btnSettings, items);
     if (FM.android && FM.android.native && FM.android.canUpdate) {
       /* 展开菜单就查一次（60 秒内复用上次结果），回来后只改那行小字 */
@@ -7179,10 +7049,14 @@
   }
 
   function updPaintMenu() {
+    const tailText = updMenuTail();
     const el = updMenu;
-    if (!el || !el.isConnected) return;
-    const tail = el.querySelector('.upd-item .menu-tail');
-    if (tail) tail.textContent = updMenuTail();
+    if (el && el.isConnected) {
+      const tail = el.querySelector('.upd-item .menu-tail');
+      if (tail) tail.textContent = tailText;
+    }
+    /* 「我的」页里的软件更新行也用同一个状态文案 */
+    document.querySelectorAll('[data-upd-tail]').forEach(function (n) { n.textContent = tailText; });
   }
 
   function updFetch(force) {
@@ -9060,8 +8934,6 @@
      菜单、封面预览、播放页这些各只有一处，按层级从高到低单独收。 */
   function closeTopLayer() {
     if (!refs.modalRoot) return false;   /* 还没 init 完，壳里按了返回 */
-    /* 「我的」页自己的底部弹层 / 搜索层优先收起（安卓系统返回键也走这里） */
-    if (meLayerCloser && meLayerCloser()) return true;
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }
     if (layerStack.length) { layerStack[layerStack.length - 1](); return true; }

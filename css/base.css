@@ -15,6 +15,11 @@
   --violet:#a855f7;
   --pink:#f472b6;
   --lime:#5eead4;
+  /* 跟随主题的强调/危险文字色：深色取亮色，浅色随 --txt 压暗，保证对比度 */
+  --accent-ink:var(--cyan);
+  --accent-ink:color-mix(in srgb, var(--cyan) 32%, var(--txt));
+  --danger-ink:#ff8a65;
+  --danger-ink:color-mix(in srgb, #ff3b47 55%, var(--txt));
   --grad:linear-gradient(120deg,#22d3ee 0%,#8b5cf6 52%,#f472b6 100%);
   --grad-soft:linear-gradient(120deg,rgba(34,211,238,.18),rgba(168,85,247,.18));
   --glow-cyan:0 0 32px -8px rgba(34,211,238,.65);
