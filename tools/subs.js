@@ -849,6 +849,86 @@ function assrtDetail(cfg, id) {
   });
 }
 
+/* 详情里可用于列表展示的元信息：来源（制作/转载说明）与下载次数 */
+function assrtMetaFromDetail(detail) {
+  if (!detail) return null;
+  const producer = detail.producer && typeof detail.producer === 'object' ? detail.producer : {};
+  return {
+    source: String(producer.source || detail.release_site || '').trim(),
+    downloads: Number(detail.down_count != null ? detail.down_count : 0) || 0
+  };
+}
+
+/* 搜索接口只返回基础字段，来源/下载次数要补查详情；短期缓存，避免反复消耗详情配额 */
+const assrtMetaCache = new Map();
+const ASSRT_META_TTL = 10 * 60e3;
+
+function assrtDetailMeta(cfg, id) {
+  const key = String(id || '');
+  if (!key) return Promise.resolve(null);
+  const hit = assrtMetaCache.get(key);
+  if (hit && Date.now() - hit.at < ASSRT_META_TTL) return Promise.resolve(hit.meta);
+  return assrtDetail(cfg, key).then(function (d) {
+    const meta = assrtMetaFromDetail(d);
+    if (meta) {
+      assrtMetaCache.set(key, { at: Date.now(), meta: meta });
+      if (assrtMetaCache.size > 300) {
+        const oldest = assrtMetaCache.keys().next().value;
+        if (oldest) assrtMetaCache.delete(oldest);
+      }
+    }
+    return meta;
+  }, function () { return hit ? hit.meta : null; });
+}
+
+/* 给搜索结果补来源/下载次数：只补前 limit 条，失败/超时不影响搜索结果本身。
+   opts.concurrency 控制并发（默认 2），opts.timeoutMs 控制整体等待（默认调用方决定），
+   opts.fetchMeta 可注入详情读取函数，便于单测。 */
+function assrtEnrichResults(cfg, list, limit, opts) {
+  const items = Array.isArray(list) ? list : [];
+  const o = opts || {};
+  const n = Math.min(items.length, limit == null ? 8 : Math.max(0, Number(limit) || 0));
+  const concurrency = Math.max(1, Math.min(n || 1, Number(o.concurrency) || 2));
+  const timeoutMs = Math.max(0, Number(o.timeoutMs) || 0);
+  const fetchMeta = typeof o.fetchMeta === 'function'
+    ? o.fetchMeta
+    : function (c) { return assrtDetailMeta(cfg, c.id); };
+  let cursor = 0;
+  let stopped = false;
+
+  function enrich(c) {
+    if (!c || (c.source && c.downloads > 0)) return Promise.resolve();
+    return Promise.resolve().then(function () { return fetchMeta(c); }).then(function (meta) {
+      if (!meta || stopped) return;
+      if (meta.source) c.source = meta.source;
+      if (!(c.downloads > 0)) c.downloads = meta.downloads;
+    }, function () {});
+  }
+
+  async function worker() {
+    while (!stopped) {
+      const i = cursor++;
+      if (i >= n) return;
+      await enrich(items[i]);
+    }
+  }
+
+  const run = Promise.all(Array.from({ length: concurrency }, worker));
+  if (!timeoutMs) return run.then(function () { return items; });
+  return new Promise(function (resolve) {
+    let done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      stopped = true;
+      resolve(items);
+    }
+    const timer = setTimeout(finish, timeoutMs);
+    run.then(function () { clearTimeout(timer); finish(); },
+             function () { clearTimeout(timer); finish(); });
+  });
+}
+
 /* 从详情里挑出可下载的字幕文件（直链优先，其次压缩包） */
 function assrtFiles(detail, langs) {
   if (!detail) return [];
@@ -1165,6 +1245,8 @@ module.exports = {
   assrtSearch: assrtSearch,
   assrtSearchUrl: assrtSearchUrl,
   relevanceResults: relevanceResults,
+  assrtMetaFromDetail: assrtMetaFromDetail,
+  assrtEnrichResults: assrtEnrichResults,
   assrtDetail: assrtDetail,
   assrtLang: assrtLang,
   assrtLangs: assrtLangs,

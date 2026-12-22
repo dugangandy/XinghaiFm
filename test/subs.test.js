@@ -199,6 +199,40 @@ test('搜索面板保持 Assrt 返回的相关度顺序，不按语言/热度重
   assert.notStrictEqual(out, raw, '返回新数组，避免调用方修改原结果');
 });
 
+test('详情元信息：来源优先制作说明，下载次数取 down_count', function () {
+  assert.deepEqual(S.assrtMetaFromDetail({
+    producer: { source: '原创翻译' }, release_site: '人人影视YYeTs', down_count: '223'
+  }), { source: '原创翻译', downloads: 223 });
+  assert.deepEqual(S.assrtMetaFromDetail({ release_site: '个人' }), { source: '个人', downloads: 0 });
+  assert.equal(S.assrtMetaFromDetail(null), null);
+});
+
+test('搜索结果补全：合并来源/下载次数，单条失败不影响其他条目', async function () {
+  const list = [{ id: '1' }, { id: '2' }, { id: '3' }];
+  await S.assrtEnrichResults(null, list, 3, {
+    concurrency: 2,
+    fetchMeta: function (c) {
+      if (c.id === '2') return Promise.reject(new Error('detail failed'));
+      return Promise.resolve({ source: '来源' + c.id, downloads: Number(c.id) * 10 });
+    }
+  });
+  assert.equal(list[0].source, '来源1');
+  assert.equal(list[0].downloads, 10);
+  assert.equal(list[1].source, undefined, '单条失败不应阻塞其他条目');
+  assert.equal(list[2].source, '来源3');
+  assert.equal(list[2].downloads, 30);
+});
+
+test('搜索结果补全：整体超时后返回已补到的部分，不卡住搜索', async function () {
+  const list = [{ id: '1' }];
+  const started = Date.now();
+  await S.assrtEnrichResults(null, list, 1, {
+    timeoutMs: 20,
+    fetchMeta: function () { return new Promise(function () {}); }
+  });
+  assert.ok(Date.now() - started < 1000, '超时后应尽快返回');
+});
+
 test('Assrt 搜索结果归一化：新版 id/lang 映射与旧版 fileid/m_* 两种格式', function () {
   /* 新版（人人影视）：id + native_name + subtype + lang.langlist 对象 */
   const newer = S.assrtNormalizeSearch({

@@ -2291,7 +2291,8 @@ const server = http.createServer(async function (req, res) {
       const q = String(b.q || ASSUBS.guessQuery(rel)).trim();
       try {
         const raw = await ASSUBS.assrtSearch(cfg, { q: q, langs: langs, isFile: false });
-        const ranked = ASSUBS.relevanceResults(raw).slice(0, 12);
+        const enriched = await ASSUBS.assrtEnrichResults(cfg, raw, 8, { concurrency: 2, timeoutMs: 2500 });
+        const ranked = ASSUBS.relevanceResults(enriched).slice(0, 12);
         return json(res, {
           configured: true,
           results: ranked.map(function (c) {
@@ -2300,7 +2301,7 @@ const server = http.createServer(async function (req, res) {
               lang: c.lang || '', langs: Array.isArray(c.langs) ? c.langs : (c.lang ? [c.lang] : []),
               label: c.label || ASSUBS.labelFor(c.lang),
               format: c.format || '', source: c.source || '',
-              downloads: c.downloads || c.score || 0, score: c.score || 0
+              downloads: c.downloads || 0, score: c.score || 0
             };
           })
         });

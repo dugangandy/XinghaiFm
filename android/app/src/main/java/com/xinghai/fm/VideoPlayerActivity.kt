@@ -418,9 +418,10 @@ class VideoPlayerActivity : Activity() {
         videoFrame.addView(tex, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(videoFrame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        /* 字幕层：先建好，等控件层加入后再挂到其上方（见下方 addView），避免被底部渐变压暗 */
+        /* 字幕层在画面之上、手势层之下；自身不消费触摸，不挡手势 */
         subtitleOverlay = SubtitleOverlay(this)
         applySubStyle()
+        root.addView(subtitleOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         /* 手势层：覆盖全屏（含上下黑边），控件层在其上 */
         val gestureLayer = View(this)
@@ -428,9 +429,6 @@ class VideoPlayerActivity : Activity() {
 
         val frame = FrameLayout(this)
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        /* 字幕层在控件遮罩之上：自身不消费触摸，不挡手势，也不会被底部渐变压暗 */
-        root.addView(subtitleOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         val scrimTop = View(this).apply { setBackgroundResource(R.drawable.scrim_top) }
         frame.addView(scrimTop, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120), Gravity.TOP))
@@ -1523,17 +1521,28 @@ class VideoPlayerActivity : Activity() {
                     text = title.ifEmpty { "未命名字幕" }
                     setTextColor(themePrimary()); textSize = 13f; maxLines = 2
                 })
-                /* 元信息统一用徽章展示：语言 / 格式 / 来源 / 下载次数，过长自动省略 */
-                val badges = LinearLayout(this).apply {
+                /* 元信息统一用徽章展示：首行语言/格式/下载次数，次行来源，窄屏不裁掉关键字段 */
+                val badgeWrap = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(6), 0, 0)
+                }
+                val topBadges = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                badges.addView(subBadge(label.ifEmpty { "未知语言" }, accent = true, first = true))
-                if (fmt.isNotEmpty()) badges.addView(subBadge(fmt))
-                badges.addView(subBadge("来源 " + source.ifEmpty { "未知" }))
-                badges.addView(subBadge("↓ " + if (downloads > 0L) fmtDownloads(downloads) else "—"))
-                badges.setPadding(0, dp(6), 0, 0)
-                row.addView(badges, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                topBadges.addView(subBadge(label.ifEmpty { "未知语言" }, accent = true, first = true))
+                if (fmt.isNotEmpty()) topBadges.addView(subBadge(fmt))
+                topBadges.addView(subBadge("↓ " + if (downloads > 0L) fmtDownloads(downloads) else "—"))
+                badgeWrap.addView(topBadges, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT))
+                val bottomBadges = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                bottomBadges.addView(subBadge("来源 " + source.ifEmpty { "未知" }, first = true))
+                badgeWrap.addView(bottomBadges, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+                row.addView(badgeWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT))
                 results.addView(row)
             }
@@ -2451,10 +2460,6 @@ class VideoPlayerActivity : Activity() {
 
     private fun setControls(show: Boolean, animate: Boolean) {
         controlsShown = show
-        if (::subtitleOverlay.isInitialized) {
-            /* 控件层显示时把字幕抬到底栏上方，避免被底部渐变和进度条压住 */
-            subtitleOverlay.setBottomLift(if (isFullscreen && show) dp(58).toFloat() else 0f)
-        }
         controls.animate().cancel()
         lockBtn.visibility = if (isFullscreen && (show || locked)) View.VISIBLE else View.GONE
         if (!animate) {

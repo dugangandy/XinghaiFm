@@ -329,7 +329,6 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
     private var cachedMaxW = -1f
     private var cachedLandscape = false
     private var lineH = 0f
-    private var bottomLift = 0f           // 控件层显示时整体抬高，避免被底栏和底部渐变压住
     private var videoBottomInset = 0f     // 画面底部到窗口底部的黑边高度（横屏锚定画面底边用）
 
     /* 一行字幕：文本、本行字号（横屏长行会单独缩小）、下行高度（用于贴底对齐） */
@@ -351,13 +350,6 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
     }
 
     fun hasCues(): Boolean = cues.isNotEmpty()
-
-    /* 控件显示/隐藏时调整字幕的贴底高度（横屏用） */
-    fun setBottomLift(px: Float) {
-        if (bottomLift == px) return
-        bottomLift = px
-        invalidate()
-    }
 
     /* 画面底部到窗口底部的黑边高度：横屏字幕锚定画面底边，不落进上下黑边 */
     fun setVideoBottomInset(px: Float) {
@@ -477,12 +469,11 @@ class SubtitleOverlay(ctx: Context) : View(ctx) {
         if (linesDirty || maxW != cachedMaxW || landscape != cachedLandscape) buildLines(maxW, landscape)
         if (lines.isEmpty()) return
 
-        /* 字块底边位置：横屏贴近画面底边（与参考截图对齐），竖屏仍留在底栏控件上方 */
+        /* 字块底边位置：横屏固定贴近画面底边（与参考截图对齐），竖屏仍留在底栏控件上方 */
         val inset = if (landscape) videoBottomInset else 0f
-        val lift = if (landscape) bottomLift else 0f
         val bottomGap = if (landscape) Math.max(6f * density, h * 0.02f)
                         else Math.max(50f * density, h * 0.07f) + pad
-        val bottomY = h - inset - bottomGap - lift
+        val bottomY = h - inset - bottomGap
         val last = lines[lines.size - 1]
         var baseline = bottomY - last.descent - lineH * (lines.size - 1)
         fill.color = textColor
