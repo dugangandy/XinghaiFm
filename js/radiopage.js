@@ -21,6 +21,7 @@
     toast: function () {},
     openMenu: null,
     sleepMenu: null,
+    openPrograms: null,
     titleChanged: function () {}
   };
   let ctx = null;        // 当前挂载的电台播放页
@@ -256,11 +257,12 @@
       '<div class="rpp-bg" aria-hidden="true"><i class="rpp-stars"></i><i class="rpp-glow g1"></i><i class="rpp-glow g2"></i><i class="rpp-glow g3"></i></div>' +
       '<div class="rpp-layout">' +
         '<section class="rpp-player" aria-label="电台播放">' +
+          '<header class="rpp-topbar">' +
+            '<button type="button" class="rpp-collapse" data-rpp="collapse" title="收起" aria-label="收起播放页">' + icon('chevron') + '</button>' +
+            '<span class="rpp-onair"><span class="rpp-onair-ico" aria-hidden="true">' + icon('headphones') + '</span><span id="rppOnairText">在线电台</span></span>' +
+            '<button type="button" class="rpp-share" data-rpp="share" title="分享电台" aria-label="分享电台">' + icon('share') + '</button>' +
+          '</header>' +
           '<div class="rpp-stage">' +
-            '<div class="rpp-topline">' +
-              '<span class="rpp-onair"><span class="rpp-onair-dot"></span><span id="rppOnairText">云听 · 在线电台</span></span>' +
-              '<button type="button" class="rpp-share" data-rpp="share" title="分享电台" aria-label="分享电台">' + icon('share') + '</button>' +
-            '</div>' +
             '<div class="rpp-cover-wrap">' +
               '<i class="rpp-cover-halo" aria-hidden="true"></i>' +
               '<div class="rpp-cover" id="rppCover"><img id="rppCoverImg" alt="" decoding="async" hidden><span class="rpp-cover-fb" id="rppCoverFb">' + esc(initialOf(st)) + '</span></div>' +
@@ -278,6 +280,7 @@
               '<div class="rpp-tags" id="rppTags"></div>' +
             '</div>' +
           '</div>' +
+          '<div class="rpp-grow" aria-hidden="true"></div>' +
           '<div class="rpp-livecard" id="rppLiveCard" role="button" tabindex="0" aria-label="切换到直播">' +
             '<div class="rpp-live-thumb" id="rppLiveThumb"><img id="rppLiveImg" alt="" hidden><span class="rpp-live-fb" aria-hidden="true">' + icon('radio') + '</span><span class="rpp-live-badge" id="rppLiveBadge">LIVE</span></div>' +
             '<div class="rpp-live-meta"><div class="rpp-live-title" id="rppLiveTitle">直播电台</div><div class="rpp-live-sub" id="rppLiveSub">正在加载节目…</div></div>' +
@@ -652,10 +655,8 @@
     /* 顶行状态 */
     const top = $('#rppOnairText');
     if (top) {
-      top.textContent = mode === 'live' ? '云听 · 正在直播' : mode === 'back' ? '云听 · 节目回听' : mode === 'upcoming' ? '云听 · 即将播出' : '云听 · 在线电台';
+      top.textContent = mode === 'live' ? '正在直播' : mode === 'back' ? '节目回听' : mode === 'upcoming' ? '即将播出' : '在线电台';
     }
-    const dot = $('#rppOnairText') && $('#rppOnairText').parentNode && $('#rppOnairText').parentNode.querySelector('.rpp-onair-dot');
-    if (dot) dot.classList.toggle('off', mode !== 'live');
 
     /* 封面：回听优先节目图，其余用台标（直播/未播时台标就是设计稿里的大白圆） */
     const progCover = activeBack && safeUrl(shown.image) ? shown.image : '';
@@ -671,10 +672,10 @@
     const timeEl = $('#rppTime');
     if (timeEl) {
       const range = rangeText(shown);
-      const dur = shown.end > shown.start ? durText(shown.end - shown.start) : '';
-      if (range) timeEl.textContent = range + (dur ? ' · 时长 ' + dur : '');
+      /* 设计稿只显示播出时段（如 19:00-20:00），不带时长后缀；无节目时段才退回状态文案 */
+      if (range) timeEl.textContent = range;
       else if (mode === 'live') timeEl.textContent = '正在直播 · 24 小时不间断';
-      else if (mode === 'back' && t && t.duration) timeEl.textContent = '节目回听 · 时长 ' + durText(t.duration * 1000);
+      else if (mode === 'back' && t && t.duration) timeEl.textContent = '节目回听 · ' + durText(t.duration * 1000);
       else timeEl.textContent = st.sub || '暂无节目单信息';
     }
     const tags = $('#rppTags');
@@ -1033,6 +1034,8 @@
 
   function bind(c, wrap) {
     wrap.addEventListener('click', function (e) {
+      /* 点空白处收起音量/模式浮层 */
+      if (c.el && !e.target.closest('.rpp-utility') && !e.target.closest('#rppMore')) c.el.classList.remove('show-utility');
       const dayBtn = e.target.closest('.rpp-day');
       if (dayBtn && wrap.contains(dayBtn)) {
         const off = Number(dayBtn.dataset.off) || 0;
@@ -1053,6 +1056,7 @@
       const act = e.target.closest('[data-rpp]');
       if (act && wrap.contains(act)) {
         const kind = act.dataset.rpp;
+        if (kind === 'collapse') { ui.go('#/radio'); return; }
         if (kind === 'share') { shareStation(); return; }
         if (kind === 'follow') {
           const on = FM.ytradio.toggleFollow(c.id);
@@ -1064,11 +1068,17 @@
           if (ui.sleepMenu) ui.sleepMenu(act);
           return;
         }
-        if (kind === 'programs') { scrollToPrograms(); return; }
+        if (kind === 'programs') {
+          /* 手机端节目单改为浮层弹层（页面本身不滚动、不内嵌长列表）；桌面端仍滚到右栏节目单 */
+          if (ui.openPrograms) ui.openPrograms(c.station);
+          else scrollToPrograms();
+          return;
+        }
         if (kind === 'switch' || kind === 'back-list') { ui.go('#/radio'); return; }
         if (kind === 'retry-list') { loadDay(c, c.dayOff, { force: true }); return; }
         if (kind === 'retry-station') {
           c.el.innerHTML = pageHtml(c.station);
+          c.el.classList.remove('show-utility');
           c.coverUrl = '';
           c.rowsScrolled = false;
           /* 重建 DOM 后进度条 / 音量条是全新节点，必须重新挂事件 */
@@ -1111,13 +1121,22 @@
       if (e.target.closest('#rppMore')) {
         const anchor = e.target.closest('#rppMore');
         if (!ui.openMenu) return;
-        ui.openMenu(anchor, [
-          { label: '定时关闭', icon: 'moon', onClick: function () { if (ui.sleepMenu) ui.sleepMenu(anchor); } },
-          { label: '分享电台', icon: 'share', onClick: shareStation },
-          { label: '回到直播', icon: 'radio', onClick: function () { startLiveFromPage({ fresh: true }); } },
+        const narrow = !!(window.matchMedia && window.matchMedia('(max-width:760px)').matches);
+        /* 打开菜单先收起音量浮层，避免浮层与菜单叠在一起；桌面端没有浮层，不提供该入口 */
+        if (c.el) c.el.classList.remove('show-utility');
+        const closeUtil = function () { if (c.el) c.el.classList.remove('show-utility'); };
+        const items = [];
+        if (narrow) {
+          items.push({ label: '音量与播放模式', icon: 'volume', onClick: function () { if (c.el) c.el.classList.toggle('show-utility'); } });
+        }
+        items.push(
+          { label: '定时关闭', icon: 'moon', onClick: function () { closeUtil(); if (ui.sleepMenu) ui.sleepMenu(anchor); } },
+          { label: '分享电台', icon: 'share', onClick: function () { closeUtil(); shareStation(); } },
+          { label: '回到直播', icon: 'radio', onClick: function () { closeUtil(); startLiveFromPage({ fresh: true }); } },
           { sep: true },
-          { label: '换台', icon: 'swap', onClick: function () { ui.go('#/radio'); } }
-        ]);
+          { label: '换台', icon: 'swap', onClick: function () { closeUtil(); ui.go('#/radio'); } }
+        );
+        ui.openMenu(anchor, items);
         return;
       }
     });
@@ -1330,6 +1349,9 @@
     if (!st || !st.id) return;
     const o = opts || {};
     remember(st);
+    /* 已经在同一台的播放页（例如从节目单弹层点选回听）：不重复导航，避免整页重渲染。
+       放在设置 autoId 之前，避免同页调用把待自动起播的台号留在那里 */
+    if (isMountedFor(st.id) && location.hash === stationHash(st.id)) return;
     if (o.autoplay) autoId = String(st.id);
     else if (!o.keepAuto) autoId = '';
     ui.go(stationHash(st.id));

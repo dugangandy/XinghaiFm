@@ -65,16 +65,14 @@
 .rpp-player{display:flex;flex-direction:column;min-width:0}
 .rpp-stage{display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0;padding:0 2px}
 
-/* 顶行：正在直播 + 分享 */
-.rpp-topline{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:34px;margin-bottom:2px}
+/* 页内顶栏：收起 + 状态 + 分享（桌面端收起按钮隐藏，状态居左） */
+.rpp-topbar{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:34px;margin-bottom:2px;flex:none}
+.rpp-collapse{display:none;width:34px;height:34px;place-items:center;border:0;border-radius:50%;background:transparent;color:rgba(232,243,255,.9);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.rpp-collapse .i{width:20px;height:20px;transform:rotate(90deg)}
 .rpp-onair{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;letter-spacing:.05em;color:rgba(208,228,250,.8);white-space:nowrap}
-.rpp-onair-dot{
-  width:6px;height:6px;border-radius:50%;flex:none;background:#ff6b6b;
-  box-shadow:0 0 0 3px rgba(255,107,107,.13),0 0 9px rgba(255,107,107,.9);
-  animation:rppPulse 1.8s ease-in-out infinite;
-}
-.rpp-onair-dot.off{background:#7f9fc6;box-shadow:0 0 0 3px rgba(127,159,198,.12);animation:none}
-@keyframes rppPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.84)}}
+.rpp-onair-ico{display:grid;place-items:center;flex:none}
+.rpp-onair-ico .i{width:15px;height:15px}
+.rpp-grow{display:none}
 .rpp-share{
   width:34px;height:34px;flex:none;display:grid;place-items:center;border:0;border-radius:50%;
   color:rgba(232,243,255,.9);background:rgba(255,255,255,.055);
@@ -437,127 +435,157 @@
 }
 .rpp-missing-btn.primary{background:#fff;color:#041a36;border-color:transparent}
 
-/* ══ 手机 / 安卓 WebView（≤760px）══════════════════════════════════════ */
+/* ══ 手机 / 安卓 WebView（≤760px）══════════════════════════════════════
+   全屏播放器：隐藏壳层顶栏与底部播放条、页面不滚动，按设计稿 486×1080 比例排布：
+   页内顶栏 → 封面/信息/标签 → 弹性留白 → 直播卡 → 进度 → 控制 → 底部三栏。 */
 @media (max-width:760px){
-  /* 壳层：顶栏与底部播放条融入夜色，页面背景铺满内容区 */
   body.radio-route{background:#020b1f}
   body.radio-route .bg{display:none !important}
   body.radio-route .main{background:#020b1f}
-  body.radio-route .view{
-    padding:0 0 calc(var(--pb-h) + var(--sab,0px) + 12px);
-    scroll-behavior:auto;
-  }
-  body.radio-route .view > *{animation:rppPageIn .36s var(--ease) both}
-  @keyframes rppPageIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-  body.radio-route .topbar,
-  body.radio-route .topbar.scrolled{
-    background:rgba(3,14,34,.94) !important;border-bottom-color:transparent !important;
-    -webkit-backdrop-filter:none;backdrop-filter:none;
-  }
-  body.radio-route .tb-title{
-    color:#f2f8ff !important;text-align:center;padding-right:34px;font-size:15.5px;font-weight:600;letter-spacing:.02em;
-  }
-  body.radio-route .tb-back{color:rgba(235,245,255,.9) !important}
-  body.radio-route .topbar .icon-btn{color:rgba(235,245,255,.9)}
+  body.radio-route .topbar{display:none !important}
   body.radio-route .playerbar,
-  .hw body.radio-route .playerbar{
-    background:linear-gradient(180deg,rgba(6,22,46,.95),rgba(3,14,34,.99)) !important;
-    border-top-color:rgba(140,205,255,.13) !important;
-    box-shadow:0 -18px 38px -26px rgba(0,0,0,.95) !important;
-    -webkit-backdrop-filter:none !important;backdrop-filter:none !important;
+  .hw body.radio-route .playerbar{display:none !important}
+  body.radio-route .tabbar,
+  body.radio-route .locate-fab{display:none !important}
+  body.radio-route .view{
+    padding:0;overflow:hidden;flex:1 1 auto;height:auto;min-height:0;scroll-behavior:auto;
   }
-  body.radio-route .playerbar::before{display:none !important}
-  body.radio-route .pb-title{color:#eef6ff !important}
-  body.radio-route .pb-sub,body.radio-route .pb-time,body.radio-route .pb-scrub-row .tnum{color:rgba(190,215,242,.68) !important}
-  body.radio-route .pb-cover span{color:rgba(255,255,255,.94) !important}
-  body.radio-route .playerbar .play-btn{color:#eef6ff !important;border-color:rgba(255,255,255,.42) !important;background:transparent !important}
-  body.radio-route .playerbar .pb-queue{color:rgba(226,240,255,.82) !important}
-  body.radio-route .pb-progress{background:rgba(255,255,255,.15) !important}
-  body.radio-route .pb-progress-fill{background:linear-gradient(90deg,rgba(255,255,255,.72),#fff) !important;box-shadow:none !important}
-  body.radio-route .pb-live{background:rgba(255,107,107,.16) !important;color:#ff8c8c !important}
+  body.radio-route .view > *{height:100%;animation:rppPageIn .32s var(--ease) both}
+  @keyframes rppPageIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  body.radio-route .toast-root{bottom:calc(104px + env(safe-area-inset-bottom,0px))}
 
   .rpp-page{
-    max-width:none;width:100%;margin:0;padding:0 16px 16px;border-radius:0;box-shadow:none;
-    min-height:calc(100dvh - 56px - var(--pb-h) - var(--sab,0px));
-    background:#020b1f;
+    max-width:none;width:100%;height:100%;min-height:0;margin:0;padding:0;
+    border-radius:0;box-shadow:none;background:#020b1f;
+    display:flex;flex-direction:column;overflow:hidden;
   }
   .rpp-bg{border-radius:0}
-  .rpp-bg .g1{width:120%;height:34%;right:-52%;top:4%;filter:blur(30px)}
-  .rpp-bg .g2{width:140%;height:14%;right:-52%;top:45%;filter:blur(16px);opacity:.9}
+  .rpp-bg .g1{width:120%;height:36%;right:-52%;top:2%;filter:blur(30px)}
+  .rpp-bg .g2{width:140%;height:15%;right:-50%;top:52%;filter:blur(16px);opacity:.92}
   .rpp-bg .g3{width:96%;height:32%;left:-42%;bottom:-8%}
+  .rpp-layout{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%}
+  .rpp-programs{display:none}
+  .rpp-player{
+    position:relative;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%;
+    padding:0 clamp(15px,4.1vw,22px);
+  }
 
-  .rpp-topline{min-height:32px;margin-bottom:0;padding:0 2px}
-  .rpp-share{width:32px;height:32px;background:transparent}
-  .rpp-cover-wrap{width:clamp(150px,44vw,204px);margin:2px auto 15px}
-  .rpp-program{font-size:clamp(22px,6.3vw,26px)}
-  .rpp-time{margin-top:6px;font-size:13px}
-  .rpp-stationrow{margin-top:9px}
-  .rpp-station{font-size:16.5px}
-  .rpp-host{font-size:11px}
-  .rpp-tags{margin-top:11px}
-  .rpp-livecard{margin-top:13px;min-height:68px;padding:8px 10px;border-radius:15px}
+  /* 页内顶栏：收起 + 状态 + 分享 */
+  .rpp-topbar{
+    min-height:46px;margin:0;padding-top:calc(env(safe-area-inset-top,0px) + 4px);
+    align-items:center;justify-content:space-between;gap:6px;
+  }
+  .rpp-collapse{display:grid;width:38px;height:38px;margin-left:-8px}
+  .rpp-collapse:active{transform:scale(.9)}
+  .rpp-onair{flex:1;justify-content:center;font-size:clamp(12px,3.1vw,14px);letter-spacing:.02em;color:rgba(214,231,252,.82)}
+  .rpp-onair-ico .i{width:clamp(15px,4vw,17px);height:clamp(15px,4vw,17px)}
+  .rpp-share{width:38px;height:38px;margin-right:-8px;background:transparent}
+  .rpp-share .i{width:20px;height:20px}
+
+  /* 封面 + 节目信息 + 标签 */
+  .rpp-stage{flex:none;padding:0}
+  .rpp-cover-wrap{width:min(49.5vw,30vh,260px);margin:clamp(12px,6.2vh,66px) auto 0}
+  .rpp-cover-halo{inset:-10%;filter:blur(12px)}
+  .rpp-cover-fb{font-size:clamp(34px,9.4vw,48px)}
+  .rpp-headline{margin-top:clamp(10px,2.3vh,24px)}
+  .rpp-program{font-size:clamp(20px,5.6vw,28px);line-height:1.25}
+  .rpp-time{margin-top:clamp(5px,1.35vh,13px);font-size:clamp(12px,3vw,15px)}
+  .rpp-stationrow{margin-top:clamp(6px,1.5vh,14px);flex-wrap:nowrap}
+  .rpp-station{font-size:clamp(15px,3.5vw,18px);gap:3px}
+  .rpp-station .i{width:16px;height:16px}
+  .rpp-station span{max-width:70vw}
+  .rpp-host,.rpp-followbtn.sm{display:none}
+  .rpp-tags{margin-top:clamp(8px,1.7vh,16px);gap:7px}
+  .rpp-tag{height:24px;padding:0 9px;font-size:11.5px}
+
+  /* 弹性留白：把直播卡/进度/控制/底部三栏压到设计稿位置 */
+  .rpp-grow{display:block;flex:1 1 0;min-height:10px}
+
+  /* 直播卡片 */
+  .rpp-livecard{margin-top:0;min-height:68px;padding:8px 10px;border-radius:14px;gap:10px}
   .rpp-live-thumb{width:50px;height:50px;border-radius:10px}
-  .rpp-live-btn{height:29px;padding:0 12px}
-  .rpp-progress{margin-top:13px}
-  .rpp-controls{margin-top:6px;max-width:390px}
-  .rpp-ctl{width:46px;height:46px}
-  .rpp-play{width:62px;height:62px}
-  .rpp-utility{margin-top:8px}
-  .rpp-actionbar{margin-top:10px}
-  .rpp-programs{margin-top:14px;padding:15px 12px 10px;border-radius:20px}
-  .rpp-proghead h2{font-size:18px}
-  .rpp-proglist{max-height:min(46vh,360px)}
-  .rpp-missing{min-height:calc(100dvh - 56px - var(--pb-h) - var(--sab,0px) - 40px)}
-}
-
-/* 普通安卓机（约 360×800 ~ 412×915 CSS px）压缩纵向留白，让节目单在首屏露出来 */
-@media (max-width:760px) and (max-height:870px){
-  .rpp-page{padding-top:0}
-  .rpp-topline{min-height:28px}
-  .rpp-cover-wrap{width:clamp(136px,38vw,172px);margin:0 auto 12px}
-  .rpp-program{font-size:clamp(21px,5.9vw,24px)}
-  .rpp-time{margin-top:4px;font-size:12.5px}
-  .rpp-stationrow{margin-top:7px;gap:6px 12px}
-  .rpp-station{font-size:16px}
-  .rpp-host{margin-top:2px;font-size:10.5px}
-  .rpp-followbtn{height:28px;padding:0 10px}
-  .rpp-tags{margin-top:9px}
-  .rpp-tag{height:22px;padding:0 9px;font-size:11px}
-  .rpp-livecard{margin-top:10px;min-height:62px;padding:7px 10px}
-  .rpp-live-thumb{width:46px;height:46px}
   .rpp-live-title{font-size:13px}
   .rpp-live-sub{font-size:10.5px}
-  .rpp-progress{margin-top:10px}
-  .rpp-scrub{height:26px}
-  .rpp-controls{margin-top:2px}
-  .rpp-ctl{width:44px;height:44px}
-  .rpp-play{width:58px;height:58px}
-  .rpp-play .i{width:25px;height:25px}
-  .rpp-utility{margin-top:5px}
-  .rpp-vol,.rpp-mode{height:32px}
-  .rpp-actionbar{margin-top:7px}
-  .rpp-act{min-height:44px;gap:4px}
-  .rpp-act .i{width:19px;height:19px}
-  .rpp-act-center{height:40px}
-  .rpp-programs{margin-top:11px}
+  .rpp-live-btn{height:30px;padding:0 12px;font-size:12px}
+
+  /* 进度条 */
+  .rpp-progress{margin-top:clamp(10px,2vh,18px)}
+  .rpp-scrub{height:28px}
+  .rpp-wave{width:clamp(64px,17vw,84px)}
+  .rpp-tip{height:20px;padding:0 8px;font-size:10.5px;top:-10px}
+  .rpp-times{margin-top:3px;font-size:clamp(10.5px,2.6vw,12px);color:rgba(176,202,236,.62)}
+
+  /* 控制行：收藏 · 上一档 · 播放 · 下一档 · 设置 */
+  .rpp-controls{
+    margin-top:clamp(10px,2.6vh,26px);max-width:none;padding:0 clamp(2px,2.6vw,14px);
+    grid-template-columns:1fr auto auto auto 1fr;gap:clamp(4px,2vw,14px);
+  }
+  .rpp-ctl{width:clamp(38px,10.6vw,46px);height:clamp(38px,10.6vw,46px)}
+  .rpp-ctl .i{width:clamp(20px,5.4vw,24px);height:clamp(20px,5.4vw,24px)}
+  .rpp-ctl.lg .i{width:clamp(24px,6.4vw,28px);height:clamp(24px,6.4vw,28px)}
+  .rpp-play{width:clamp(50px,13.6vw,62px);height:clamp(50px,13.6vw,62px)}
+  .rpp-play .i{width:clamp(22px,6.1vw,28px);height:clamp(22px,6.1vw,28px)}
+
+  /* 音量 / 播放模式：浮层，点设置里的「音量与播放模式」展开，不占页面纵向空间 */
+  .rpp-utility{
+    display:none;position:absolute;width:auto;left:clamp(15px,4.1vw,22px);right:clamp(15px,4.1vw,22px);
+    bottom:calc(env(safe-area-inset-bottom,0px) + 134px);z-index:6;margin:0;padding:10px 12px;
+    border-radius:16px;background:rgba(8,26,52,.96);border:1px solid rgba(140,200,250,.16);
+    box-shadow:0 20px 44px -22px rgba(0,0,0,.95);gap:10px;
+  }
+  .rpp-page.show-utility .rpp-utility{display:flex}
+  .rpp-vol{flex:1 1 auto;max-width:none;height:34px}
+  .rpp-mode{height:34px;flex:none}
+
+  /* 底部三栏：节目单 · 关注/已关注 · 换台（贴底，避开手势区） */
+  .rpp-actionbar{
+    margin-top:clamp(8px,1.8vh,20px);padding-bottom:calc(env(safe-area-inset-bottom,0px) + 10px);
+    grid-template-columns:1fr minmax(126px,1.5fr) 1fr;gap:8px;flex:none;
+  }
+  .rpp-act{min-height:48px;gap:5px;font-size:clamp(10.5px,2.8vw,12px);color:rgba(214,231,252,.74)}
+  .rpp-act .i{width:clamp(20px,5.3vw,24px);height:clamp(20px,5.3vw,24px)}
+  .rpp-act-center{height:44px;border-radius:11px;font-size:clamp(13px,3.4vw,15px);gap:5px}
+  .rpp-act-center .i{width:15px;height:15px}
+
+  .rpp-missing{min-height:100%;padding:40px 16px}
 }
 
-/* 矮屏 / 老机型：再收一档，控制区始终在首屏内 */
-@media (max-width:760px) and (max-height:700px){
-  .rpp-cover-wrap{width:clamp(116px,32vw,144px);margin-bottom:9px}
-  .rpp-cover-halo{inset:-8%}
-  .rpp-program{font-size:20px}
-  .rpp-livecard{min-height:58px;margin-top:8px}
-  .rpp-live-thumb{width:42px;height:42px}
-  .rpp-programs{margin-top:9px}
+/* 普通安卓机（约 360×800 ~ 412×915 CSS px）：按高度略收，避免矮屏挤出空白 */
+@media (max-width:760px) and (max-height:820px){
+  .rpp-cover-wrap{width:min(46vw,28vh,240px);margin-top:clamp(8px,4.6vh,44px)}
+  .rpp-headline{margin-top:clamp(8px,2vh,20px)}
+  .rpp-livecard{min-height:62px;padding:7px 10px}
+  .rpp-live-thumb{width:46px;height:46px}
+  .rpp-controls{margin-top:clamp(8px,2vh,20px)}
+  .rpp-actionbar{margin-top:clamp(6px,1.4vh,14px)}
 }
+
+/* 矮屏 / 老机型（≤700 高）：再收一档，保证单屏不滚动 */
+@media (max-width:760px) and (max-height:700px){
+  .rpp-topbar{min-height:38px}
+  .rpp-cover-wrap{width:min(38vw,24vh,200px);margin-top:clamp(4px,3vh,26px)}
+  .rpp-program{font-size:clamp(18px,5.1vw,23px)}
+  .rpp-livecard{min-height:56px}
+  .rpp-live-thumb{width:42px;height:42px}
+  .rpp-play{width:clamp(46px,12.4vw,54px);height:clamp(46px,12.4vw,54px)}
+  .rpp-ctl{width:clamp(34px,9.6vw,42px);height:clamp(34px,9.6vw,42px)}
+  .rpp-act{min-height:42px;gap:3px}
+  .rpp-act-center{height:40px}
+}
+
 @media (max-width:350px){
-  .rpp-page{padding-left:12px;padding-right:12px}
   .rpp-live-btn{padding:0 9px;font-size:11.5px}
-  .rpp-followbtn{padding:0 9px}
-  .rpp-vol{flex-basis:120px}
-  .rpp-prog{grid-template-columns:16px minmax(0,1fr) auto;gap:7px;padding-right:8px}
-  .rpp-prog-badge{padding:0 6px;font-size:10px}
+  .rpp-vol{flex-basis:110px}
+}
+
+/* 极矮屏（分屏 / 横屏 / 小窗）：放弃单屏约束，允许纵向滚动，避免底部三栏被裁掉 */
+@media (max-width:760px) and (max-height:560px){
+  body.radio-route .view{overflow-y:auto;-webkit-overflow-scrolling:touch}
+  body.radio-route .view > *{height:auto}
+  .rpp-page{height:auto;min-height:100%;overflow:visible}
+  .rpp-layout,.rpp-player{height:auto}
+  .rpp-grow{min-height:14px}
+  .rpp-utility{position:fixed;left:12px;right:12px;bottom:12px}
 }
 
 /* ══ 平板竖屏 / 小桌面（761~979）：单栏居中卡片 ═══════════════════════ */
@@ -578,7 +606,7 @@
     border:1px solid rgba(160,205,255,.09);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 24px 48px -32px rgba(0,0,0,.95);
   }
-  .rpp-topline{min-height:30px}
+  .rpp-topbar{min-height:30px}
   .rpp-cover-wrap{width:clamp(146px,14vw,204px);margin:2px auto 14px}
   .rpp-program{font-size:clamp(21px,2.1vw,26px)}
   .rpp-time{font-size:12.5px}
@@ -615,7 +643,7 @@
 @media (min-width:980px) and (max-height:820px){
   .rpp-page{padding-top:12px;padding-bottom:14px}
   .rpp-player{padding:6px 14px 12px}
-  .rpp-topline{min-height:26px}
+  .rpp-topbar{min-height:26px}
   .rpp-cover-wrap{width:clamp(122px,10vw,150px);margin:0 auto 10px}
   .rpp-program{font-size:clamp(20px,1.9vw,23px)}
   .rpp-time{margin-top:4px}
@@ -658,7 +686,7 @@
 .fm-light .rpp-bg .g2{opacity:.26}
 .fm-light .rpp-bg .g3{opacity:.3}
 .fm-light .rpp-onair{color:var(--txt-2)}
-.fm-light .rpp-onair-dot.off{background:var(--dim)}
+.fm-light .rpp-collapse{color:var(--txt-2)}
 .fm-light .rpp-share{color:var(--txt-2);background:var(--panel-2)}
 .fm-light .rpp-share:active{background:var(--panel-3)}
 .fm-light .rpp-cover-halo{
@@ -865,4 +893,11 @@
   background:var(--panel);
   border-color:var(--line);
   box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
+}
+@media (max-width:760px){
+  .fm-light .rpp-utility{
+    background:rgba(255,255,255,.96);border-color:var(--line);
+    box-shadow:0 16px 34px -20px rgba(31,41,55,.28);
+  }
+  html.fm-light body.radio-route .playerbar{display:none !important}
 }
