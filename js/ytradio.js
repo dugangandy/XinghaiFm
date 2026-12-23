@@ -51,23 +51,43 @@
     };
   }
 
-  /* 中央台（categoryId=0 + 空 provinceCode）或某省地方台 */
+  /* 中央台（categoryId=0 + 空 provinceCode）或某省地方台。
+     meta=true 时只取元数据（不带直播 URL）：列表页用，服务端可缓存 1 小时，
+     列表打开快得多；起播时再用 fresh 取带 URL 的完整数据。 */
   async function stations(opts) {
     const o = opts || {};
-    const list = await ytFetch('stations', {
+    const params = {
       categoryId: o.categoryId == null ? 0 : o.categoryId,
       provinceCode: o.provinceCode || ''
-    });
+    };
+    if (o.meta) params._meta = '1';
+    if (o.fresh) params._fresh = '1';
+    const list = await ytFetch('stations', params);
     return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
   }
 
-  /* 跨省聚合：热播榜（热门=7）与分类榜（新闻=9 / 交通=15 / 音乐=5），服务端缓存 1h */
-  async function radioHot() {
-    const list = await ytFetch('radioHot', {});
+  /* 单台：起播时按 id 取带直播 URL 的完整数据。
+     服务端按 contentId 命中缓存，取不到才回退去拉整省列表 ——
+     比前端拉整省快得多（省列表实测 1.2s，单台命中是毫秒级）。 */
+  async function station(id, provinceCode) {
+    const it = await ytFetch('station', { id: String(id || ''), provinceCode: provinceCode || '' });
+    if (!it) return null;
+    const s = normStation(it);
+    return s.id ? s : null;
+  }
+
+  /* 跨省聚合：热播榜（热门=7）与分类榜（新闻=9 / 交通=15 / 音乐=5），服务端缓存 1h。
+     meta=true 只取元数据：榜单页不需要直播 URL，响应小一大截、也能缓存更久。 */
+  async function radioHot(opts) {
+    const p = {};
+    if (opts && opts.meta) p._meta = '1';
+    const list = await ytFetch('radioHot', p);
     return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
   }
-  async function radioCat(categoryId) {
-    const list = await ytFetch('radioCat', { categoryId: categoryId });
+  async function radioCat(categoryId, opts) {
+    const p = { categoryId: categoryId };
+    if (opts && opts.meta) p._meta = '1';
+    const list = await ytFetch('radioCat', p);
     return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
   }
 
@@ -112,6 +132,119 @@
   /* 网关不接受零参数 GET，随手带个空参 */
   async function provinces() { return await ytFetch('provinces', { provinceCode: '' }); }
   async function categories() { return await ytFetch('categories', { categoryId: '' }); }
+
+  /* ── 所在省份：本地台默认加载用户所在省的电台 ──
+     定位不到就回落湖北省。
+
+     两条通路：
+     1) 服务端 /api/geo/province：服务端按访问者 IP 定位（快，首屏就用它）；
+     2) 浏览器直连定位服务：按这台设备自己的出口 IP 定位。
+        经 SSH 隧道访问远程后端时，服务端只看到隧道 IP（127.0.0.1），
+        那种情况下只有直连才准 —— 但它慢（实测部分环境要 10 秒），
+        所以只在服务端说「这是隧道来的」时后台跑，不阻塞首屏。 */
+  const GEO_FALLBACK = { code: '420000', name: '湖北', city: '', located: false };
+
+  /* 定位校准回调：后台直连定位拿到更准的省份时通知页面刷新列表 */
+  let onGeoCalibrated = null;
+  function setGeoCalibratedHandler(fn) { onGeoCalibrated = fn; }
+
+  /* 直连定位服务：都返回中文省名 + ACAO:*，浏览器可直接 fetch */
+  const GEO_SERVICES = [
+    { url: 'https://ipwho.is/?lang=zh-CN', pick: function (j) { return { region: j && j.region, city: j && j.city }; } },
+    { url: 'https://api.ip.sb/geoip', pick: function (j) { return { region: j && j.region, city: j && j.city }; } }
+  ];
+
+  /* 省名 → 省份码。服务端有完整表，这里只需要一份精简的常见省映射；
+     对不上的（少数名，如「新疆兵团」）交给服务端处理。 */
+  const GEO_PROV_CODES = {
+    '安徽': '340000', '北京': '110000', '重庆': '500000', '福建': '350000', '甘肃': '620000',
+    '广东': '440000', '广西': '450000', '贵州': '520000', '海南': '460000', '河北': '130000',
+    '河南': '410000', '黑龙江': '230000', '湖北': '420000', '湖南': '430000', '吉林': '220000',
+    '江苏': '320000', '江西': '360000', '辽宁': '210000', '内蒙古': '150000', '宁夏': '640000',
+    '青海': '630000', '山东': '370000', '山西': '140000', '陕西': '610000', '上海': '310000',
+    '四川': '510000', '天津': '120000', '西藏': '540000', '新疆': '650000', '云南': '530000',
+    '浙江': '330000'
+  };
+  /* 去掉「省 / 市 / 自治区 / 特别行政区」等后缀 */
+  function normProvName(s) {
+    let t = String(s == null ? '' : s).trim();
+    if (!t) return '';
+    t = t.replace(/(维吾尔|壮族|回族|特别行政)?(自治区|特别行政区)$/, '');
+    return t.replace(/(省|市)$/, '');
+  }
+
+  async function locateByBrowser() {
+    for (let i = 0; i < GEO_SERVICES.length; i++) {
+      const ctl = new AbortController();
+      const timer = setTimeout(function () { ctl.abort(); }, 5000);
+      try {
+        const res = await fetch(GEO_SERVICES[i].url, {
+          signal: ctl.signal,
+          cache: 'no-store',
+          headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' }
+        });
+        if (!res.ok) continue;
+        const j = await res.json();
+        const p = GEO_SERVICES[i].pick(j);
+        const name = normProvName(p && p.region);
+        const code = GEO_PROV_CODES[name];
+        if (!code) continue;
+        return { code: code, name: name, city: String((p && p.city) || ''), located: true };
+      } catch (e) {
+        /* 换下一个源 */
+      } finally {
+        /* 超时器必须等整个响应体读完再清：
+           提前 clearTimeout 会让 abort 提前触发，把还在解析的请求打断。 */
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  }
+
+  /* 服务端定位：正常通路 */
+  async function locateByServer() {
+    try {
+      const res = await FM.fs.apiFetch('/api/geo/province', { cache: 'no-store' });
+      if (!res.ok) return null;
+      const j = await res.json();
+      if (!j || !j.ok || !j.data || !j.data.code) return null;
+      return Object.assign({}, GEO_FALLBACK, j.data);
+    } catch (e) { return null; }
+  }
+
+  /* 桌面端 IPC：主进程按本机出口 IP 定位 */
+  async function locateByDesktop() {
+    try {
+      if (!(window.fmNative && window.fmNative.isDesktop && window.fmNative.geo)) return null;
+      const r = await window.fmNative.geo();
+      if (!r || !r.ok || !r.data || !r.data.code) return null;
+      return Object.assign({}, GEO_FALLBACK, r.data);
+    } catch (e) { return null; }
+  }
+
+  async function locateProvince() {
+    /* 桌面端按本机算，位置最准，直接用 */
+    const desk = await locateByDesktop();
+    if (desk) return desk;
+    const srv = await locateByServer();
+    if (srv) {
+      /* 经隧道/代理进来的，服务端看到的是隧道 IP —— 后台用浏览器直连校准，
+         不阻塞这一次的结果（首屏先用服务端的，拿到更准的再刷新列表）。 */
+      if (srv.tunneled) {
+        locateByBrowser().then(function (d) {
+          if (!d) return;
+          try { FM.store.write('radio.geoProv', { code: d.code, name: d.name }); } catch (e) {}
+          /* 通知页面：省份变了，让本地台列表重新加载 */
+          try { if (typeof onGeoCalibrated === 'function') onGeoCalibrated(d); } catch (e) {}
+        });
+      }
+      return srv;
+    }
+    const direct = await locateByBrowser();
+    if (direct) return Object.assign({}, GEO_FALLBACK, direct);
+    /* 定位失败不是错误：按约定回落湖北 */
+    return Object.assign({}, GEO_FALLBACK);
+  }
 
   /* ── 备选线路：央广 apppc（仅中央台，按台名匹配；key 有时效，缓存 10 分钟） ── */
   let cnrMap = null;
@@ -322,6 +455,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, radioHot, radioCat, programs, provinces, categories, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();

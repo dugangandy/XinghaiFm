@@ -1741,6 +1741,9 @@ body.radio-list-route .search{display:none !important}
 .radio-prov-item{display:block;width:100%;text-align:left;padding:8px;border:0;border-radius:10px;background:none;color:var(--txt-2);font-size:13.5px;line-height:1.2;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .radio-prov-item:hover{background:var(--panel-2);color:var(--txt)}
 .radio-prov-item.on{color:var(--accent-ink);font-weight:700;background:var(--panel-2)}
+/* 「跟随定位」：本地台默认按所在省加载，手动选过别的省后一键改回来 */
+.radio-prov-auto{display:block;width:100%;text-align:left;padding:7px 8px;margin-bottom:6px;border:0;border-radius:10px;background:var(--panel-2);color:var(--accent-ink);font-size:12px;font-weight:700;line-height:1.25;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.radio-prov-auto:hover{background:var(--panel-3)}
 .radio-prov-panel{flex:1;min-width:0}
 .radio-group-head{padding:2px 6px 8px;font-size:14px;font-weight:700;color:var(--txt)}
 .radio-browse-empty{padding:16px 8px;font-size:12px;color:var(--dim);text-align:center}
@@ -1802,6 +1805,8 @@ body.radio-list-route .search{display:none !important}
 .fm-light .radio-prov-item{color:#526078}
 .fm-light .radio-prov-item:hover{background:rgba(15,23,42,.05);color:#1a1a1a}
 .fm-light .radio-prov-item.on{color:#d81e2a;background:rgba(216,30,42,.07)}
+.fm-light .radio-prov-auto{background:rgba(216,30,42,.07);color:#d81e2a}
+.fm-light .radio-prov-auto:hover{background:rgba(216,30,42,.13)}
 .fm-light .radio-browse-empty{color:#6b7280}
 
 /* 播放条 · 广播直播标记 */

@@ -60,6 +60,8 @@ const ALIST = require('./alist');
 const ASSUBS = require('./subs');
 /* 云听广播：中央台/地方台目录、节目单、回听（明文 JSON + 公开 sign） */
 const YT = require('./yt');
+
+const GEO = require('./geo');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -556,7 +558,29 @@ function gzipOf(buf) {
 }
 
 /* 页面侧的安全策略：脚本/样式只认同源（页面里没有内联脚本），
-   图片额外放行 data/blob 与封面候选的外链，媒体放行 blob 和 APK 里的本机 127.0.0.1 */
+   图片额外放行 data/blob 与封面候选的外链，媒体放行 blob 和 APK 里的本机 127.0.0.1
+
+   云听广播（radio.cn）需要额外放行：
+   - connect-src：直播 m3u8 由 hls.js 用 XHR 拉播放列表和分片，
+     央广备选线路 apppc.cnr.cn 也是页面里直接 fetch 的；
+   - media-src：<audio>/<video> 直挂的 mp3 直播流（安卓原生播放器走这条路）。
+   这两处不放行的话，网页端的电台直播会被 CSP 直接拦掉（只有报错，没有声音）。 */
+const YT_MEDIA_HOSTS = [
+  'ytlive.radio.cn', 'ytcast.radio.cn', 'ytcast2.radio.cn',
+  'ytcastmp3.radio.cn', 'ytcastmp32.radio.cn',
+  'iovliveplay.radio.cn', 'livenew.lyg1.com',
+  'apppc.cnr.cn'
+];
+/* IP 定位服务：页面直连这些服务按「这台设备的出口 IP」定位所在省。
+   经 SSH 隧道访问远程后端时，服务端只看到隧道 IP，定位不到真实用户，
+   所以浏览器直连是首选通路（见 js/ytradio.js 的 locateProvince）。 */
+const GEO_HOSTS = ['ipwho.is', 'api.ip.sb'];
+const YT_CSP_EXTRA = YT_MEDIA_HOSTS.map(function (h) {
+  return 'https://' + h + ' http://' + h;
+}).join(' ') + ' ' + GEO_HOSTS.map(function (h) {
+  return 'https://' + h;
+}).join(' ');
+
 const CSP = [
   "default-src 'self'",
   /* wasm-unsafe-eval：客户端转码要编译 wma/ogg 的 WebAssembly 模块。
@@ -564,9 +588,11 @@ const CSP = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https: http:",
-  "media-src 'self' blob: data: http://127.0.0.1:*",
-  "connect-src 'self' http://127.0.0.1:*",
-  "worker-src 'self'",
+  "media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA,
+  "connect-src 'self' http://127.0.0.1:* " + YT_CSP_EXTRA,
+  /* hls.js 的 transmux worker 是从 blob: 建的，worker-src 不放行 blob 会把它降级成
+     主线程转封装（能播，但更吃 CPU）。放行 blob: 即可，不放宽到任意源。 */
+  "worker-src 'self' blob:",
   "font-src 'self'",
   "object-src 'none'",
   "frame-ancestors 'none'",
@@ -612,8 +638,10 @@ function alistCspExtra() {
 function cspFor() {
   const extra = alistCspExtra();
   if (!extra) return CSP;
-  return CSP.replace("media-src 'self' blob: data: http://127.0.0.1:*",
-    "media-src 'self' blob: data: http://127.0.0.1:* " + extra);
+  /* 注意：media-src 后面还跟着云听域名（YT_CSP_EXTRA），
+     替换时要把整段一起换掉，别把云听域名挤掉 */
+  return CSP.replace("media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA,
+    "media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA + ' ' + extra);
 }
 
 /* 配置 / host / CDN 变更后：内存 token、扫描快照、CSP 白名单立即失效，
@@ -2617,6 +2645,54 @@ const server = http.createServer(async function (req, res) {
       /* 日志只记 name，不打印 sign/timestamp */
       console.warn('[yt] ' + name + ' 失败：' + (e && e.message));
       return send(res, 502, '云听接口失败：' + (e && e.message));
+    }
+  }
+
+  /* ── 所在省份（/api/geo/province）：给「本地台」决定加载哪一省的电台 ──
+     按访问者 IP 粗定位到省；定位不到就回落湖北省。
+
+     两种情况要分开：
+     - 访问者直连本机（局域网 IP）：服务端按自己的出口 IP 定位 ≈ 访问者所在地，可信；
+     - 经反向代理 / SSH 隧道进来：服务端看到的可能是隧道 IP，定位结果不可信，
+       这时用服务端自己的出口 IP 顶替，并标记 tunneled=true，
+       让前端改用浏览器直连定位来校准。 */
+  if (p === '/api/geo/province') {
+    try {
+      let ip = '';
+      let viaProxy = false;
+      /* 有代理头就用真实客户端 IP；没有就用 socket 地址 */
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (fwd) { ip = fwd; viaProxy = true; }
+      else ip = (req.socket.remoteAddress || '').replace('::ffff:', '');
+      /* 局域网地址在 IP 库里查不到省，改用服务端自己的出口 IP 定位 */
+      const tunneled = viaProxy || GEO.isPrivateIp(ip);
+      if (tunneled) ip = '';
+      const at = await GEO.locateProvince(ip);
+      const prov = at.ok
+        ? { code: at.code, name: at.name }
+        : GEO.DEFAULT_PROVINCE;
+      return json(res, {
+        ok: true,
+        data: {
+          code: prov.code,
+          name: prov.name,
+          city: at.city || '',
+          located: !!at.ok,
+          /* 经隧道/代理进来时，服务端侧的位置不是访问者的位置 */
+          tunneled: tunneled,
+          error: at.ok ? '' : (at.error || '')
+        }
+      });
+    } catch (e) {
+      /* 定位本身出错不该让页面挂掉：直接给默认省 */
+      return json(res, {
+        ok: true,
+        data: {
+          code: GEO.DEFAULT_PROVINCE.code,
+          name: GEO.DEFAULT_PROVINCE.name,
+          city: '', located: false, tunneled: false, error: (e && e.message) || '定位失败'
+        }
+      });
     }
   }
 

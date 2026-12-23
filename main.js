@@ -18,6 +18,7 @@ const covers = require('./cover-fetch');
 const TC = require('./transcode');
 const { createWatcher } = require('./watch');
 const YT = require('./tools/yt');
+const GEO = require('./tools/geo');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -933,6 +934,35 @@ function bindIpc() {
       return { ok: true, data: await YT.ytGet(String(name), params || {}) };
     } catch (err) {
       return { ok: false, error: (err && err.message) || '云听接口失败' };
+    }
+  });
+
+  /* 所在省份：桌面端按本机出口 IP 定位（网页端走 /api/geo/province） */
+  ipcMain.handle('fm:geo', async function () {
+    try {
+      const at = await GEO.locateProvince('');
+      const prov = at.ok ? { code: at.code, name: at.name } : GEO.DEFAULT_PROVINCE;
+      return {
+        ok: true,
+        data: {
+          code: prov.code,
+          name: prov.name,
+          city: at.city || '',
+          located: !!at.ok,
+          /* 桌面端按本机出口 IP 定位，位置就是这台机器所在的位置，可信 */
+          tunneled: false,
+          error: at.ok ? '' : (at.error || '')
+        }
+      };
+    } catch (err) {
+      return {
+        ok: true,
+        data: {
+          code: GEO.DEFAULT_PROVINCE.code,
+          name: GEO.DEFAULT_PROVINCE.name,
+          city: '', located: false, tunneled: false, error: (err && err.message) || '定位失败'
+        }
+      };
     }
   });
 }

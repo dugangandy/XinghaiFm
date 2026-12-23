@@ -36,12 +36,19 @@ function sign(params, ts) {
   return md5((params ? (p + '&') : '') + 'timestamp=' + ts + '&key=' + SIGN_KEY);
 }
 
-/* 短 TTL 内存缓存：目录类数据基本不变，节目单/回听含时效 URL，短缓存即可 */
+/* 内存缓存分两级：
+   - 目录类（省份 / 分类）几乎不变，缓存久（1 小时），少打上游；
+   - 电台列表 / 节目单 / 回听里带 playUrl 的 key 会轮换（实测 60~90 秒一轮），
+     但实测旧 key 至少 20 分钟内仍能播，缓存 5 分钟是安全的折中：
+     既保住「列表秒开」，又不至于让用户拿到一把快过期的钥匙。 */
 const cache = new Map();
 const TTL = 60 * 1000;
+const TTL_CATALOG = 60 * 60 * 1000;
+const TTL_LIST = 5 * 60 * 1000;
+const TTL_BY_NAME = { provinces: TTL_CATALOG, categories: TTL_CATALOG };
 function cacheGet(k) { const e = cache.get(k); if (e && e.t > Date.now()) return e.v; cache.delete(k); return undefined; }
-function cacheSet(k, v) {
-  cache.set(k, { v: v, t: Date.now() + TTL });
+function cacheSet(k, v, ttl) {
+  cache.set(k, { v: v, t: Date.now() + (ttl || TTL) });
   if (cache.size > 500) cache.delete(cache.keys().next().value);
 }
 
@@ -74,13 +81,13 @@ function mergeStations(lists) {
 const aggInflight = new Map();
 
 /* 命中 1h 缓存直接返回；冷启动并发只跑一次聚合（in-flight 去重），避免同时打 31×N 次上游 */
-function aggregateProvinces(categoryId) {
-  const key = 'agg|' + categoryId;
+function aggregateProvinces(categoryId, metaOnly) {
+  const key = 'agg' + (metaOnly ? '|meta' : '') + '|' + categoryId;
   const hit = aggGet(key);
   if (hit !== undefined) return Promise.resolve(hit);
   const pending = aggInflight.get(key);
   if (pending) return pending;
-  const p = doAggregateProvinces(categoryId).then(function (merged) {
+  const p = doAggregateProvinces(categoryId, metaOnly).then(function (merged) {
     aggInflight.delete(key);
     /* 一条都没取到（多为上游临时不可用）时不要缓存空结果，避免把空榜钉死 1h */
     if (merged.length) aggSet(key, merged);
@@ -93,7 +100,7 @@ function aggregateProvinces(categoryId) {
   return p;
 }
 
-async function doAggregateProvinces(categoryId) {
+async function doAggregateProvinces(categoryId, metaOnly) {
   const provs = await ytGet('provinces', { provinceCode: '' });
   const provList = (Array.isArray(provs) ? provs : []).filter(function (p) {
     if (!p) return false;
@@ -110,7 +117,9 @@ async function doAggregateProvinces(categoryId) {
   for (let i = 0; i < provList.length; i += 6) {
     const batch = provList.slice(i, i + 6);
     const res = await Promise.all(batch.map(function (p) {
-      return ytGet('stations', { categoryId: String(categoryId), provinceCode: p.code }).then(function (arr) {
+      const sp = { categoryId: String(categoryId), provinceCode: p.code };
+      if (metaOnly) sp._meta = '1';
+      return ytGet('stations', sp).then(function (arr) {
         return (Array.isArray(arr) ? arr : []).map(function (s) {
           return Object.assign({}, s, { _provinceCode: p.code, _provinceName: p.name });
         });
@@ -121,22 +130,117 @@ async function doAggregateProvinces(categoryId) {
   return mergeStations(lists);
 }
 
+/* ── 单台线路缓存 ──
+   列表页只要元数据，起播才要带 key 的直播 URL。
+   拉整省列表时顺手把每台的线路按 contentId 存下来，
+   起播时直接按 id 取 —— 不用为了一个台再拉一遍整省（实测 1.2s）。 */
+const stationCache = new Map();
+const STATION_TTL = 5 * 60 * 1000;
+
+function stationUrlsOf(it) {
+  const urls = [];
+  [it.playUrlLow, it.mp3PlayUrlLow, it.mp3PlayUrlHigh].forEach(function (u) {
+    if (u && urls.indexOf(u) < 0) urls.push(u);
+  });
+  const multi = Array.isArray(it.playUrlMulti)
+    ? it.playUrlMulti.map(function (m) { return m && (m.url || m.playUrl); })
+    : [it.playUrlMulti];
+  multi.forEach(function (u) { if (u && urls.indexOf(u) < 0) urls.push(u); });
+  return urls;
+}
+
+/* 把一份电台列表灌进单台缓存 */
+function fillStationCache(list) {
+  if (!Array.isArray(list)) return;
+  const now = Date.now();
+  list.forEach(function (it) {
+    if (!it || it.contentId == null) return;
+    stationCache.set(String(it.contentId), { v: it, t: now + STATION_TTL });
+  });
+  if (stationCache.size > 2000) {
+    const keys = stationCache.keys();
+    for (let i = 0; i < 500; i++) {
+      const k = keys.next();
+      if (k.done) break;
+      stationCache.delete(k.value);
+    }
+  }
+}
+
+/* 取单台：缓存命中直接给；否则按省拉一次列表再挑出这一台 */
+async function getStation(id, provinceCode) {
+  const key = String(id || '');
+  if (!key) { const e = new Error('缺少 id'); e.status = 400; throw e; }
+  const hit = stationCache.get(key);
+  if (hit && hit.t > Date.now()) return hit.v;
+  const list = await ytGet('stations', {
+    categoryId: '0',
+    provinceCode: provinceCode || '',
+    _fresh: '1'
+  });
+  fillStationCache(list);
+  const found = stationCache.get(key);
+  if (found) return found.v;
+  const e = new Error('没找到这个电台'); e.status = 404; throw e;
+}
+
+/* ── 控制参数 ──
+   这些只对本地缓存有意义，不能发给上游（上游会因未知参数验签失败）。
+   _meta=1  ：只取电台元数据，不带直播 URL —— 列表页用，可以缓存很久；
+   _fresh=1 ：强制绕过缓存重取上游（起播换线路时用）。 */
+const CTRL_PARAMS = { _meta: 1, _fresh: 1 };
+
+/* 拆出控制参数，剩下的才是真正发给上游的业务参数 */
+function splitCtrl(params) {
+  const out = {};
+  const ctrl = {};
+  const p = params || {};
+  Object.keys(p).forEach(function (k) {
+    if (CTRL_PARAMS[k]) ctrl[k] = p[k];
+    else out[k] = p[k];
+  });
+  return { ctrl: ctrl, upstream: out };
+}
+
+/* 电台元数据（列表页要的那几项）：去掉 playUrl 系列 */
+function stripUrls(it) {
+  const out = {};
+  Object.keys(it || {}).forEach(function (k) {
+    if (/^(playUrl|mp3PlayUrl)/.test(k)) return;
+    out[k] = it[k];
+  });
+  return out;
+}
+
 async function ytGet(name, params) {
   /* 伪接口：跨省聚合（详见上方 aggregateProvinces），不是云听真实路径 */
-  if (name === 'radioHot') return aggregateProvinces('7');
+  if (name === 'radioHot') return aggregateProvinces('7', !!splitCtrl(params).ctrl._meta);
   if (name === 'radioCat') {
     const cid = (params && params.categoryId != null) ? String(params.categoryId) : '';
     if (!cid) { const e = new Error('缺少 categoryId'); e.status = 400; throw e; }
-    return aggregateProvinces(cid);
+    return aggregateProvinces(cid, !!splitCtrl(params).ctrl._meta);
+  }
+  /* 单台：按 id 取带线路的完整数据（列表页只存元数据时，起播靠它拿 URL） */
+  if (name === 'station') {
+    const id = params && params.id != null ? String(params.id) : '';
+    const pc = params && params.provinceCode ? String(params.provinceCode) : '';
+    return await getStation(id, pc);
   }
   const path = ENDPOINTS[name];
   if (!path) { const e = new Error('未知云听接口: ' + name); e.status = 400; throw e; }
-  const cacheKey = name + '|' + JSON.stringify(params || {});
-  const hit = cacheGet(cacheKey);
-  if (hit !== undefined) return hit;
+  const sp = splitCtrl(params);
+  const up = sp.upstream;
+  const metaOnly = !!sp.ctrl._meta && name === 'stations';
+  const fresh = !!sp.ctrl._fresh;
+  /* 元数据缓存单独一层：键里带 meta 标记，不会和带 URL 的列表互相污染 */
+  const cacheKey = name + (metaOnly ? '|meta' : '') + '|' + JSON.stringify(up);
+  if (!fresh) {
+    const hit = cacheGet(cacheKey);
+    if (hit !== undefined) return hit;
+  }
   const ts = Date.now();
-  const q = params && Object.keys(params).length
-    ? Object.keys(params).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&')
+  const q = Object.keys(up).length
+    ? Object.keys(up).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(up[k]); }).join('&')
     : '';
   const url = BASE + path + (q ? '?' + q : '');
   const res = await fetch(url, {
@@ -147,7 +251,7 @@ async function ytGet(name, params) {
       'equipmentId': '0000',
       'platformCode': 'WEB',
       'timestamp': String(ts),
-      'sign': sign(params, ts),
+      'sign': sign(up, ts),
     },
   });
   const text = await res.text();
@@ -158,9 +262,20 @@ async function ytGet(name, params) {
     const e = new Error(j.message || ('云听接口错误 code=' + j.code));
     e.status = 502; throw e;
   }
-  const data = (typeof j.data !== 'undefined') ? j.data : j;
-  cacheSet(cacheKey, data);
+  let data = (typeof j.data !== 'undefined') ? j.data : j;
+  if (name === 'stations' && Array.isArray(data)) fillStationCache(data);
+  if (metaOnly && Array.isArray(data)) {
+    /* 顺手把带 URL 的那份也缓存上（键不同，互不污染）：
+       用户点开某个台要起播时，正好命中这份缓存，不用再打一次上游。 */
+    cacheSet(cacheKey, data, TTL_CATALOG);
+    cacheSet(name + '|' + JSON.stringify(up), data, TTL_LIST);
+    return data.map(stripUrls);
+  }
+  cacheSet(cacheKey, data, TTL_BY_NAME[name] || TTL_LIST);
   return data;
 }
 
-module.exports = { ytGet, sign, mergeStations, ENDPOINTS, BASE, SIGN_KEY };
+module.exports = {
+  ytGet, sign, mergeStations, ENDPOINTS, BASE, SIGN_KEY,
+  stripUrls, stationUrlsOf, fillStationCache
+};

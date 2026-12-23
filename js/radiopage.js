@@ -117,7 +117,12 @@
     const key = String(id || '');
     const hit = known(key);
     if (hit) return hit;
-    const list = await FM.ytradio.stations({});
+    /* 先按 id 取单台（服务端命中缓存，毫秒级）；取不到再拉全国目录 */
+    try {
+      const one = await FM.ytradio.station(key, '');
+      if (one) { remember(one); return known(key); }
+    } catch (e) {}
+    const list = await FM.ytradio.stations({ meta: true });
     (list || []).forEach(remember);
     return known(key);
   }
@@ -771,19 +776,31 @@
       return true;
     }
     let live = remember(st) || Object.assign({}, st, { id: sid });
-    /* 开播前现取一次台信息，线路 key 过期时能换新的；已有线路且不是强制刷新时不额外打接口 */
+    /* 开播前现取一次台信息，线路 key 过期时能换新的。
+       列表页只存了元数据（没有直播 URL），所以这里必须拿到带 URL 的数据；
+       走「单台」接口，服务端按 id 取，不用为了一台把整省列表重新拉一遍。 */
     if (o.fresh || !live.ytUrls || !live.ytUrls.length) {
       try {
-        const list = await FM.ytradio.stations(live.province ? { provinceCode: live.province } : {});
-        (list || []).forEach(remember);
-        const hit = known(sid);
-        if (hit) {
-          hit.province = hit.province || live.province || '';
-          hit.sub = hit.sub || live.sub || '';
-          hit.image = hit.image || live.image || '';
-          live = hit;
+        const one = await FM.ytradio.station(sid, live.province);
+        if (one) {
+          remember(one);
+          const hit = known(sid);
+          if (hit) {
+            hit.province = hit.province || live.province || '';
+            hit.sub = hit.sub || live.sub || '';
+            hit.image = hit.image || live.image || '';
+            live = hit;
+          }
         }
-      } catch (e) {}
+      } catch (e) {
+        /* 单台取不到就退回整省列表（中央台没有省份码，只能这么找） */
+        try {
+          const list = await FM.ytradio.stations(live.province ? { provinceCode: live.province } : {});
+          (list || []).forEach(remember);
+          const hit = known(sid);
+          if (hit) live = hit;
+        } catch (e2) {}
+      }
     }
     if (seq !== playSeq) return false;
     let urls = [];
@@ -1091,10 +1108,11 @@
         if (st) out.push(st); else missing.push(id);
       });
       if (missing.length && !resolveTried) {
-        /* 关注只存了台号：本机缓存里没有的，拉一次全国目录补元数据 */
+        /* 关注只存了台号：本机缓存里没有的，拉一次全国目录补元数据
+           （只要台名/台标，不要直播 URL —— 走 meta 模式） */
         resolveTried = true;
         resolving = true;
-        FM.ytradio.stations({}).then(function (list) {
+        FM.ytradio.stations({ meta: true }).then(function (list) {
           (list || []).forEach(remember);
           resolving = false;
           if (m.mask && m.mask.isConnected && tab === 'follows') paint();
