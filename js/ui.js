@@ -1370,6 +1370,9 @@
     /* 广播列表页：顶栏不显示品牌 logo 与搜索框，让「中央台 / 地方台」成为页面最顶部的入口 */
     const radioList = state.view === 'radio' && !state.radioId && !state.q;
     document.body.classList.toggle('radio-list-route', radioList);
+    /* 广播列表页 + 分类子页（本地台/新闻台/交通台/音乐台/全部地方台）：浅色主题统一铺干净底色，不含全屏播放器 */
+    const radioContent = state.view === 'radio' && !state.q && !radioStation;
+    document.body.classList.toggle('radio-content-route', radioContent);
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;

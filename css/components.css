@@ -1688,7 +1688,7 @@ body.radio-list-route .search{display:none !important}
 .radio-tabs .r-scope.on::after{content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);width:22px;height:2.5px;border-radius:99px;background:var(--grad);box-shadow:0 0 10px rgba(34,211,238,.6)}
 .radio-prov{height:32px;padding:0 10px;margin-left:8px;border-radius:10px;border:1px solid var(--line);background:var(--panel-2);color:var(--txt);font-size:13px;outline:none}
 .radio-list-head{padding:2px 6px 10px;font-size:15px;font-weight:700;color:var(--txt);letter-spacing:.01em}
-.radio-list{display:flex;flex-direction:column;gap:2px;padding-bottom:12px}
+.radio-list{display:flex;flex-direction:column;gap:8px;padding-bottom:12px}
 .radio-row{
   display:flex;align-items:center;gap:14px;width:100%;min-width:0;
   padding:11px 10px;border:0;border-radius:14px;background:transparent;color:var(--txt);
@@ -1744,6 +1744,65 @@ body.radio-list-route .search{display:none !important}
 .radio-prov-panel{flex:1;min-width:0}
 .radio-group-head{padding:2px 6px 8px;font-size:14px;font-weight:700;color:var(--txt)}
 .radio-browse-empty{padding:16px 8px;font-size:12px;color:var(--dim);text-align:center}
+
+/* ── 浅色主题：广播列表页 / 分类榜 / 全部地方台 ──
+   配色对齐全屏节目单浅色版： #f5f6f8 底 + 白卡片 + 深色正文 + 红色强调。 */
+.fm-light body.radio-content-route{background:#f5f6f8}
+.fm-light body.radio-content-route .bg{display:none !important}
+.fm-light body.radio-content-route .main{background:#f5f6f8}
+.fm-light body.radio-content-route .topbar.scrolled{
+  background:rgba(245,246,248,.96) !important;border-bottom-color:rgba(15,23,42,.1);
+}
+.fm-light body.radio-content-route .tabbar{
+  background:#f5f6f8;border-top-color:rgba(15,23,42,.1);
+}
+.fm-light .radio-tabs .r-scope{color:#6b7280}
+.fm-light .radio-tabs .r-scope:hover{color:#526078}
+.fm-light .radio-tabs .r-scope.on{color:#1a1a1a}
+.fm-light .radio-tabs .r-scope.on::after{width:24px;height:3px;background:#d81e2a;box-shadow:none}
+.fm-light .radio-prov{background:#fff;border-color:rgba(15,23,42,.12);color:#1a1a1a}
+.fm-light .radio-list-head,
+.fm-light .radio-hot-head,
+.fm-light .radio-subtitle,
+.fm-light .radio-group-head{color:#1a1a1a}
+.fm-light .radio-row{
+  background:#fff;color:#1a1a1a;
+  border:1px solid rgba(15,23,42,.06);
+  box-shadow:0 1px 2px rgba(20,25,40,.04);
+}
+.fm-light .radio-row:hover{background:#fbfbfc;border-color:rgba(15,23,42,.1)}
+.fm-light .radio-row:active{background:#f1f2f5}
+.fm-light .radio-row-img{
+  background:#f5f6f8;color:#6b7280;border:1px solid rgba(15,23,42,.06);
+}
+.fm-light .radio-row-name{color:#1a1a1a}
+.fm-light .radio-row-sub{color:#6b7280}
+.fm-light .radio-row-live{color:#d81e2a}
+.fm-light .radio-row.playing{
+  background:#fff;
+  border-color:rgba(216,30,42,.32);
+  box-shadow:0 1px 2px rgba(20,25,40,.04),inset 0 0 0 1px rgba(216,30,42,.14);
+}
+.fm-light .radio-row.playing .radio-row-name{color:#d81e2a}
+.fm-light .radio-row.playing .radio-row-sub{color:#6b7280}
+.fm-light .radio-row.loading::after{border-color:rgba(216,30,42,.22);border-top-color:#d81e2a}
+.fm-light .radio-row.loading .radio-row-sub{color:#6b7280}
+.fm-light .radio-loading{color:#6b7280}
+.fm-light .radio-loading .chip{color:#d81e2a;border-color:rgba(216,30,42,.3);background:rgba(216,30,42,.06)}
+.fm-light .radio-loading .chip:hover{color:#b91c28;border-color:rgba(216,30,42,.45);background:rgba(216,30,42,.1)}
+.fm-light .radio-cat-item{color:#526078}
+.fm-light .radio-cat-label{color:#526078}
+.fm-light .radio-cat-item:hover .radio-cat-label{color:#1a1a1a}
+.fm-light .radio-back{background:#fff;border:1px solid rgba(15,23,42,.1);color:#1a1a1a}
+.fm-light .radio-browse-search{background:#fff;border-color:rgba(15,23,42,.1)}
+.fm-light .radio-browse-ic{color:#8e8e93}
+.fm-light .radio-browse-input{color:#1a1a1a}
+.fm-light .radio-browse-input::placeholder{color:#8e8e93}
+.fm-light .radio-prov-letter{color:#6b7280;background:#f5f6f8}
+.fm-light .radio-prov-item{color:#526078}
+.fm-light .radio-prov-item:hover{background:rgba(15,23,42,.05);color:#1a1a1a}
+.fm-light .radio-prov-item.on{color:#d81e2a;background:rgba(216,30,42,.07)}
+.fm-light .radio-browse-empty{color:#6b7280}
 
 /* 播放条 · 广播直播标记 */
 .pb-live{display:inline-flex;align-items:center;gap:3px;flex:none;height:18px;padding:0 6px;border-radius:5px;background:rgba(255,107,107,.16);color:var(--bad-ink);font-size:10.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
