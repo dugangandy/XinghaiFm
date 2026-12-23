@@ -910,9 +910,7 @@
   function navItems(opts) {
     const withCount = !(opts && opts.count === false);
     const all = L.albums();
-    const favCount = withCount
-      ? all.filter(a => a.fav && !a.hidden).length + (FM.fs.favTrackIds ? FM.fs.favTrackIds.size : 0)
-      : 0;
+    const favCount = withCount ? favCountAll() : 0;
     const items = [
       { key: 'home', hash: '#/', label: '首页', icon: 'home', count: withCount ? all.filter(a => !a.hidden).length : 0 },
       { key: 'continue', hash: '#/continue', label: '继续收听', icon: 'clock', count: withCount ? continueList(999).length : 0 },
@@ -1556,9 +1554,10 @@
       ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
       : '<div class="rings"><i></i><i></i><i></i></div><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
     const libAttr = foreign ? ' data-lib="' + esc(o.libId) + '"' : '';
+    const browseAttr = browseLib ? ' data-browse="' + esc(browseLib) + '"' : '';
     /* 播放键的 data-lib：跨库搜索卡带在卡片上；跨库浏览卡只带在播放键上（卡片点击不切库） */
     const playAttr = foreign ? libAttr : (browseLib ? ' data-lib="' + esc(browseLib) + '"' : '');
-    return '<article class="card' + (a.fav ? ' fav' : '') + (a.hidden ? ' is-hidden' : '') + '" data-id="' + a.id + '"' + libAttr + ' draggable="' + (foreign || browseLib ? 'false' : 'true') + '" style="' +
+    return '<article class="card' + (a.fav ? ' fav' : '') + (a.hidden ? ' is-hidden' : '') + '" data-id="' + a.id + '"' + libAttr + browseAttr + ' draggable="' + (foreign || browseLib ? 'false' : 'true') + '" style="' +
       U.coverVars(a.seed) + '">' +
       '<div class="card-cover' + (cover ? ' has-photo' : '') + '">' +
         art +
@@ -1566,6 +1565,7 @@
         (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
         (a.fav ? '<span class="card-fav" title="已收藏">' + icon('heart-fill') + '</span>' : '') +
         (foreign && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
+        (!foreign && browseLib && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
         /* 首页分类区块把集数收在封面角上，别的列表页继续只留封面 + 标题 */
         (o.ep && a.count ? '<span class="card-ep" title="共 ' + a.count + ' 集">' + a.count + ' 集</span>' : '') +
         '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部">' + icon('play') + '</button>' +
@@ -2251,8 +2251,8 @@
     }
 
     function panelFav() {
-      const albums = L.allAlbums({ fav: true, showHidden: state.showHidden });
-      const tracks = favTrackList();
+      const albums = favAlbumEntries();
+      const tracks = favTrackEntries();
       if (!albums.length && !tracks.length) return meEmpty('heart', '还没有收藏', '在专辑卡片或播放页点收藏，就会出现在这里。');
       return '<div class="mp-panel-head"><span>' + albums.length + ' 个专辑 · ' + tracks.length + ' 条声音</span></div>' +
         '<div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + albums.map(favAlbumRow).join('') + '</div>';
@@ -2359,16 +2359,13 @@
     });
     const foreign = B.foreign;
     if (foreign && B.libId) wrap.dataset.browse = B.libId;
-    const tip = foreign
-      ? '<div class="browse-tip">' + icon('library') + '<span>正在浏览「' + esc(name) + '」· 点播放会切到该库并替换当前播放</span></div>'
-      : '';
     const emptyHead = isV
       ? (foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视')
       : (foreign ? '「' + esc(name) + '」里没有有声书' : '这里还没有有声书');
     const emptyTip = (isV && !foreign)
       ? '当前资源库里没有视频文件，可在「选择资源库」里切到「电影」。'
       : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。';
-    wrap.innerHTML = head + tip +
+    wrap.innerHTML = head +
       (list.length ? gridHtml(list, foreign ? { browseLib: B.libId } : null)
         : '<div class="empty"><div class="empty-art">' + icon(isV ? 'video' : 'headphones') + '</div>' +
           '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
@@ -2772,74 +2769,165 @@
     }
   }, 200));
 
-  /* 收藏的曲目：按收藏时间倒序（Set 保持写入顺序，最后一条最新） */
+  /* 收藏按资源库存：聚合活动库 + 本机有索引缓存的外库，收藏页 / 「我的」收藏都按这份来 */
+  function favModels() {
+    const active = FM.fs.activeId || '';
+    const out = [];
+    const seen = new Set();
+    if (active && L.albums().length) {
+      seen.add(active);
+      out.push({ libId: active, model: L, foreign: false, lib: validLib(active) });
+    }
+    (FM.fs.libs() || []).forEach(function (l) {
+      if (!l || !l.id || l.id === active || l.missing || seen.has(l.id)) return;
+      const m = FM.lib.view(l.id);
+      if (!m) return;
+      seen.add(l.id);
+      out.push({ libId: l.id, model: m, foreign: true, lib: l });
+    });
+    return out;
+  }
+  function favAlbumEntries() {
+    const out = [];
+    favModels().forEach(function (x) {
+      x.model.allAlbums({ fav: true, showHidden: state.showHidden }).forEach(function (a) {
+        out.push({
+          album: a, libId: x.libId, model: x.model, foreign: x.foreign,
+          libName: (x.lib && x.lib.name) || x.model.rootName || ''
+        });
+      });
+    });
+    return out;
+  }
+  /* 收藏的曲目：每个库内按收藏时间倒序（最后一条最新） */
+  function favTrackEntries() {
+    const out = [];
+    favModels().forEach(function (x) {
+      let ids = [];
+      if (x.foreign) {
+        const raw = FM.store.read('favTracks:' + x.libId, []);
+        ids = Array.isArray(raw) ? raw.map(String) : [];
+      } else {
+        ids = FM.fs.favTrackIds ? Array.from(FM.fs.favTrackIds) : [];
+      }
+      ids.slice().reverse().forEach(function (id) {
+        const t = x.model.track(id);
+        if (t) out.push({
+          track: t, libId: x.libId, model: x.model, foreign: x.foreign,
+          libName: (x.lib && x.lib.name) || x.model.rootName || ''
+        });
+      });
+    });
+    return out;
+  }
   function favTrackList() {
-    const ids = FM.fs.favTrackIds ? Array.from(FM.fs.favTrackIds) : [];
-    return ids.reverse().map(function (id) { return L.track(id); }).filter(Boolean);
+    return favTrackEntries().filter(function (e) { return !e.foreign; }).map(function (e) { return e.track; });
+  }
+
+  /* 侧栏收藏计数：只读内存模型 + 本地镜像/元数据，不为了一个数字把所有外库的快照都构造一遍 */
+  function favCountAll() {
+    let n = 0;
+    const active = FM.fs.activeId || '';
+    if (active) n += L.albums().filter(function (a) { return a.fav && !a.hidden; }).length;
+    let tracks = FM.fs.favTrackIds ? FM.fs.favTrackIds.size : 0;
+    const metas = FM.db && FM.db.albumMeta ? FM.db.albumMeta() : {};
+    (FM.fs.libs() || []).forEach(function (l) {
+      if (!l || !l.id || l.id === active || l.missing) return;
+      const idx = FM.db && FM.db.index ? FM.db.index(l.id) : null;
+      if (!idx || !Array.isArray(idx.albums) || !idx.albums.length) return;
+      const root = String(idx.root || idx.rootName || '');
+      const ids = FM.store.read('favs:' + l.id, []);
+      if (Array.isArray(ids)) {
+        ids.forEach(function (id) {
+          const m = root ? (metas[root + '|' + id] || null) : null;
+          const own = !m || !m.root || m.root === root;
+          if (own && !(m && m.hidden)) n++;
+        });
+      }
+      const tids = FM.store.read('favTracks:' + l.id, []);
+      if (Array.isArray(tids)) tracks += tids.length;
+    });
+    return n + tracks;
   }
 
   /* 我收藏的声音：一条汇总入口，封面用最近收藏那集的专辑封面 + 心形角标 */
-  function favSoundsRow(tracks) {
-    const top = tracks[0];
-    const a = top ? L.album(top.albumId) : null;
-    const art = a && a.cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(a.cover) + '" alt="">' : '';
+  function favSoundsRow(entries) {
+    const top = entries[0];
+    const a = top ? top.model.album(top.track.albumId) : null;
+    const cover = a ? (a.cover || (top.foreign && FM.covers ? FM.covers.forAlbum(a, top.libId) : null)) : null;
+    const art = cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '';
     return '<div class="fav-row fav-sounds" data-act="open-fav-tracks">' +
       '<span class="fav-thumb"' + (a ? ' style="' + U.coverVars(a.seed) + '"' : '') + '>' +
         art + '<span class="fav-star">' + icon('heart-fill') + '</span>' +
       '</span>' +
       '<span class="fav-body">' +
         '<span class="fav-title">我收藏的声音</span>' +
-        '<span class="fav-sub">' + esc(top ? top.title : '') + '</span>' +
-        '<span class="fav-meta">' + tracks.length + ' 条声音</span>' +
+        '<span class="fav-sub">' + esc(top ? top.track.title : '') + '</span>' +
+        '<span class="fav-meta">' + entries.length + ' 条声音</span>' +
       '</span>' +
       '<span class="fav-chev">' + icon('chevron') + '</span>' +
     '</div>';
   }
 
-  function favAlbumRow(a) {
-    const st = L.albumStat(a);
-    const art = a.cover
-      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(a.cover) + '" alt="">'
+  function favAlbumRow(entry) {
+    const a = entry.album, model = entry.model;
+    const st = model.albumStat(a);
+    const cover = a.cover || (entry.foreign && FM.covers ? FM.covers.forAlbum(a, entry.libId) : null);
+    const art = cover
+      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
       : '<span class="fav-char' + (initialOf(a).length > 2 ? ' word' : '') + '">' + esc(initialOf(a)) + '</span>';
-    const p = lastPlayed(L.albumTracks(a.id));
-    return '<div class="fav-row" data-act="open-album" data-id="' + a.id + '">' +
+    const p = lastPlayed(model.albumTracks(a.id));
+    return '<div class="fav-row" data-act="open-album" data-id="' + a.id + '"' +
+        (entry.foreign ? ' data-browse="' + esc(entry.libId) + '"' : '') + '>' +
       '<span class="fav-thumb" style="' + U.coverVars(a.seed) + '">' + art + '</span>' +
       '<span class="fav-body">' +
         '<span class="fav-title">' + esc(a.title) + '</span>' +
         (p ? '<span class="fav-sub">继续听：' + esc(p.title) + '</span>' : '') +
-        '<span class="fav-meta">共 ' + a.count + ' 集 · 已听 ' + st.doneCount + ' 集</span>' +
+        '<span class="fav-meta">共 ' + a.count + ' 集 · 已听 ' + st.doneCount + ' 集' +
+          (entry.foreign && entry.libName ? ' · ' + esc(entry.libName) : '') + '</span>' +
       '</span>' +
       '<button class="fav-more" data-act="more-album" data-id="' + a.id + '" title="更多">' + icon('more') + '</button>' +
     '</div>';
   }
 
   function viewFav() {
-    const albums = L.allAlbums({ fav: true, showHidden: state.showHidden });
-    const tracks = favTrackList();
+    const entries = favAlbumEntries();
+    const tracks = favTrackEntries();
     const empty = '<div class="empty"><div class="empty-art">' + icon('heart') + '</div><h3>还是空的</h3><p>在专辑卡片或播放页点收藏，就会出现在这里。</p></div>';
     const wrap = U.el('div');
     if (!isNarrow()) {
+      const cards = entries.map(function (e) {
+        return albumCard(e.album, e.foreign ? { browseLib: e.libId, libName: e.libName } : null);
+      }).join('');
       wrap.innerHTML = '<div class="view-head"><div><div class="page-title">我的收藏</div>' +
-        '<div class="page-sub">' + albums.length + ' 个专辑' + (tracks.length ? ' · ' + tracks.length + ' 条声音' : '') + '</div></div></div>' +
+        '<div class="page-sub">' + entries.length + ' 个专辑' + (tracks.length ? ' · ' + tracks.length + ' 条声音' : '') + '</div></div></div>' +
         (tracks.length ? favSoundsRow(tracks) : '') +
-        (albums.length ? gridHtml(albums) : '') +
-        (!albums.length && !tracks.length ? empty : '');
+        (entries.length ? '<div class="grid">' + cards + '</div>' : '') +
+        (!entries.length && !tracks.length ? empty : '');
       return wrap;
     }
     wrap.innerHTML = '<div class="view-head"><div><div class="page-title">我的收藏</div>' +
-      '<div class="page-sub">' + albums.length + ' 个专辑 · ' + tracks.length + ' 条声音</div></div></div>' +
-      (!albums.length && !tracks.length ? empty
-        : '<div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + albums.map(favAlbumRow).join('') + '</div>');
+      '<div class="page-sub">' + entries.length + ' 个专辑 · ' + tracks.length + ' 条声音</div></div></div>' +
+      (!entries.length && !tracks.length ? empty
+        : '<div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + entries.map(favAlbumRow).join('') + '</div>');
     return wrap;
   }
 
   function viewFavTracks() {
-    const tracks = favTrackList();
+    const entries = favTrackEntries();
+    const activeEntries = entries.filter(function (e) { return !e.foreign; });
+    const mixed = activeEntries.length > 0 && activeEntries.length < entries.length;
+    const playLabel = mixed ? '播放当前库' : '播放全部';
     const wrap = U.el('div');
-    wrap.innerHTML = backHead(tracks.length ? '<button class="btn btn-ghost" data-act="play-fav-tracks">' + icon('play') + '播放全部</button>' : '') +
+    wrap.innerHTML = backHead(activeEntries.length ? '<button class="btn btn-ghost" data-act="play-fav-tracks">' + icon('play') + playLabel + '</button>' : '') +
       '<div class="view-head"><div><div class="page-title">我收藏的声音</div>' +
-      '<div class="page-sub">' + tracks.length + ' 条</div></div></div>' +
-      (tracks.length ? '<div class="track-list">' + tracks.map(function (t) { return flatTrack(t, { noIdx: true }); }).join('') + '</div>'
+      '<div class="page-sub">' + entries.length + ' 条' +
+        (mixed ? ' · 当前库 ' + activeEntries.length + ' 条' : '') + '</div></div></div>' +
+      (entries.length ? '<div class="track-list">' + entries.map(function (e) {
+        if (!e.foreign) return flatTrack(e.track, { noIdx: true });
+        const alb = e.model.album(e.track.albumId);
+        return flatTrack(e.track, { noIdx: true, libId: e.libId, foreign: true, libName: e.libName, albumTitle: alb ? alb.title : '' });
+      }).join('') + '</div>'
         : '<div class="empty"><div class="empty-art">' + icon('heart') + '</div><h3>还没有收藏的声音</h3><p>在播放页点心形，收藏的内容会出现在这里。</p></div>');
     return wrap;
   }
@@ -3540,11 +3628,10 @@
           '<div class="hero-actions">' +
             '<button class="btn btn-primary" data-act="album-play" data-id="' + a.id + '"' + libAttr + '>' + icon(playNow.icon) + playNow.text + '</button>' +
             (foreign ? '' :
-              '<button class="btn hero-queue" data-act="queue-album" data-id="' + a.id + '">' + icon('list') + '加入队列</button>' +
-              '<button class="btn' + (a.fav ? ' danger' : '') + '" data-act="fav" data-id="' + a.id + '">' + icon(a.fav ? 'heart-fill' : 'heart') + (a.fav ? '已收藏' : '收藏') + '</button>' +
-              '<button class="btn" data-act="more-album" data-id="' + a.id + '">' + icon('more') + '更多</button>') +
+              '<button class="btn hero-queue" data-act="queue-album" data-id="' + a.id + '">' + icon('list') + '加入队列</button>') +
+            '<button class="btn' + (a.fav ? ' danger' : '') + '" data-act="fav" data-id="' + a.id + '"' + libAttr + '>' + icon(a.fav ? 'heart-fill' : 'heart') + (a.fav ? '已收藏' : '收藏') + '</button>' +
+            (foreign ? '' : '<button class="btn" data-act="more-album" data-id="' + a.id + '">' + icon('more') + '更多</button>') +
           '</div>' +
-          (foreign ? '<div class="browse-tip">' + icon('library') + '<span>正在浏览「' + esc(browseName(B)) + '」· 点播放会切到该库并替换当前播放</span></div>' : '') +
         '</div>' +
       '</section>' +
       '<div class="track-toolbar">' +
@@ -4936,7 +5023,7 @@
           break;
         }
         case 'queue-album': { const list = currentQueueTracks(id); if (!list.length) break; P.addToQueue(list); toast('已加入播放队列（' + list.length + ' 集）'); break; }
-        case 'fav': toggleFavorite(id); break;
+        case 'fav': toggleFavorite(id, actEl.dataset.lib || ''); break;
         case 'assign': assignModal(id); break;
         case 'more-album': albumMenu(id, actEl); break;
         case 'more-track': trackMenu(id, actEl); break;
@@ -4967,7 +5054,8 @@
         case 'open-album':
           if (!id) break;
           if (state.q) FM.search.history.push(state.q);
-          if (actEl.dataset.lib) openAlbumIn(actEl.dataset.lib, id);
+          if (actEl.dataset.browse) go('#/album/' + id + '/' + encodeURIComponent(actEl.dataset.browse));
+          else if (actEl.dataset.lib) openAlbumIn(actEl.dataset.lib, id);
           else go('#/album/' + id);
           break;
         case 'row-play': {
@@ -5105,6 +5193,20 @@
 
   /* ── 菜单 ── */
   function albumMenu(id, anchor) {
+    /* 跨库只读浏览里的专辑：只能播放（会切库）/ 收藏（写它自己的库）/ 查看只读详情，编辑类操作一律不给 */
+    const host = anchor && anchor.closest ? anchor.closest('[data-browse]') : null;
+    const browseId = host && host.dataset.browse;
+    if (browseId && browseId !== FM.fs.activeId) {
+      const bm = FM.lib.view(browseId);
+      const fa = bm && bm.album(id);
+      if (!fa) return;
+      openMenu(anchor, [
+        { label: '播放全部', icon: 'play', onClick: () => playAlbumIn(browseId, id) },
+        { label: fa.fav ? '取消收藏' : '收藏专辑', icon: 'heart', onClick: () => toggleFavorite(id, browseId) },
+        { label: '查看专辑', icon: 'list', onClick: () => go('#/album/' + id + '/' + encodeURIComponent(browseId)) }
+      ]);
+      return;
+    }
     const a = L.album(id);
     if (!a) return;
     /* 编辑资源库（分类、整理、封面）网页端只给管理员；桌面 / 自有服务端没有多用户概念，始终放行 */
@@ -6821,12 +6923,18 @@
 
   /* 专辑收藏态的局部刷新：只改跟这张专辑有关的节点（卡片角标、详情页按钮、播放页 tag / 专辑卡）。
      以前这里是整页 renderAll，收藏一下列表闪一遍、滚动位置也会被顶回去。 */
-  function paintAlbumFav(albumId) {
-    const a = L.album(albumId);
+  function paintAlbumFav(albumId, libId) {
+    const active = FM.fs.activeId || '';
+    const targetLib = libId || active;
+    const model = targetLib === active ? L : (FM.lib.view(targetLib) || L);
+    const a = model.album(albumId);
     if (!a) return;
     const on = !!a.fav;
     U.$$('.card').forEach(function (card) {
       if (card.dataset.id !== albumId) return;
+      const host = card.closest('[data-browse]');
+      const cardLib = card.dataset.browse || card.dataset.lib || (host && host.dataset.browse) || active;
+      if (cardLib !== targetLib) return;
       card.classList.toggle('fav', on);
       const cover = card.querySelector('.card-cover');
       const badge = card.querySelector('.card-fav');
@@ -6843,6 +6951,7 @@
     /* 专辑详情页那一排按钮里的「收藏 / 已收藏」 */
     U.$$('[data-act="fav"]').forEach(function (btn) {
       if (btn.dataset.id !== albumId) return;
+      if ((btn.dataset.lib || active) !== targetLib) return;
       btn.classList.toggle('danger', on);
       btn.innerHTML = icon(on ? 'heart-fill' : 'heart') + (on ? '已收藏' : '收藏');
     });
@@ -6850,32 +6959,62 @@
 
   /* 收藏变动后的收尾：侧栏计数、收藏页成员、播放条与播放页的心。
      只有「按收藏筛出来的页面」才需要真的重画，其余全靠局部更新 */
-  function afterFavChange(albumId, trackId) {
+  function afterFavChange(albumId, trackId, libId) {
     renderNav();
-    if (state.view === 'fav' || state.view === 'favTracks') renderMainKeepScroll();
+    if (state.view === 'fav' || state.view === 'favTracks' || (state.view === 'me' && meTab === 'fav')) renderMainKeepScroll();
     const cur = P.current;
     /* 只刷心，不碰封面/进度/时长：整条 paintTrack 会把进度条归零重画 */
-    if (cur && ((albumId && cur.albumId === albumId) || (trackId && cur.id === trackId))) paintFavState(cur);
+    if (cur && (!libId || libId === FM.fs.activeId) && ((albumId && cur.albumId === albumId) || (trackId && cur.id === trackId))) paintFavState(cur);
   }
 
-  /* 收藏：跟数据库/用户走，先乐观更新，写失败再回滚；同专辑在途时忽略连点 */
+  /* 进库后把其它库的收藏从后端同步到本地镜像（跨库浏览的心形、「我的收藏」聚合要用）；
+     真有变化才重绘，避免每次进库无意义闪一下 */
+  let otherFavsSeq = 0;
+  function syncOtherLibFavs() {
+    if (!FM.fs.refreshOtherLibFavs) return;
+    const seq = ++otherFavsSeq;
+    FM.fs.refreshOtherLibFavs().then(function (changed) {
+      if (!changed || seq !== otherFavsSeq) return;
+      if (state.view === 'fav' || state.view === 'favTracks' || state.view === 'me' ||
+          state.view === 'audiobook' || state.view === 'video' || state.view === 'album') {
+        renderMainKeepScroll();
+      }
+      renderNav();
+    }).catch(function () {});
+  }
+
+  /* 收藏：跟数据库/用户走，先乐观更新，写失败再回滚；同专辑在途时忽略连点。
+     跨库只读浏览里的专辑按它所在库读写，别记到活动库头上 */
   const favPending = new Set();
-  function toggleFavorite(albumId) {
-    const a = L.album(albumId);
-    if (!a || favPending.has(albumId)) return;
+  function favTarget(libId) {
+    const active = FM.fs.activeId || '';
+    const id = libId || active;
+    if (!id) return null;
+    if (id === active) return { libId: active, model: L };
+    const m = FM.lib.view(id);
+    return m ? { libId: id, model: m } : null;
+  }
+  function toggleFavorite(albumId, libId) {
+    const t = favTarget(libId);
+    const a = t && t.model.album(albumId);
+    if (!a) return;
+    const pkey = t.libId + '\u0001' + albumId;
+    if (favPending.has(pkey)) return;
     const next = !a.fav;
-    favPending.add(albumId);
+    favPending.add(pkey);
     a.fav = next;
+    /* 先发起写入：本地镜像同步更新后，心形 / 侧栏计数 / 收藏页重绘才读得到新状态 */
+    const done = FM.fs.setFav(albumId, next, t.libId);
     toast(next ? '已加入收藏' : '已取消收藏');
-    paintAlbumFav(albumId);
-    afterFavChange(albumId);
-    FM.fs.setFav(albumId, next).then(function (ok) {
+    paintAlbumFav(albumId, t.libId);
+    afterFavChange(albumId, null, t.libId);
+    done.then(function (ok) {
       if (ok) return;
       a.fav = !next;
       toast('收藏失败，请稍后重试', 'warn');
-      paintAlbumFav(albumId);
-      afterFavChange(albumId);
-    }).catch(function () {}).then(function () { favPending.delete(albumId); });
+      paintAlbumFav(albumId, t.libId);
+      afterFavChange(albumId, null, t.libId);
+    }).catch(function () {}).then(function () { favPending.delete(pkey); });
   }
 
   /* 播放器手里的曲目可能是重新扫描前的旧对象：一起改掉，播放条/播放页才不会各说各话 */
@@ -9051,6 +9190,7 @@
     const cachedMode = cached && (cached.dirMode === undefined ? (cached.dirGroup ? 'cat' : 'flat') : cached.dirMode);
     if (cached && cached.albums && cached.albums.length && cachedMode !== libDirMode(FM.fs.active())) {
       await runScan({ silent: true, libId: id, deferRender: defer });
+      syncOtherLibFavs();
       return;
     }
     if (cached && cached.albums && cached.albums.length) {
@@ -9061,6 +9201,7 @@
       FM.store.write('lastLib', id);
       FM.store.touch('lastLib');
       if (!defer) renderAll();
+      syncOtherLibFavs();
       /* 切库后顺手把这库的元数据落一份，远程那边才有东西可读 */
       if (FM.app && FM.app.scheduleMetaWrite) FM.app.scheduleMetaWrite(1500, true);
       /* 只有这库完全没有缓存时才补扫；期间已经切走就不扫了 */
@@ -9070,6 +9211,7 @@
       return;
     }
     await runScan({ silent: true, deferRender: defer });
+    syncOtherLibFavs();
   }
 
   function resetView() {

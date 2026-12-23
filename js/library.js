@@ -66,7 +66,7 @@
   let scannedAt = 0;
   let libId = '';
   /* 跨库只读快照缓存（见 snapshotOf）：活动库一旦重建 / 切换就作废 */
-  let snapCache = null;
+  let snapCache = new Map();
   /* 当前内存模型是按哪种口径分组的：
        flat 默认（每个文件夹 = 一张专辑）
        cat  二级目录（一级 = 分类，二级 = 专辑）
@@ -615,7 +615,7 @@
     /* 推给数据库（fs.pushMeta 会攒批，且按 400 条拆包）。纯网页本地库没有后端，这里直接 no-op */
     if (Object.keys(touchedMeta).length) pushMeta({ albumMeta: touchedMeta });
 
-    snapCache = null;
+    snapCache.clear();
     albums = nextAlbums.sort(albumSort);
     tracks = nextTracks;
     reindex();
@@ -702,7 +702,7 @@
      enterLib 是「先 pullMeta 再 restore」，而 applyMeta 的 albumMeta 用 rootKey 当前缀——
      不先切过来的话，切库时会把新库的整理写到上一个库的键下，导致专辑列表看起来不对。 */
   function prime(id) {
-    snapCache = null;
+    snapCache.clear();
     libId = id || '';
     const cached = db.index(id);
     if (cached) {
@@ -721,7 +721,7 @@
   }
 
   function restore(id) {
-    snapCache = null;
+    snapCache.clear();
     ensureMetaKeys();
     const cached = db.index(id);
     if (!cached || !cached.albums || !cached.albums.length) return false;
@@ -875,7 +875,7 @@
     if (!want || want === libId) return FM.lib;
     const cached = db.index(want);
     if (!cached || !Array.isArray(cached.albums) || !cached.albums.length) {
-      if (snapCache && snapCache.id === want) snapCache = null;
+      snapCache.delete(want);
       return null;
     }
     let sig = [cached.scannedAt || 0, cached.root || '', cached.rootName || '',
@@ -885,9 +885,10 @@
         '|cm:' + ((FM.store && FM.store.read && FM.store.read('catsManual:' + want, false)) ? '1' : '0') +
         '|m:' + metaSigOf(cached) + '|f:' + favSigOf(want);
     } catch (e) {}
-    if (snapCache && snapCache.id === want && snapCache.sig === sig) return snapCache.model;
+    const hit = snapCache.get(want);
+    if (hit && hit.sig === sig) return hit.model;
     const model = snapshotOf(want);
-    snapCache = { id: want, sig: sig, model: model };
+    snapCache.set(want, { sig: sig, model: model });
     return model;
   }
 
@@ -1427,7 +1428,7 @@
 
   /* 一个库都没有时把内存里的模型清干净 */
   function clear() {
-    snapCache = null;
+    snapCache.clear();
     albums = []; tracks = []; rootName = ''; rootKey = ''; libId = ''; scannedAt = 0;
     setDirMode('flat');
     reindex();

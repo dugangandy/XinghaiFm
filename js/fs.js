@@ -1366,48 +1366,135 @@
     } catch (e) { return { ok: false, rows: [] }; }
   }
   /* ── 收藏：跟用户绑定，存数据库 ──
-     桌面端走 IPC（本机 fm.db），服务端/远程走 /api/favs，网页本地库退回 localStorage。 */
+     桌面端走 IPC（本机 fm.db），服务端/远程走 /api/favs，网页本地库退回 localStorage。
+     每个库一份，localStorage 里按 favs:<libId> / favTracks:<libId> 镜像一份缓存：
+     跨库只读快照（library.js）、「我的收藏」聚合都靠这份同步读。 */
+  function localFavs(id) {
+    const a = FM.store.read('favs:' + id, []);
+    const t = FM.store.read('favTracks:' + id, []);
+    return {
+      albums: new Set((Array.isArray(a) ? a : []).map(String)),
+      tracks: new Set((Array.isArray(t) ? t : []).map(String))
+    };
+  }
+  function sameFavList(cur, next) {
+    if (!Array.isArray(cur) || cur.length !== next.length) return false;
+    for (let i = 0; i < cur.length; i++) if (String(cur[i]) !== String(next[i])) return false;
+    return true;
+  }
+  function mirrorFavs(id, albums, tracks) {
+    try {
+      const a = Array.from(albums || []);
+      const t = Array.from(tracks || []);
+      const sameA = sameFavList(FM.store.read('favs:' + id, []), a);
+      const sameT = sameFavList(FM.store.read('favTracks:' + id, []), t);
+      if (sameA && sameT) return;
+      if (!sameA) {
+        FM.store.write('favs:' + id, a);
+        if (FM.store.touch) FM.store.touch('favs:' + id);
+      }
+      if (!sameT) {
+        FM.store.write('favTracks:' + id, t);
+        if (FM.store.touch) FM.store.touch('favTracks:' + id);
+      }
+    } catch (e) {}
+  }
+  async function fetchLibFavs(id) {
+    const albums = new Set();
+    const tracks = new Set();
+    if (DESKTOP_FS) {
+      (await window.fmNative.favs(id) || []).forEach(x => albums.add(String(x)));
+      /* 旧版 preload 没有 favTracks：别让曲目收藏把专辑收藏一起带崩 */
+      if (window.fmNative.favTracks) {
+        (await window.fmNative.favTracks(id) || []).forEach(x => tracks.add(String(x)));
+      }
+    } else if (serverMode) {
+      const r = await apiFetch('/api/favs?libId=' + encodeURIComponent(id), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      (d.ids || []).forEach(x => albums.add(String(x)));
+      (d.trackIds || []).forEach(x => tracks.add(String(x)));
+    } else {
+      const v = FM.store.read('favs:' + id, []);
+      (Array.isArray(v) ? v : []).forEach(x => albums.add(String(x)));
+      const tv = FM.store.read('favTracks:' + id, []);
+      (Array.isArray(tv) ? tv : []).forEach(x => tracks.add(String(x)));
+    }
+    return { albums: albums, tracks: tracks };
+  }
   async function loadFavs(libId) {
     const id = libId || activeId;
     if (!id) { favSet = new Set(); trackFavSet = new Set(); favLibId = ''; return favSet; }
-    const next = new Set();
-    const nextTracks = new Set();
     try {
-      if (DESKTOP_FS) {
-        (await window.fmNative.favs(id) || []).forEach(x => next.add(String(x)));
-        /* 旧版 preload 没有 favTracks：别让曲目收藏把专辑收藏一起带崩 */
-        if (window.fmNative.favTracks) {
-          (await window.fmNative.favTracks(id) || []).forEach(x => nextTracks.add(String(x)));
-        }
-      } else if (serverMode) {
-        const r = await apiFetch('/api/favs?libId=' + encodeURIComponent(id), { cache: 'no-store' });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const d = await r.json();
-        (d.ids || []).forEach(x => next.add(String(x)));
-        (d.trackIds || []).forEach(x => nextTracks.add(String(x)));
-      } else {
-        const v = FM.store.read('favs:' + id, []);
-        (Array.isArray(v) ? v : []).forEach(x => next.add(String(x)));
-        const tv = FM.store.read('favTracks:' + id, []);
-        (Array.isArray(tv) ? tv : []).forEach(x => nextTracks.add(String(x)));
-      }
+      const d = await fetchLibFavs(id);
+      favSet = d.albums;
+      trackFavSet = d.tracks;
+      favLibId = id;
+      mirrorFavs(id, favSet, trackFavSet);
+      return favSet;
     } catch (e) {
       console.warn('[favs] 读取失败', e);
       /* 拉失败不清空：弱网下别让收藏看起来“丢了”；但换库失败不能留着上一个库的 */
       if (favLibId !== id) { favSet = new Set(); trackFavSet = new Set(); favLibId = ''; }
       return favSet;
     }
-    favSet = next;
-    trackFavSet = nextTracks;
-    favLibId = id;
-    return favSet;
   }
 
-  async function setFav(albumId, on) {
-    const id = activeId, a = String(albumId || '');
+  /* 其它库的收藏也拉一份进本地镜像：浏览别的库时心形标记、「我的收藏」里的跨库专辑都靠它。
+     只读不碰活动库的 favSet；返回是否有变化，供界面决定是否重绘。 */
+  let otherFavsJob = null;
+  const favWriteGen = Object.create(null);
+  function refreshOtherLibFavs() {
+    if (otherFavsJob) return otherFavsJob;
+    const ids = libs.filter(function (l) { return l.id !== activeId && !l.missing; }).map(function (l) { return l.id; });
+    if (!ids.length) return Promise.resolve(false);
+    otherFavsJob = (async function () {
+      let changed = false;
+      const sig = function (s) {
+        return JSON.stringify(Array.from(s.albums).sort()) + '|' + JSON.stringify(Array.from(s.tracks).sort());
+      };
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const gen = favWriteGen[id] || 0;
+        const before = localFavs(id);
+        try {
+          const d = await fetchLibFavs(id);
+          /* 拉取期间这个库发生了收藏写入：以本地乐观镜像为准，别用旧的服务端结果盖掉 */
+          if ((favWriteGen[id] || 0) !== gen) continue;
+          if (sig(before) !== sig(d)) changed = true;
+          mirrorFavs(id, d.albums, d.tracks);
+        } catch (e) { /* 单个库失败不影响其它库 */ }
+      }
+      return changed;
+    })().finally(function () { otherFavsJob = null; });
+    return otherFavsJob;
+  }
+
+  /* 活动库的 favSet 以加载成功为准；如果 loadFavs 之前失败过（favLibId 未对上），
+     基准退回本地镜像，避免用空集合覆盖掉镜像里原有的收藏 */
+  function favBefore(id, isActive) {
+    if (isActive && favLibId === id) {
+      return { albums: new Set(favSet), tracks: new Set(trackFavSet) };
+    }
+    const local = localFavs(id);
+    if (isActive) {
+      favSet = new Set(local.albums);
+      trackFavSet = new Set(local.tracks);
+    }
+    return local;
+  }
+
+  async function setFav(albumId, on, libId) {
+    const id = libId || activeId, a = String(albumId || '');
     if (!id || !a) return false;
     const next = !!on;
-    if (next) favSet.add(a); else favSet.delete(a);
+    const isActive = id === activeId;
+    const before = favBefore(id, isActive);
+    const albumsNow = new Set(before.albums);
+    if (next) albumsNow.add(a); else albumsNow.delete(a);
+    if (isActive) { if (next) favSet.add(a); else favSet.delete(a); }
+    favWriteGen[id] = (favWriteGen[id] || 0) + 1;
+    mirrorFavs(id, albumsNow, before.tracks);
     try {
       if (DESKTOP_FS) {
         const ok = await window.fmNative.setFav(id, a, next);
@@ -1420,23 +1507,27 @@
         });
         const txt = await r.text();
         if (!r.ok) throw new Error(txt || 'HTTP ' + r.status);
-      } else {
-        FM.store.write('favs:' + id, Array.from(favSet));
-        FM.store.touch('favs:' + id);
       }
       return true;
     } catch (e) {
-      if (next) favSet.delete(a); else favSet.add(a);
+      if (isActive) { if (next) favSet.delete(a); else favSet.add(a); }
+      mirrorFavs(id, before.albums, before.tracks);
       console.warn('[favs] 写入失败', e);
       return false;
     }
   }
 
-  async function setFavTrack(trackId, on) {
-    const id = activeId, t = String(trackId || '');
+  async function setFavTrack(trackId, on, libId) {
+    const id = libId || activeId, t = String(trackId || '');
     if (!id || !t) return false;
     const next = !!on;
-    if (next) trackFavSet.add(t); else trackFavSet.delete(t);
+    const isActive = id === activeId;
+    const before = favBefore(id, isActive);
+    const tracksNow = new Set(before.tracks);
+    if (next) tracksNow.add(t); else tracksNow.delete(t);
+    if (isActive) { if (next) trackFavSet.add(t); else trackFavSet.delete(t); }
+    favWriteGen[id] = (favWriteGen[id] || 0) + 1;
+    mirrorFavs(id, before.albums, tracksNow);
     try {
       if (DESKTOP_FS) {
         const ok = await window.fmNative.setFavTrack(id, t, next);
@@ -1449,13 +1540,11 @@
         });
         const txt = await r.text();
         if (!r.ok) throw new Error(txt || 'HTTP ' + r.status);
-      } else {
-        FM.store.write('favTracks:' + id, Array.from(trackFavSet));
-        FM.store.touch('favTracks:' + id);
       }
       return true;
     } catch (e) {
-      if (next) trackFavSet.delete(t); else trackFavSet.add(t);
+      if (isActive) { if (next) trackFavSet.delete(t); else trackFavSet.add(t); }
+      mirrorFavs(id, before.albums, before.tracks);
       console.warn('[favs] 曲目收藏写入失败', e);
       return false;
     }
@@ -1890,7 +1979,7 @@
     /* 当前库是不是网盘库：前端据此跳过「批量探时长」这类会重复换直链的操作 */
     get isAlist() { return mode === 'server' && !!(activeLib && activeLib.type === 'alist'); },
     listUsers, createUser, setUserDisabled, resetUserPassword, deleteUser,
-    loadFavs, setFav, setFavTrack,
+    loadFavs, setFav, setFavTrack, refreshOtherLibFavs,
     scan, scanStamp, scanProgress, getFile, src, prepare, duration, grant, adoptFiles, supportsPicker,
     apiFetch, signedUrl,
     libs: () => libs.slice(),

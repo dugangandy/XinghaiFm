@@ -194,3 +194,23 @@ test('没有索引缓存 / 空专辑的库返回 null', () => {
   libIndexes.libEmpty = { v: 1, root: '/e', rootName: '空库', scannedAt: 1, albums: [], tracks: [] };
   assert.strictEqual(L.view('libEmpty'), null);
 });
+
+test('多个外库快照各自缓存，不互相顶掉', () => {
+  setLibs();
+  libIndexes.libC = {
+    v: 1, root: '/c', rootName: '播客库', scannedAt: 333,
+    albums: [
+      { id: 'c-pod', key: '播客', dirName: '播客', title: '播客', origTitle: '播客', seed: 31, count: 1, size: 100, duration: 0, addedAt: 1, tags: [] }
+    ],
+    tracks: [
+      ['tc1', 'c-pod', '播客/01.mp3', '01.mp3', 'mp3', 100, 0, 0, 30]
+    ]
+  };
+  L.restore('libA');
+  const b1 = L.view('libB');
+  const c1 = L.view('libC');
+  assert.strictEqual(L.view('libB'), b1);
+  assert.strictEqual(L.view('libC'), c1);
+  assert.strictEqual(b1.album('c-pod'), null);
+  assert.strictEqual(c1.album('b-movie'), null);
+});
