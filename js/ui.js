@@ -1530,6 +1530,21 @@
     applyPlayingState(v);
     syncLocateFab();
     centerActiveTab();
+    /* 跨库浏览（浏览的不是活动库）：别的库的封面索引按需读一次，读到之前卡片只有首字渐变，
+       读完后补一次静默重绘。搜索 / 热听榜单 / 收藏都已这么处理，这里补上「有声书 / 影视」tab
+       以及从它们进入的专辑详情这条路径 —— 否则切到非活动库时（换用户登录后最常见，
+       因为新账号的活动库与 tab 记住/默认的浏览库往往不是同一个）整页封面都出不来。 */
+    const foreignB = (kindB0 && kindB0.foreign && kindB0.model) ? kindB0
+      : (albumB0 && albumB0.foreign && albumB0.model) ? albumB0 : null;
+    if (foreignB && FM.covers && FM.covers.ensureLib) {
+      const wantLib = foreignB.libId, wantView = state.view, wantAlbum = state.albumId;
+      FM.covers.ensureLib(wantLib).then(function (ok) {
+        if (!ok) return;                                          /* 没读到新东西：不重绘，免得打断滚动 */
+        if (state.view !== wantView || state.albumId !== wantAlbum) return;  /* 期间换了页面 */
+        if ((FM.fs.activeId || '') === wantLib) return;           /* 期间这个库变成活动库了，走 a.cover */
+        renderMain({ quiet: true });
+      }).catch(function () {});
+    }
     if (state.view === 'album' && !state.q && state.albumId) {
       /* 跨库浏览的专辑不探时长：probeDurations 会写 FM.lib.setDuration 并 pushMeta，只能落在活动库 */
       const ab = albumBrowse();
