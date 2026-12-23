@@ -1365,6 +1365,9 @@
     /* 电台播放页：手机端顶栏只留返回 + 电台名，底栏/顶栏融入设计稿的深海军蓝 */
     const radioStation = state.view === 'radio' && !!state.radioId && !state.q;
     document.body.classList.toggle('radio-route', radioStation);
+    /* 广播列表页：顶栏不显示品牌 logo 与搜索框，让「中央台 / 地方台」成为页面最顶部的入口 */
+    const radioList = state.view === 'radio' && !state.radioId && !state.q;
+    document.body.classList.toggle('radio-list-route', radioList);
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
@@ -2596,14 +2599,13 @@
     let scope = FM.store.read('radio.scope') || 'national';
     let prov = FM.store.read('radio.province') || '110000';
     wrap.innerHTML =
-      '<div class="view-head radio-head"><div>' +
-        '<div class="page-title">广播</div>' +
-        '<div class="page-sub">云听在线电台 · 直播与回听</div></div>' +
+      '<div class="radio-toolbar">' +
         '<div class="radio-tabs">' +
           '<button class="r-scope" data-scope="national">中央台</button>' +
           '<button class="r-scope" data-scope="local">地方台</button>' +
           '<select class="radio-prov" hidden></select>' +
-        '</div></div>' +
+        '</div>' +
+      '</div>' +
       '<div class="radio-list-head"></div>' +
       '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
     const listEl = wrap.querySelector('.radio-list');

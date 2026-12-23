@@ -1677,8 +1677,12 @@ select.input option{background:#161d29;color:var(--txt)}
 .libpick-chip .i{width:15px;height:15px}
 
 /* ── 广播页：电台列表 + 播放列表弹层 ── */
+/* 广播列表页顶栏收敛：不显示品牌 logo 与搜索框，「中央台 / 地方台」直接坐顶 */
+body.radio-list-route .tb-brand,
+body.radio-list-route .search{display:none !important}
+.radio-toolbar{display:flex;align-items:center;padding:4px 2px 12px}
 .radio-tabs{display:flex;align-items:center;gap:4px}
-.radio-tabs .r-scope{position:relative;height:36px;padding:0 14px;border:0;background:none;color:var(--dim);font-size:15px;font-weight:500;cursor:pointer;transition:color .18s var(--ease)}
+.radio-tabs .r-scope{position:relative;height:42px;padding:0 18px;border:0;background:none;color:var(--dim);font-size:17px;font-weight:600;cursor:pointer;transition:color .18s var(--ease)}
 .radio-tabs .r-scope:hover{color:var(--txt-2)}
 .radio-tabs .r-scope.on{color:var(--txt);font-weight:700}
 .radio-tabs .r-scope.on::after{content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);width:22px;height:2.5px;border-radius:99px;background:var(--grad);box-shadow:0 0 10px rgba(34,211,238,.6)}
