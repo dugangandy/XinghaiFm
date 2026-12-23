@@ -13,6 +13,7 @@
   const DAY_LABEL = ['今日节目', '昨日节目', '前日节目'];
   const DAY_TAG = ['今天', '昨天', '前天'];
   const PROG_TTL = 60 * 1000;
+  const PROG_NO_TTL = 10 * 60 * 1000;  // 「没有节目单」这个判定的有效期（排播表可能稍后才上传）
   const mem = Object.create(null);       // 本次会话记住完整电台（含带时效的播放线路）
   const progCache = Object.create(null); // 节目单短缓存：stid|date -> { t, list }
 
@@ -146,11 +147,13 @@
     for (let i = 0; i < keys.length; i++) {
       if (keys[i].indexOf(prefix) === 0 && progCache[keys[i]] && progCache[keys[i]].list.length) return 'yes';
     }
-    return c.progKnown ? 'no' : 'unknown';
+    /* 「没有节目单」的判定只在一段时间内有效：排播表可能稍后才上传，过期后重新探测 */
+    if (c.progKnownAt && Date.now() - c.progKnownAt < PROG_NO_TTL) return 'no';
+    return 'unknown';
   }
-  /* 节目单页的日期页签覆盖 前天/昨天/今天，所以「有没有」按这三天判断；
-     任一天有内容就算有节目单。三天并发取，取不到（网络失败）时返回 unknown，
-     让页面照常打开并给重试，不误判成「没有节目单」。 */
+  /* 节目单页的日期页签覆盖 前天/昨天/今天/明天，所以「有没有」按这四天判断；
+     任一天有内容就算有节目单（有些台只排了明天的表）。四天并发取，
+     取不到（网络失败）时返回 unknown，让页面照常打开并给重试，不误判成「没有节目单」。 */
   async function probePrograms(c) {
     if (!c || c.dead) return 'unknown';
     const st = programsStatus(c);
@@ -158,7 +161,7 @@
     /* 连点「节目单」时只发一轮探测 */
     if (c.progProbe) return await c.progProbe;
     c.progProbe = (async function () {
-      const dates = [dateStr(0), dateStr(1), dateStr(2)];
+      const dates = [dateStr(-1), dateStr(0), dateStr(1), dateStr(2)];
       const rs = await Promise.all(dates.map(function (d) {
         return fetchProgramsDate(c.id, d, false).then(
           function (arr) { return arr || []; },
@@ -172,11 +175,11 @@
         ok++;
         if (rs[i].length) has = true;
       }
-      if (has) { c.progKnown = true; return 'yes'; }
-      /* 三天都取到且都是空 → 这个台确实没有节目单；
+      if (has) return 'yes';
+      /* 四天都取到且都是空 → 这个台确实没有节目单；
          全都取不到（网络异常）→ 不能下结论，当作 unknown 让页面打开后给重试 */
       if (!ok) return 'unknown';
-      c.progKnown = true;
+      c.progKnownAt = Date.now();
       return 'no';
     })();
     const out = await c.progProbe;
@@ -1774,7 +1777,7 @@
       missing: false,
       coverUrl: '',
       onAirId: '',
-      progKnown: false,   // 已确认过「这个台有没有节目单」
+      progKnownAt: 0,     // 最近一次确认「这个台没有节目单」的时刻
       rowsScrolled: false
     };
     if (autoId === id) autoId = '';
@@ -1851,6 +1854,8 @@
     configure, mount, teardown, openStation, stationHash, titleFor,
     playLive, playBack, step, scrollToPrograms, openProgramsPage,
     syncTrack, syncState, syncTime, syncVolume, syncLoop, syncSleep, syncLoading, stop,
-    stationOfTrack, isMountedFor, activeStationId
+    stationOfTrack, isMountedFor, activeStationId,
+    /* 节目单有无的判定（单测用） */
+    programsStatus, probePrograms
   };
 })(window.FM);
