@@ -2107,6 +2107,14 @@
       if (sec) body.appendChild(sec);
     });
     m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', maskCls: 'me-settings-mask', actions: [] });
+    /* 全屏设置页右上角不叫「关闭」：换成左上角的返回箭头（同一颗按钮，点了仍然关闭本页） */
+    const backBtn = m.box.querySelector('.modal-head .icon-btn');
+    if (backBtn) {
+      backBtn.innerHTML = icon('chevron');
+      backBtn.classList.add('me-settings-back');
+      backBtn.setAttribute('aria-label', '返回');
+      backBtn.title = '返回';
+    }
     /* 与顶栏齿轮同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
     if (FM.android && FM.android.native && FM.android.canUpdate) {
       checkUpdate({}).then(updPaintMenu);
