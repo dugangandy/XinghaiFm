@@ -1796,10 +1796,11 @@ body.radio-list-route .search{display:none !important}
 .r-prog-st.back{color:var(--accent-ink)}
 
 /* ── 首页：快捷入口 + 资源库分类区块 ─────────────────────
-   顶部一行四个 3D 图标（参考视觉稿），下面每个资源库分类一张深色玻璃卡：
-   标题 + 换一换 + 更多，网格固定露两行（手机 4 列 / 平板 5 列 / 桌面 6~8 列）。
+   顶部一行四个 3D 图标（参考视觉稿），下面每个资源库分类直接铺在页面底色上
+   （无外层卡片 / 边框），标题 + 换一换 + 更多，网格固定每行 3 个、露两行。
    每块「换一换」只轮换本块内的专辑起始下标，不重做整页。 */
-.home-page{display:flex;flex-direction:column;gap:14px;max-width:1560px;margin:0 auto}
+/* 每行固定 3 个：内容收窄居中，避免宽屏下卡片被拉得过大 */
+.home-page{display:flex;flex-direction:column;gap:14px;max-width:760px;margin:0 auto}
 
 .home-quick{
   position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
@@ -1842,42 +1843,18 @@ body.radio-list-route .search{display:none !important}
   color:var(--txt);white-space:nowrap;
 }
 
-.home-body{display:flex;flex-direction:column;gap:14px;min-width:0}
-.home-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px;padding:2px 4px 0}
-.home-bar-lib{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
-.home-bar-mark{
-  flex:none;width:24px;height:24px;border-radius:8px;display:grid;place-items:center;
-  color:var(--accent-ink);background:rgba(34,211,238,.11);border:1px solid rgba(34,211,238,.2);
-}
-.home-bar-mark .i{width:14px;height:14px}
-.home-bar-name{
-  font-size:14px;font-weight:700;letter-spacing:.01em;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:44vw;
-}
-.home-bar-sub{font-size:11.5px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
-.home-bar-sub::before{content:"·";margin-right:8px;color:var(--dim-2)}
+.home-body{display:flex;flex-direction:column;min-width:0}
+.home-hidden-row{display:flex;justify-content:flex-end;margin-bottom:10px}
 .home-hidden-chip{flex:none;height:28px;font-size:11px}
 
-.home-sec{
-  position:relative;border-radius:22px;padding:18px 16px 10px;
-  background:var(--panel);
-  border:1px solid var(--line);
-  box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
-}
-.home-sec::before{
-  content:"";position:absolute;left:26px;right:26px;top:0;height:1px;pointer-events:none;
-  background:linear-gradient(90deg,transparent,var(--line-2),transparent);
-}
+.home-sec{position:relative;padding:0 2px;background:none;border:0;border-radius:0;box-shadow:none}
+.home-sec + .home-sec{margin-top:18px}
 .home-sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:0 2px}
 .home-sec-lead{display:flex;align-items:center;gap:10px;min-width:0}
 .home-sec-title{
-  display:flex;align-items:center;gap:8px;min-width:0;
+  display:flex;align-items:center;min-width:0;
   font-size:18px;font-weight:800;line-height:1.3;letter-spacing:.01em;color:var(--txt);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
-.home-sec-dot{
-  flex:none;width:7px;height:7px;border-radius:50%;background:var(--cc,#22d3ee);
-  box-shadow:0 0 10px var(--cc,#22d3ee);
 }
 .home-sec-refresh{
   flex:none;display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border-radius:99px;
@@ -1895,59 +1872,41 @@ body.radio-list-route .search{display:none !important}
 .home-sec-more:hover{color:var(--accent-ink)}
 .home-sec-refresh:focus-visible,.home-sec-more:focus-visible{outline:2px solid rgba(34,211,238,.6);outline-offset:1px}
 
-.home-sec-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;padding-bottom:2px}
-.home-sec-grid .card{padding:5px 5px 7px;border-radius:14px}
-.home-sec-grid .card-cover{border-radius:11px}
-.home-sec-grid .card-body{padding:7px 3px 0}
+.home-sec-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;padding-bottom:2px}
+.home-sec-grid .card{padding:0 0 4px;border-radius:14px}
+.home-sec-grid .card-cover{border-radius:13px}
+.home-sec-grid .card-body{padding:8px 2px 0}
+.home-sec-grid .card-title{font-size:13px;line-height:1.38;min-height:2.76em}
 .home-sec-grid .card-play{width:42px;height:42px}
 .home-sec-grid .card-play .i{width:18px;height:18px}
 .home-sec-grid.home-swap{animation:homeSwap .3s var(--ease) both}
 @keyframes homeSwap{from{opacity:.35;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes homeSpin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
 
-/* 首页卡片封面角上的集数胶囊：只在首页分类区块出现 */
-.card-ep{
-  position:absolute;left:8px;bottom:8px;z-index:3;padding:2px 6px;border-radius:99px;
-  font-size:9.5px;line-height:1.4;font-weight:600;letter-spacing:.01em;white-space:nowrap;
-  color:#f3f7ff;background:rgba(6,9,16,.62);border:1px solid rgba(255,255,255,.13);
-  backdrop-filter:blur(6px);pointer-events:none;font-variant-numeric:tabular-nums;
-}
-
-@media (max-width:1099.98px){
-  .home-sec-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
-}
-@media (min-width:1600px){
-  .home-sec-grid{grid-template-columns:repeat(8,minmax(0,1fr));gap:12px 12px}
-}
 @media (max-width:760px){
-  .home-page{gap:10px}
+  .home-page{gap:12px}
   .home-quick{padding:12px 2px 10px;border-radius:18px;gap:0}
   .home-quick-ic{width:50px;height:50px;border-radius:14px}
   .home-quick-ic::after{bottom:0;height:9px;filter:blur(9px)}
   .home-quick-item{gap:7px;padding:3px 0 2px;border-radius:13px}
   .home-quick-label{font-size:12.5px}
-  .home-body{gap:10px}
-  .home-bar{padding:1px 2px 0;min-height:26px;gap:8px}
-  .home-bar-mark{width:22px;height:22px;border-radius:7px}
-  .home-bar-mark .i{width:13px;height:13px}
-  .home-bar-name{font-size:13px;max-width:32vw}
-  .home-bar-sub{font-size:10.5px}
-  .home-bar-sub::before{margin-right:6px}
+  .home-body{gap:0}
+  .home-hidden-row{margin-bottom:8px}
   .home-hidden-chip{height:26px;padding:0 9px;font-size:10.5px}
-  .home-sec{padding:14px 10px 6px;border-radius:18px}
+  .home-sec{padding:0 2px}
+  .home-sec + .home-sec{margin-top:16px}
   .home-sec-head{margin-bottom:10px;padding:0 2px;gap:6px}
-  .home-sec-lead{gap:6px}
-  .home-sec-title{font-size:16px;gap:6px}
+  .home-sec-lead{gap:8px}
+  .home-sec-title{font-size:16px}
   .home-sec-refresh{height:26px;padding:0 6px 0 4px;gap:3px;font-size:10.5px}
   .home-sec-more{height:26px;padding-left:6px;font-size:11px}
-  .home-sec-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:9px 7px}
-  .home-sec-grid .card{padding:3px 3px 5px;border-radius:12px}
-  .home-sec-grid .card-cover{border-radius:9px}
+  .home-sec-grid{gap:12px 8px}
+  .home-sec-grid .card{border-radius:12px}
+  .home-sec-grid .card-cover{border-radius:11px}
   .home-sec-grid .card-body{padding:6px 2px 0}
-  .home-sec-grid .card-title{font-size:11.5px;line-height:1.36;min-height:2.72em}
+  .home-sec-grid .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
   .home-sec-grid .card-play{width:38px;height:38px}
   .home-sec-grid .card-play .i{width:16px;height:16px}
-  .card-ep{left:6px;bottom:6px;padding:1px 5px;font-size:9px;backdrop-filter:none;background:rgba(6,9,16,.74)}
 }
 
 /* ── 热听榜单页（首页快捷入口 #/hot）────────────────────── */
