@@ -1,5 +1,6 @@
 /* ── 星海 FM · 「我的」独立页 ─────────────────────────
- * 仅在 #/me（body.me-route）生效：接管主区，隐藏原侧栏 / 顶栏 / 播放条 / 全局底部栏。
+ * 仅在 #/me（body.me-route）生效：接管主区，隐藏原侧栏 / 顶栏；
+ * 底部沿用全局迷你播放条 + 全局底部五栏（和广播等顶层视图一致）。
  * 结构见 js/ui.js 的 viewMe()，所有类名以 mp- 开头。
  * 颜色全部取自全局 CSS 变量（--bg / --panel / --txt / --line ...），
  * 深色默认值在 base.css，浅色由安卓壳「外观」切换时注入 :root 覆盖，二者自动跟随。
@@ -12,8 +13,6 @@ body.me-route .bg,
 body.me-route .sidebar,
 body.me-route .drawer-mask,
 body.me-route .topbar,
-body.me-route .playerbar,
-body.me-route .tabbar,
 body.me-route .locate-fab{display:none !important}
 body.me-route .app{
   grid-template-columns:minmax(0,1fr);
@@ -21,12 +20,16 @@ body.me-route .app{
 }
 body.me-route .main{background:transparent}
 body.me-route .view{
-  padding:0;
+  padding:0 0 calc(var(--pb-h) + var(--sab,0px) + 18px);
   background:var(--bg);
   scroll-behavior:auto;
   overflow-y:auto;
   scrollbar-width:thin;
   scrollbar-color:rgba(120,132,150,.32) transparent;
+}
+/* 有全局底栏时再让出五栏高度（播放条已叠在五栏上方） */
+body.me-route.has-tabbar .view{
+  padding-bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 18px);
 }
 body.me-route .view > *{animation:none}
 body.me-route .view::-webkit-scrollbar{width:6px;height:6px}
@@ -35,14 +38,20 @@ body.me-route .view::-webkit-scrollbar-thumb{
   border:0;
   border-radius:99px;
 }
-/* 全局轻提示避开底部五栏 */
-body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
+/* 全局轻提示避开底部播放条 / 五栏 */
+body.me-route .toast-root{
+  bottom:calc(var(--pb-h) + var(--tabbar-h,0px) + var(--sab,0px) + 18px);
+}
 
-.mp-page{
+/* 设置面板（弹窗）和「我的」页共用同一套配色变量 */
+.mp-page,
+.mp-settings{
   --mp-accent:var(--accent-ink);
   --mp-danger:var(--danger-ink);
   --mp-tint:rgba(34,211,238,.12);
   --mp-tint:color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+.mp-page{
   position:relative;
   display:flex;
   flex-direction:column;
@@ -57,21 +66,97 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
   box-shadow:0 0 0 1px var(--line),0 26px 70px -38px rgba(0,0,0,.35);
   isolation:isolate;
 }
-.mp-page button{-webkit-tap-highlight-color:transparent}
-.mp-page button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:2px}
+.mp-page button,
+.mp-settings button{-webkit-tap-highlight-color:transparent}
+.mp-page button:focus-visible,
+.mp-settings button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:2px}
 
-/* ── 顶部标题 ── */
+/* ── 顶部：左上角设置按钮 + 账户卡（随页面滚动收起，标签页吸顶）── */
 .mp-header{
-  position:sticky;top:0;z-index:20;
-  display:flex;
-  align-items:center;
-  min-height:56px;
-  padding:calc(10px + env(safe-area-inset-top,0px)) 16px 6px;
+  position:relative;z-index:10;
+  display:flex;flex-direction:column;gap:10px;
+  padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;
   background:var(--bg);
 }
-.mp-header h1{
-  font-size:21px;line-height:1.25;font-weight:800;
-  color:var(--txt);letter-spacing:.01em;
+.mp-top{
+  display:flex;align-items:center;
+  min-height:40px;
+}
+.mp-gear{
+  width:40px;height:40px;flex:none;
+  display:grid;place-items:center;border-radius:50%;
+  color:var(--txt);background:var(--panel);border:1px solid var(--line);
+  transition:background .16s,transform .16s;
+}
+.mp-gear .i{width:21px;height:21px}
+.mp-gear:active{transform:scale(.93);background:var(--panel-2)}
+
+.mp-profile{
+  width:100%;display:flex;align-items:center;gap:14px;
+  padding:14px;text-align:left;
+  border-radius:16px;border:1px solid var(--line);
+  background-color:var(--panel);
+  background-image:linear-gradient(135deg,rgba(34,211,238,.13),rgba(168,85,247,.13));
+  color:var(--txt);
+  transition:transform .16s;
+}
+.mp-profile:active{transform:scale(.992)}
+.mp-avatar{
+  width:54px;height:54px;border-radius:16px;flex:none;
+  display:grid;place-items:center;
+  color:#04070d;background:var(--grad);
+  box-shadow:0 10px 24px -12px rgba(34,211,238,.6);
+}
+.mp-avatar .i{width:27px;height:27px}
+.mp-account-txt{
+  flex:1;min-width:0;
+  display:flex;flex-direction:column;align-items:flex-start;gap:5px;
+}
+.mp-account-name{
+  display:flex;align-items:center;gap:8px;
+  min-width:0;max-width:100%;
+}
+.mp-account-name b{
+  font-size:17px;font-weight:800;color:var(--txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mp-role{
+  flex:none;max-width:130px;
+  padding:2px 8px;border-radius:99px;
+  font-size:10.5px;font-weight:600;line-height:1.4;
+  color:var(--txt-2);background:var(--panel-3);border:1px solid var(--line);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mp-listen{
+  display:flex;align-items:center;gap:5px;
+  font-size:12px;line-height:1.4;color:var(--txt-2);
+  font-variant-numeric:tabular-nums;
+}
+.mp-listen .i{width:13px;height:13px;flex:none;opacity:.8}
+.mp-listen .i:last-child{width:12px;height:12px;opacity:.6;margin-left:1px}
+
+/* ── 标签页：历史 / 关注 / 下载 / 收藏 ── */
+.mp-tabs{
+  position:sticky;top:0;z-index:20;
+  display:flex;align-items:stretch;gap:4px;
+  padding:0 10px;
+  background:var(--bg);
+  border-bottom:1px solid var(--line);
+  overflow-x:auto;overscroll-behavior-x:contain;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch;
+}
+.mp-tabs::-webkit-scrollbar{display:none}
+.mp-tab{
+  position:relative;flex:none;
+  padding:10px 14px 11px;border:0;background:none;
+  font:inherit;font-size:15px;font-weight:500;line-height:1.25;
+  color:var(--txt-2);white-space:nowrap;cursor:pointer;
+  transition:color .16s;
+}
+.mp-tab.is-active{color:var(--txt);font-weight:700}
+.mp-tab.is-active::after{
+  content:"";position:absolute;left:50%;bottom:0;transform:translateX(-50%);
+  width:24px;height:3px;border-radius:99px;background:var(--mp-accent);
 }
 
 /* ── 内容区 ── */
@@ -80,6 +165,83 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
   display:flex;flex-direction:column;gap:10px;
   padding:8px 12px 16px;
 }
+.mp-panel{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mp-panel-head{
+  display:flex;align-items:center;gap:8px;
+  padding:2px 4px;
+  font-size:12px;line-height:1.4;color:var(--txt-2);
+}
+.mp-panel-head > span{
+  flex:1;min-width:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mp-link{
+  flex:none;padding:4px 10px;border-radius:99px;
+  border:1px solid var(--line);background:var(--panel);
+  font:inherit;font-size:11.5px;line-height:1.4;color:var(--txt-2);
+  cursor:pointer;transition:background .16s,color .16s;
+}
+.mp-link:active{background:var(--panel-2);color:var(--txt)}
+
+.mp-empty{
+  display:flex;flex-direction:column;align-items:center;gap:8px;
+  padding:42px 16px;text-align:center;
+  border:1px dashed var(--line);border-radius:14px;background:var(--panel);
+}
+.mp-empty-ic{
+  width:46px;height:46px;border-radius:14px;
+  display:grid;place-items:center;
+  color:var(--mp-accent);background:var(--mp-tint);
+}
+.mp-empty-ic .i{width:24px;height:24px}
+.mp-empty b{font-size:14px;color:var(--txt)}
+.mp-empty p{margin:0;font-size:12px;line-height:1.6;color:var(--txt-2)}
+
+/* 关注：电台列表行 */
+.mp-radio-list{display:flex;flex-direction:column;gap:8px}
+.mp-radio{
+  width:100%;display:flex;align-items:center;gap:12px;
+  padding:10px 12px;text-align:left;
+  border-radius:14px;border:1px solid var(--line);background:var(--panel);
+  color:var(--txt);transition:background .16s;
+}
+.mp-radio:active{background:var(--panel-2)}
+.mp-radio:disabled{opacity:.72}
+.mp-radio-thumb{
+  flex:none;width:48px;height:48px;border-radius:12px;overflow:hidden;
+  display:grid;place-items:center;
+  background:var(--panel-3);border:1px solid var(--line);color:var(--txt-2);
+}
+.mp-radio-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.mp-radio-thumb span{font-size:14px;font-weight:700;line-height:1}
+.mp-radio-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.mp-radio-name{
+  font-size:14.5px;font-weight:600;line-height:1.3;color:var(--txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mp-radio-sub{
+  font-size:12px;line-height:1.35;color:var(--txt-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mp-radio .mp-row-arrow .i{width:16px;height:16px}
+
+/* ── 设置面板（弹窗）──
+   左上角齿轮打开的设置清单，内部复用 .mp-card / .mp-row 那一套行样式 */
+.modal.me-settings-modal{
+  width:min(460px,calc(100vw - 24px));
+  max-height:82dvh;
+  display:flex;flex-direction:column;
+}
+.modal.me-settings-modal .modal-body{
+  flex:1;min-height:0;max-height:none;
+  padding:0 0 10px;gap:0;overflow-y:auto;
+}
+.modal.me-settings-modal .modal-foot{display:none}
+.mp-settings{
+  display:flex;flex-direction:column;gap:10px;
+  padding:4px 14px 4px;
+}
+
 .mp-card{
   background:var(--panel);
   border:1px solid var(--line);
@@ -88,59 +250,11 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
   overflow:hidden;
 }
 
-/* 账户卡 */
-.mp-account{
-  display:flex;align-items:center;gap:14px;
-  padding:16px;
-  border-radius:16px;
-  border:1px solid var(--line);
-  background-color:var(--panel);
-  background-image:linear-gradient(135deg,rgba(34,211,238,.13),rgba(168,85,247,.13));
-}
-.mp-avatar{
-  width:50px;height:50px;border-radius:15px;display:grid;place-items:center;flex:none;
-  color:#04070d;background:var(--grad);
-  box-shadow:0 10px 24px -12px rgba(34,211,238,.6);
-}
-.mp-avatar .i{width:25px;height:25px}
-.mp-account-txt{display:flex;flex-direction:column;gap:4px;min-width:0}
-.mp-account-txt b{font-size:16px;font-weight:800;color:var(--txt)}
-.mp-account-txt small{
-  font-size:12px;color:var(--txt-2);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
-
 /* 分组标题 */
 .mp-sec-title{
   padding:14px 14px 8px;
   font-size:13px;line-height:1.3;font-weight:700;
   color:var(--txt-2);letter-spacing:.04em;
-}
-
-/* 我的内容：快捷入口网格 */
-.mp-grid{
-  display:grid;
-  grid-template-columns:repeat(var(--mp-cols,4),minmax(0,1fr));
-  gap:2px;
-  padding:0 4px 12px;
-}
-.mp-grid-item{
-  display:flex;flex-direction:column;align-items:center;gap:7px;
-  min-width:0;padding:4px 2px 6px;border-radius:12px;
-  color:var(--txt);
-  transition:background .16s,transform .16s;
-}
-.mp-grid-item:active{background:var(--panel-2);transform:scale(.95)}
-.mp-grid-ic{
-  width:36px;height:36px;display:grid;place-items:center;border-radius:12px;
-  color:var(--mp-accent);background:var(--mp-tint);
-}
-.mp-grid-ic .i{width:21px;height:21px}
-.mp-grid-item > span:last-child{
-  max-width:100%;
-  font-size:12.5px;line-height:1.25;color:var(--txt);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  letter-spacing:.01em;
 }
 
 /* 设置列表：资源管理 / 维护 / 关于 */
@@ -184,35 +298,13 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
 .mp-row.danger .mp-row-ic{color:var(--mp-danger);background:rgba(255,59,71,.12)}
 .mp-row.danger .mp-row-txt b{color:var(--mp-danger)}
 @media (hover:hover){
-  .mp-grid-item:hover{background:var(--panel-2)}
+  .mp-gear:hover{background:var(--panel-2)}
+  .mp-profile:hover{filter:brightness(1.05)}
+  .mp-tab:hover{color:var(--txt)}
+  .mp-link:hover{background:var(--panel-2);color:var(--txt)}
+  .mp-radio:hover{background:var(--panel-2)}
   .mp-row:hover{background:var(--panel-2)}
 }
-
-/* ── 底部五栏：首页 / 有声书 / 广播 / 影视 / 我的 ──
-   与全局 .tabbar 保持完全一致（高度 / 字号 / 图标尺寸 / 图标源），
-   避免从「我的」切到其它顶层页时底部图标大小发生跳变。 */
-.mp-nav{
-  position:sticky;bottom:0;z-index:30;flex:none;
-  display:flex;align-items:stretch;
-  height:calc(56px + env(safe-area-inset-bottom,0px));
-  padding-bottom:env(safe-area-inset-bottom,0px);
-  background:var(--bg);
-  border-top:1px solid var(--line);
-  box-shadow:0 -5px 16px -12px rgba(0,0,0,.28);
-}
-.mp-nav-item{
-  flex:1 1 0;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  color:var(--txt-2);
-  font-size:10.5px;line-height:1.15;letter-spacing:.02em;
-  transition:color .18s var(--ease),transform .18s var(--ease);
-}
-.mp-nav-item:active{transform:scale(.94)}
-.mp-nav-ic{display:flex;align-items:center;justify-content:center}
-.mp-nav-ic .i{width:22px;height:22px}
-.mp-nav-item > span:last-child{color:inherit}
-.mp-nav-item.is-active{color:var(--mp-accent)}
-.mp-nav-item.is-active .mp-nav-ic .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.5))}
 
 /* ── 窄屏微调 ── */
 @media (max-width:760px){
@@ -221,6 +313,6 @@ body.me-route .toast-root{bottom:calc(78px + env(safe-area-inset-bottom,0px))}
 @media (max-width:370px){
   .mp-header{padding-left:12px;padding-right:12px}
   .mp-body{padding-left:8px;padding-right:8px;gap:8px}
-  .mp-grid-item > span:last-child{font-size:12px}
+  .mp-tab{padding-left:12px;padding-right:12px}
   .mp-row{padding-left:12px;padding-right:12px}
 }

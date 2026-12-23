@@ -940,9 +940,9 @@
   }
 
   /* 手机底部 tab 栏：只在 5 个顶层视图显示，子页 / 搜索 / 详情页隐藏（对齐云听）；
-     「我的」是带自己底部五栏的独立页，这里不再叠一条旧底栏 */
+     「我的」也走这条全局底栏，与播放条上下叠放的规则和其它顶层页完全一致 */
   function paintTabbar() {
-    const show = isPhone() && isTopTab(state.view) && !state.q && state.view !== 'me' && !(state.view === 'radio' && state.radioId);
+    const show = isPhone() && isTopTab(state.view) && !state.q && !(state.view === 'radio' && state.radioId);
     if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
     document.body.classList.toggle('has-tabbar', show);
     if (show) {
@@ -1974,9 +1974,9 @@
   }
 
   /* ── 「我的」：独立页 ──
-     整页只在 #/me 生效（body.me-route 隐藏原侧栏 / 顶栏 / 播放条 / 全局底栏），
-     内容：账户卡、我的内容、资源管理 / 维护 / 关于（与顶栏设置菜单共用 settingsGroups，
-     权限与显隐口径一致）、底部五栏。配色全部走全局 CSS 变量，跟随浅色 / 深色主题自动切换。 */
+     整页只在 #/me 生效（body.me-route 隐藏原侧栏 / 顶栏，底部沿用全局播放条与底部五栏），
+     结构：左上角设置按钮 + 账户卡（累计收听时长）、标签页（历史 / 关注 / 下载 / 收藏）、
+     底部迷你播放条与广播等顶层视图一致。设置项与顶栏设置菜单共用 settingsGroups()。 */
 
   /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
   function settingsGroups() {
@@ -2079,81 +2079,245 @@
     return sec;
   }
 
+  /* 设置：左上角齿轮打开的设置面板，与顶栏设置菜单同一份 settingsGroups() */
+  function openMeSettings() {
+    const body = U.el('div', { class: 'mp-settings' });
+    let m = null;
+    settingsGroups().forEach(function (g) {
+      const rows = [];
+      g.items.forEach(function (it) {
+        if (it.head) {
+          rows.push(U.el('div', { class: 'mp-subhead', text: it.head }));
+          return;
+        }
+        /* 点具体设置项前先收起设置面板，后续弹窗 / 抽屉不再叠在它上面 */
+        const row = it.onClick
+          ? Object.assign({}, it, {
+            onClick: function () {
+              if (m) { const cur = m; m = null; cur.close(); }
+              it.onClick();
+            }
+          })
+          : it;
+        rows.push(meRow(row));
+      });
+      const sec = meSection(g.title, rows);
+      if (sec) body.appendChild(sec);
+    });
+    m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', actions: [] });
+    /* 与顶栏齿轮同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
+    if (FM.android && FM.android.native && FM.android.canUpdate) {
+      checkUpdate({}).then(updPaintMenu);
+    }
+    return m;
+  }
+
+  let meTab = 'history';
+
+  function meStationMap() {
+    const map = {};
+    try {
+      const all = FM.store.read('radio.known', {}) || {};
+      Object.keys(all).forEach(function (k) { map[k] = all[k]; });
+    } catch (e) {}
+    (FM.ytradio.recent() || []).forEach(function (r) { if (r && r.id && !map[r.id]) map[r.id] = r; });
+    return map;
+  }
+  function meInitial(title) {
+    return String(title || '台').trim().slice(0, 2);
+  }
+  function meListenText(sec) {
+    sec = Math.round(Number(sec) || 0);
+    if (sec < 60) return sec > 0 ? sec + '秒' : '0分';
+    return (FM.stats && FM.stats.fmt) ? FM.stats.fmt(sec) : (Math.floor(sec / 60) + '分');
+  }
+  function meTodayStr() {
+    const d = new Date();
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function meEmpty(iconName, title, text) {
+    return '<div class="mp-empty"><span class="mp-empty-ic">' + icon(iconName) + '</span>' +
+      '<b>' + esc(title) + '</b><p>' + esc(text) + '</p></div>';
+  }
+
   function viewMe() {
     const wrap = U.el('div', { class: 'mp-page' });
     const lib = FM.fs.active();
     const role = FM.fs.isAdmin ? '管理员'
       : (FM.fs.desktop ? '本地用户' : (FM.fs.noAuth ? '免密用户' : '普通用户'));
-
-    wrap.innerHTML = '<header class="mp-header"><h1>我的</h1></header>' +
-      '<main class="mp-body"></main>' +
-      '<nav class="mp-nav" aria-label="底部导航"></nav>';
-    const body = wrap.querySelector('.mp-body');
-
-    /* 账户卡 */
-    const account = U.el('section', { class: 'mp-account' });
-    account.innerHTML = '<span class="mp-avatar">' + icon('users') + '</span>' +
-      '<span class="mp-account-txt"><b>' + esc(FM.fs.desktop ? '本地用户' : role) + '</b>' +
-      '<small>' + (lib ? esc(lib.name) : '未选择资源库') + '</small></span>';
-    body.appendChild(account);
-
-    /* 我的内容 */
-    const content = [
-      { label: '我的收藏', icon: 'heart', onClick: function () { go('#/fav'); } },
-      { label: '最近播放', icon: 'headphones', onClick: function () { go('#/recent'); } },
-      { label: '继续收听', icon: 'clock', onClick: function () { go('#/continue'); } },
-      { label: '收听统计', icon: 'chart', onClick: function () { go('#/stats'); } }
+    const name = FM.fs.desktop ? '本地用户' : role;
+    const badge = lib ? lib.name : '未选择资源库';
+    const tabs = [
+      { key: 'history', label: '历史' },
+      { key: 'follows', label: '关注' }
     ];
-    if (canDownload()) content.push({ label: '下载管理', icon: 'download', onClick: function () { go('#/downloads'); } });
-    const contentSec = U.el('section', { class: 'mp-card mp-sec', 'aria-label': '我的内容' });
-    contentSec.appendChild(U.el('h2', { class: 'mp-sec-title', text: '我的内容' }));
-    const grid = U.el('div', { class: 'mp-grid' });
-    grid.style.setProperty('--mp-cols', String(content.length));
-    content.forEach(function (it) {
-      const b = U.el('button', { class: 'mp-grid-item', type: 'button' });
-      b.innerHTML = '<span class="mp-grid-ic">' + icon(it.icon) + '</span><span>' + esc(it.label) + '</span>';
-      b.addEventListener('click', it.onClick);
-      grid.appendChild(b);
-    });
-    contentSec.appendChild(grid);
-    body.appendChild(contentSec);
+    if (canDownload()) tabs.push({ key: 'downloads', label: '下载' });
+    tabs.push({ key: 'fav', label: '收藏' });
+    if (!tabs.some(function (t) { return t.key === meTab; })) meTab = 'history';
 
-    /* 设置：资源管理 / 维护 / 关于（收听统计已在「我的内容」，不重复） */
-    settingsGroups().forEach(function (g) {
-      const rows = [];
-      g.items.forEach(function (it) {
-        if (it.key === 'stats') return;
-        if (it.head) {
-          rows.push(U.el('div', { class: 'mp-subhead', text: it.head }));
-          return;
-        }
-        rows.push(meRow(it));
-      });
-      const sec = meSection(g.title, rows);
-      if (sec) body.appendChild(sec);
-    });
+    wrap.innerHTML =
+      '<header class="mp-header">' +
+        '<div class="mp-top">' +
+          '<button type="button" class="mp-gear" data-me="settings" aria-label="设置" title="设置">' + icon('settings') + '</button>' +
+        '</div>' +
+        '<button type="button" class="mp-profile" data-me="stats" title="收听统计">' +
+          '<span class="mp-avatar">' + icon('users') + '</span>' +
+          '<span class="mp-account-txt">' +
+            '<span class="mp-account-name"><b>' + esc(name) + '</b><span class="mp-role" title="' + esc(badge) + '">' + esc(badge) + '</span></span>' +
+            '<small class="mp-listen">' + icon('headphones') + '<span data-me-total>累计收听 --</span>' + icon('chevron') + '</small>' +
+          '</span>' +
+        '</button>' +
+      '</header>' +
+      '<nav class="mp-tabs" role="tablist" aria-label="我的内容">' +
+        tabs.map(function (t) {
+          const on = t.key === meTab;
+          return '<button type="button" class="mp-tab' + (on ? ' is-active' : '') + '" data-mtab="' + t.key + '"' +
+            ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(t.label) + '</button>';
+        }).join('') +
+      '</nav>' +
+      '<main class="mp-body"><div class="mp-panel" data-mpanel role="tabpanel"></div></main>';
 
-    /* 底部五栏：复用 TOP_TABS 与同一套精灵图标（icon），与全局 .tabbar 完全一致 */
-    const nav = wrap.querySelector('.mp-nav');
-    nav.innerHTML = TOP_TABS.map(function (t) {
-      const on = t.key === 'me';
-      return '<button type="button" class="mp-nav-item' + (on ? ' is-active' : '') + '" data-tab="' + t.key + '"' +
-        (on ? ' aria-current="page"' : '') + '><span class="mp-nav-ic">' + icon(t.icon) + '</span>' +
-        '<span>' + esc(t.label) + '</span></button>';
-    }).join('');
-    nav.addEventListener('click', function (e) {
-      const b = e.target.closest('[data-tab]');
-      if (!b) return;
-      const tab = b.dataset.tab;
-      if (tab === 'me') { if (refs.view) refs.view.scrollTo({ top: 0, behavior: 'smooth' }); return; }
-      switchToTab(tab);
-    });
+    const panelEl = wrap.querySelector('[data-mpanel]');
+    let followsLoading = false;
+    let followsTried = false;
+    const followsResolved = {};
+    let followsList = [];
 
-    /* 与顶栏齿轮菜单同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
-    if (FM.android && FM.android.native && FM.android.canUpdate) {
-      checkUpdate({}).then(updPaintMenu);
+    function panelHistory() {
+      const list = recentList(80);
+      if (!list.length) return meEmpty('headphones', '还没有播放记录', '播放过的单集会记录在这里。');
+      const cont = continueList(99).length;
+      return '<div class="mp-panel-head"><span>最近播放 · ' + list.length + ' 条</span>' +
+          (cont ? '<button type="button" class="mp-link" data-me-nav="#/continue">继续收听</button>' : '') +
+        '</div>' +
+        '<div class="track-list">' + list.map(function (t) { return flatTrack(t); }).join('') + '</div>';
     }
 
+    function panelFollows() {
+      const ids = FM.ytradio.follows();
+      if (!ids.length) return meEmpty('radio', '还没有关注的电台', '在电台播放页点「关注」，就会出现在这里。');
+      const map = meStationMap();
+      Object.keys(followsResolved).forEach(function (k) { if (!map[k]) map[k] = followsResolved[k]; });
+      const missing = ids.filter(function (id) { return !map[id]; });
+      if (missing.length && !followsTried) {
+        followsTried = true;
+        followsLoading = true;
+        /* 关注只存了台号：本机缓存里没有的，拉一次全国目录补元数据（同换台弹层） */
+        FM.ytradio.stations({}).then(function (list) {
+          const all = FM.store.read('radio.known', {}) || {};
+          (list || []).forEach(function (s) {
+            if (!s || !s.id) return;
+            followsResolved[s.id] = s;
+            all[s.id] = { id: String(s.id), title: String(s.title || ''), sub: String(s.sub || ''), image: String(s.image || ''), province: String(s.province || '') };
+          });
+          try { FM.store.write('radio.known', all); } catch (e) {}
+          followsLoading = false;
+          if (wrap.isConnected && meTab === 'follows') paintPanel();
+        }).catch(function () {
+          followsLoading = false;
+          if (wrap.isConnected && meTab === 'follows') paintPanel();
+        });
+      }
+      followsList = ids.map(function (id) { return map[id] || { id: id, title: '', sub: '', image: '' }; });
+      const rows = followsList.map(function (st) {
+        const title = st.title || (followsLoading ? '正在加载电台信息…' : '电台 ' + st.id);
+        const sub = st.title ? radioSubText(st) : (followsLoading ? '' : '台信息暂不可用');
+        const src = /^https?:\/\//i.test(String(st.image || '')) ? String(st.image) : '';
+        return '<button type="button" class="mp-radio" data-me-radio="' + esc(String(st.id || '')) + '"' +
+            (st.title ? '' : ' disabled') + '>' +
+          '<span class="mp-radio-thumb">' +
+            (src ? '<img loading="lazy" src="' + esc(src) + '" alt="">' : '<span>' + esc(meInitial(title)) + '</span>') +
+          '</span>' +
+          '<span class="mp-radio-body">' +
+            '<span class="mp-radio-name">' + esc(title) + '</span>' +
+            (sub ? '<span class="mp-radio-sub">' + esc(sub) + '</span>' : '') +
+          '</span>' +
+          '<span class="mp-row-arrow">' + icon('chevron') + '</span>' +
+        '</button>';
+      }).join('');
+      return '<div class="mp-panel-head"><span>关注的电台 · ' + ids.length + ' 个</span>' +
+          '<button type="button" class="mp-link" data-me-nav="#/radio">去广播</button></div>' +
+        '<div class="mp-radio-list">' + rows + '</div>';
+    }
+
+    function panelDownloads() {
+      const albums = dlGroups();
+      if (!albums.length) return meEmpty('download', '还没有下载', '在专辑菜单点「下载全部」，下完的内容会出现在这里。');
+      return '<div class="mp-panel-head"><span>' + esc(dlPageSubText(albums)) + '</span>' +
+          '<button type="button" class="mp-link" data-me-nav="#/downloads">下载管理</button></div>' +
+        '<div class="dl-list">' + albums.map(dlAlbumRow).join('') + '</div>';
+    }
+
+    function panelFav() {
+      const albums = L.allAlbums({ fav: true, showHidden: state.showHidden });
+      const tracks = favTrackList();
+      if (!albums.length && !tracks.length) return meEmpty('heart', '还没有收藏', '在专辑卡片或播放页点收藏，就会出现在这里。');
+      return '<div class="mp-panel-head"><span>' + albums.length + ' 个专辑 · ' + tracks.length + ' 条声音</span></div>' +
+        '<div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + albums.map(favAlbumRow).join('') + '</div>';
+    }
+
+    function paintPanel() {
+      wrap.querySelectorAll('[data-mtab]').forEach(function (b) {
+        const on = b.dataset.mtab === meTab;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      panelEl.setAttribute('data-panel', meTab);
+      if (meTab === 'history') panelEl.innerHTML = panelHistory();
+      else if (meTab === 'follows') panelEl.innerHTML = panelFollows();
+      else if (meTab === 'downloads') panelEl.innerHTML = panelDownloads();
+      else panelEl.innerHTML = panelFav();
+    }
+
+    wrap.addEventListener('click', function (e) {
+      if (e.target.closest('[data-me="settings"]')) { openMeSettings(); return; }
+      if (e.target.closest('[data-me="stats"]')) { go('#/stats'); return; }
+      const tabBtn = e.target.closest('[data-mtab]');
+      if (tabBtn) {
+        const next = tabBtn.dataset.mtab;
+        if (next && next !== meTab) {
+          meTab = next;
+          paintPanel();
+        }
+        return;
+      }
+      const navBtn = e.target.closest('[data-me-nav]');
+      if (navBtn) {
+        const hash = navBtn.dataset.meNav;
+        if (hash) go(hash);
+        return;
+      }
+      const radioBtn = e.target.closest('[data-me-radio]');
+      if (radioBtn && !radioBtn.disabled) {
+        const id = String(radioBtn.dataset.meRadio || '');
+        const st = followsList.filter(function (x) { return String(x.id) === id; })[0];
+        if (st && st.title) RP.openStation(st, { autoplay: true });
+      }
+    });
+
+    /* 累计收听时长：全部日期求和，今天用内存里的实时值（服务端库里那行可能还没落盘） */
+    (function paintTotal() {
+      const el = wrap.querySelector('[data-me-total]');
+      if (!el) return;
+      if (!FM.stats || !FM.stats.range) { el.textContent = '累计收听 0分'; return; }
+      Promise.resolve(FM.stats.range('0000-01-01', '9999-12-31')).then(function (rows) {
+        if (!wrap.isConnected) return;
+        let total = 0, todayRow = 0;
+        const today = meTodayStr();
+        (rows || []).forEach(function (r) {
+          const secs = Number(r && r.secs) || 0;
+          if (r && r.day === today) todayRow = secs; else total += secs;
+        });
+        let live = 0;
+        try { live = FM.stats.today ? (FM.stats.today().secs || 0) : 0; } catch (e) {}
+        total += Math.max(todayRow, live);
+        el.textContent = '累计收听 ' + meListenText(total);
+      }).catch(function () {
+        if (wrap.isConnected) el.textContent = '累计收听 0分';
+      });
+    })();
+
+    paintPanel();
     return wrap;
   }
 
@@ -7019,9 +7183,7 @@
         if (e.key === 'Escape') document.activeElement.blur();
         return;
       }
-      /* 「我的」独立页不显示播放条：全局播放快捷键（空格 / 方向键 / F 等）不生效，
-         避免在页面上误触后台播放或打开被隐藏的播放页 */
-      if (document.body.classList.contains('me-route')) return;
+      /* 「我的」页也显示底部迷你播放条，播放快捷键与其它顶层页保持一致 */
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (P.kind === 'video') wakeUi();
       /* 直播没有进度/快进/倍速概念；电台的上一档/下一档仍可用 N/P 或 Shift+←/→ 切节目队列 */
