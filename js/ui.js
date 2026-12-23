@@ -131,7 +131,9 @@
         toast: toast,
         openMenu: openMenu,
         sleepMenu: sleepMenu,
-        openPrograms: function (st) { if (st) openRadioSheet(st); },
+        openModal: openModal,
+        pushLayer: pushLayer,
+        dropLayer: dropLayer,
         titleChanged: function (id, title) {
           if (state.view === 'radio' && state.radioId === id && !state.q && refs.tbTitle) refs.tbTitle.textContent = title || '电台';
         }
@@ -2576,6 +2578,7 @@
     /* 已经在这个台的播放页：桌面端直接滚到右栏节目单；手机端页面不内嵌长列表，改用节目单弹层 */
     if (RP && RP.isMountedFor(st.id) && state.view === 'radio' && state.radioId === String(st.id)) {
       if (window.innerWidth >= 980) RP.scrollToPrograms();
+      else if (RP.openProgramsPage) RP.openProgramsPage();
       else openRadioSheet(st);
       return true;
     }

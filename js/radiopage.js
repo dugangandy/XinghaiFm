@@ -21,12 +21,16 @@
     toast: function () {},
     openMenu: null,
     sleepMenu: null,
-    openPrograms: null,
+    openModal: null,
+    pushLayer: null,
+    dropLayer: null,
     titleChanged: function () {}
   };
   let ctx = null;        // 当前挂载的电台播放页
   let autoId = '';       // 从电台列表点进来时要自动起播的电台
   let playSeq = 0;       // 连点 / 连续切台时只让最后一次起播生效
+  let switchModal = null; // 换台弹层（我的关注 / 最近收听）
+  let pl = null;          // 全屏节目单页 { el, date, winStart, list, seq, dateModal, pushed }
 
   function configure(o) {
     if (!o) return;
@@ -116,8 +120,7 @@
   }
 
   /* ── 节目单 ── */
-  async function fetchPrograms(stid, off, force) {
-    const date = dateStr(off);
+  async function fetchProgramsDate(stid, date, force) {
     const key = String(stid) + '|' + date;
     const c = progCache[key];
     if (!force && c && Date.now() - c.t < PROG_TTL) return c.list.slice();
@@ -125,6 +128,9 @@
     const arr = list || [];
     progCache[key] = { t: Date.now(), list: arr };
     return arr.slice();
+  }
+  async function fetchPrograms(stid, off, force) {
+    return fetchProgramsDate(stid, dateStr(off), force);
   }
   function onAirProgram(list, now) {
     if (!list) return null;
@@ -286,13 +292,20 @@
             '<div class="rpp-live-meta"><div class="rpp-live-title" id="rppLiveTitle">直播电台</div><div class="rpp-live-sub" id="rppLiveSub">正在加载节目…</div></div>' +
             '<span class="rpp-live-btn" id="rppLiveBtn">收听直播</span>' +
           '</div>' +
-          '<div class="rpp-progress">' +
-            '<div class="rpp-scrub live" id="rppScrub" role="slider" aria-label="播放进度" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
-              '<div class="rpp-track"><div class="rpp-fill"></div></div>' +
-              '<svg class="rpp-wave" viewBox="0 0 84 20" aria-hidden="true"><path d="M1 10c3.5-7 7-7 10.5 0s7 7 10.5 0 7-7 10.5 0 7 7 10.5 0 7-7 10.5 0 7 7 10.5 0 7-7 10.5 0 7 7 10.5 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>' +
-              '<div class="rpp-tip" id="rppTip">--:--</div>' +
+          '<div class="rpp-progress" id="rppProgress">' +
+            '<div class="rpp-progress-row">' +
+              '<button type="button" class="rpp-skip" id="rppBack30" title="后退 30 秒" aria-label="后退 30 秒">' + icon('back30') + '</button>' +
+              '<div class="rpp-scrub live" id="rppScrub" role="slider" aria-label="播放进度" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+                '<div class="rpp-track" aria-hidden="true">' +
+                  '<i class="rpp-wave-bg"></i>' +
+                  '<span class="rpp-wave-fg"><i></i></span>' +
+                  '<i class="rpp-knob"></i>' +
+                '</div>' +
+                '<div class="rpp-tip" id="rppTip">--:--</div>' +
+              '</div>' +
+              '<button type="button" class="rpp-skip" id="rppFwd30" title="前进 30 秒" aria-label="前进 30 秒">' + icon('fwd30') + '</button>' +
+              '<div class="rpp-times"><span id="rppStart">--:--:--</span><span id="rppEnd">--:--:--</span></div>' +
             '</div>' +
-            '<div class="rpp-times"><span id="rppStart">--:--:--</span><span id="rppEnd">--:--:--</span></div>' +
           '</div>' +
           '<div class="rpp-controls">' +
             '<button type="button" class="rpp-ctl" id="rppFav" title="关注电台" aria-label="关注电台">' + icon('star') + '</button>' +
@@ -561,12 +574,14 @@
     c = c || ctx;
     if (!c || c.dead) return;
     const scrub = $('#rppScrub'), tip = $('#rppTip'), startEl = $('#rppStart'), endEl = $('#rppEnd');
+    const prog = $('#rppProgress');
     if (!scrub) return;
     /* 拖动中填充/时间由 preview() 接管，别让每秒的 tick / time 事件把手指位置覆盖回去 */
     if (scrub.classList.contains('dragging')) return;
     const t = P.current;
     const active = isActive(c);
     const isBack = !!(active && t && !t.live);
+    if (prog) prog.classList.toggle('is-back', isBack);
     let pct = 0, tipText = '--:--', sTxt = '--:--:--', eTxt = '--:--:--';
     if (isBack) {
       const d = (P.loaded && P.media && isFinite(P.media.duration) && P.media.duration > 0) ? P.media.duration : 0;
@@ -805,7 +820,10 @@
     if (!allUrls.length) { ui.toast('该台暂不可播，请稍后再试', 'warn'); return false; }
     live.ytUrls = allUrls;
     remember(live);
-    FM.ytradio.pushRecent(live);
+    /* 最近收听记下当时在播的节目名（没有节目单就留空，弹层里显示「暂无节目单」） */
+    const recCtx = (ctx && ctx.id === sid && !ctx.dead) ? ctx : null;
+    const recProg = o.prog || (recCtx ? onAirProgram(recCtx.today, Date.now()) : null);
+    FM.ytradio.pushRecent(live, recProg && recProg.name ? recProg.name : '');
 
     if (ctx && ctx.id === sid && !ctx.dead) {
       ctx.station = Object.assign({}, ctx.station, live, { province: live.province || ctx.station.province || '' });
@@ -862,6 +880,16 @@
     if (n >= q.length) { ui.toast('已经是最后一个节目', 'warn'); return false; }
     P.setQueue(q, n, { autoplay: true });
     return true;
+  }
+
+  /* 回听快进 / 快退：直播没有可拖的媒体时间轴，不响应 */
+  function jumpBackBy(dt) {
+    if (!ctx || ctx.dead) return;
+    const t = P.current;
+    if (!isActive(ctx) || !t || !t.radio || t.live) return;
+    if (!P.loaded || !P.media || !isFinite(P.media.duration)) return;
+    P.jumpBy(dt);
+    paintProgress(ctx);
   }
 
   function togglePlay() {
@@ -962,6 +990,7 @@
     if (!c || c.dead) return;
     if (!c.el || !c.el.isConnected) return;
     const now = Date.now();
+    plTick(now);
     if (c.dayStamp !== dateStr(0)) {
       /* 跨天：刷新节目单。停留在历史页签时也要把「今天」换成新的一天，
          否则直播识别 / 进度会沿用前一天的数据 */
@@ -1032,6 +1061,468 @@
     ui.toast(ok ? '电台链接已复制' : '分享链接：' + url, ok ? '' : 'warn');
   }
 
+  /* ── 换台弹层：我的关注 / 最近收听（设计稿：底部半屏面板） ── */
+  function fmtDateTime(ts) {
+    const d = new Date(Number(ts) || 0);
+    if (!(d.getTime() > 0)) return '';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function followSubText(st) {
+    let s = String((st && st.sub) || '').trim();
+    s = s.replace(/^正在直播[：:]\s*/, '').trim();
+    return s || '正在直播';
+  }
+  function recentSubText(r) {
+    let s = String((r && r.sub) || '').trim();
+    s = s.replace(/^正在直播[：:]\s*/, '').trim();
+    if (!s || s === '正在直播') return '暂无节目单';
+    return '上次收听：' + s;
+  }
+  function switchThumb(item) {
+    const src = safeUrl(item && item.image);
+    if (src) return '<img loading="lazy" src="' + esc(src) + '" alt="">';
+    return '<span>' + esc(initialOf(item)) + '</span>';
+  }
+  function openSwitchSheet() {
+    if (!ctx || ctx.dead || !ui.openModal) return null;
+    const wrap = U.el('div', { class: 'rpp-switch' });
+    wrap.innerHTML =
+      '<div class="rpp-sw-handle" aria-hidden="true"></div>' +
+      '<div class="rpp-sw-head">' +
+        '<div class="rpp-sw-tabs" role="tablist" aria-label="换台">' +
+          '<button type="button" class="rpp-sw-tab on" data-sw="follows" role="tab" aria-selected="true">我的关注</button>' +
+          '<button type="button" class="rpp-sw-tab" data-sw="recent" role="tab" aria-selected="false">最近收听</button>' +
+        '</div>' +
+        '<button type="button" class="rpp-sw-all" data-sw="all">查看全部</button>' +
+      '</div>' +
+      '<div class="rpp-sw-list" data-sw-list role="list"></div>';
+    const m = ui.openModal({
+      title: '', body: wrap, cls: 'rpp-switch-modal', maskCls: 'rpp-switch-mask', actions: [],
+      onClose: function () { if (switchModal === m) switchModal = null; }
+    });
+    switchModal = m;
+    const listEl = wrap.querySelector('[data-sw-list]');
+    let tab = 'follows';
+    let rows = [];
+    let resolveTried = false;
+    let resolving = false;
+
+    function following() {
+      const ids = FM.ytradio.follows();
+      const out = [];
+      const missing = [];
+      ids.forEach(function (id) {
+        const st = known(id);
+        if (st) out.push(st); else missing.push(id);
+      });
+      if (missing.length && !resolveTried) {
+        /* 关注只存了台号：本机缓存里没有的，拉一次全国目录补元数据 */
+        resolveTried = true;
+        resolving = true;
+        FM.ytradio.stations({}).then(function (list) {
+          (list || []).forEach(remember);
+          resolving = false;
+          if (m.mask && m.mask.isConnected && tab === 'follows') paint();
+        }).catch(function () { resolving = false; });
+      }
+      return out;
+    }
+
+    function rowHtml(item, kind) {
+      let extra;
+      if (kind === 'follows') {
+        extra = '<span class="rpp-sw-sub">' + esc(followSubText(item)) + '</span>';
+      } else {
+        const time = fmtDateTime(item.t);
+        extra = '<span class="rpp-sw-sub">' + esc(recentSubText(item)) + '</span>' +
+          (time ? '<span class="rpp-sw-time">' + icon('clock') + '<span>收听时间：' + esc(time) + '</span></span>' : '');
+      }
+      return '<button type="button" class="rpp-sw-row" data-sw-st="' + esc(String(item.id || '')) + '" role="listitem">' +
+        '<span class="rpp-sw-thumb">' + switchThumb(item) + '</span>' +
+        '<span class="rpp-sw-info">' +
+          '<span class="rpp-sw-name">' + esc(item.title || '电台') + '</span>' + extra +
+        '</span>' +
+      '</button>';
+    }
+
+    function paint() {
+      wrap.querySelectorAll('.rpp-sw-tab').forEach(function (b) {
+        const on = b.dataset.sw === tab;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      listEl.setAttribute('data-tab', tab);
+      rows = tab === 'follows' ? following() : (FM.ytradio.recent() || []);
+      if (!rows.length) {
+        const msg = tab === 'follows'
+          ? (resolving ? '正在加载…' : '还没有关注的电台，在播放页点关注试试')
+          : '还没有收听记录，点电台开始听广播';
+        listEl.innerHTML = '<div class="rpp-sw-empty">' + msg + '</div>';
+        return;
+      }
+      listEl.innerHTML = rows.map(function (it) { return rowHtml(it, tab); }).join('');
+    }
+
+    wrap.addEventListener('click', function (e) {
+      const tabBtn = e.target.closest('.rpp-sw-tab');
+      if (tabBtn) {
+        const next = tabBtn.dataset.sw === 'recent' ? 'recent' : 'follows';
+        if (next !== tab) { tab = next; paint(); }
+        return;
+      }
+      if (e.target.closest('[data-sw="all"]')) {
+        m.close();
+        ui.go('#/radio');
+        return;
+      }
+      const row = e.target.closest('.rpp-sw-row');
+      if (!row) return;
+      const id = String(row.dataset.swSt || '');
+      const item = rows.filter(function (x) { return String(x.id) === id; })[0];
+      m.close();
+      if (!item || !ctx || ctx.dead) return;
+      /* 点的就是当前这台：只收起弹层 */
+      if (String(ctx.id) === id) return;
+      openStation(item, { autoplay: true });
+    });
+
+    paint();
+    return m;
+  }
+
+  /* ── 全屏节目单页 + 日期选择弹窗（设计稿：时间轴 + 年/月/日滚轮） ── */
+  function parseYmd(s) {
+    const a = String(s || '').split('-').map(Number);
+    return new Date(a[0] || 1970, (a[1] || 1) - 1, a[2] || 1, 0, 0, 0, 0);
+  }
+  function ymdOf(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function addDaysYmd(s, n) {
+    const d = parseYmd(s);
+    d.setDate(d.getDate() + n);
+    return ymdOf(d);
+  }
+  function dayLabel(s) {
+    const t = dateStr(0);
+    if (s === t) return '今天';
+    if (s === addDaysYmd(t, 1)) return '明天';
+    const d = parseYmd(s);
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+  function daysOfMonth(y, m) { return new Date(y, m, 0).getDate(); }
+  function timeSlotIcon(h) {
+    if (h >= 5 && h < 11) return 'car';
+    if (h >= 11 && h < 14) return 'meal';
+    if (h >= 17 && h < 20) return 'car';
+    if (h >= 23 || h < 5) return 'moon';
+    return 'clock';
+  }
+
+  function plItemHtml(p, i, now, isToday) {
+    const onAir = isToday && now >= p.start && now < p.end;
+    const past = p.end <= now;
+    const future = p.start > now;
+    const playable = onAir || (past && !!p.url);
+    let badge = '预约';
+    let cls = 'book';
+    if (onAir) { badge = '直播中'; cls = 'live'; }
+    else if (past) {
+      if (p.url) { badge = '回听'; cls = 'back'; }
+      else { badge = '无回听'; cls = 'none'; }
+    }
+    const h = new Date(Number(p.start) || 0).getHours();
+    return '<div class="rpp-pl-item' + (onAir ? ' on-air' : '') + (past ? ' past' : '') + (future ? ' future' : '') + '">' +
+      '<span class="rpp-pl-dot" aria-hidden="true"></span>' +
+      '<div class="rpp-pl-time"><span class="rpp-pl-ico" aria-hidden="true">' + icon(timeSlotIcon(h)) + '</span>' +
+        '<span>' + esc(fmtHM(p.start) + '至' + fmtHM(p.end)) + '</span></div>' +
+      '<button type="button" class="rpp-pl-card' + (playable ? '' : ' off') + '" data-pl-i="' + i + '">' +
+        '<span class="rpp-pl-cardmain">' +
+          (onAir ? '<span class="rpp-pl-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : '') +
+          '<span class="rpp-pl-name">' + esc(p.name || '') + '</span>' +
+        '</span>' +
+        '<span class="rpp-pl-badge ' + cls + '">' + badge + '</span>' +
+      '</button>' +
+    '</div>';
+  }
+
+  function programsPageHtml(st) {
+    const on = FM.ytradio.isFollowed(st.id);
+    return '' +
+      '<header class="rpp-pl-head">' +
+        '<button type="button" class="rpp-pl-back" data-pl="back" aria-label="返回播放页">' + icon('chevron') + '</button>' +
+        '<h1 class="rpp-pl-title">' + esc(st.title || '电台') + '</h1>' +
+        '<button type="button" class="rpp-pl-follow' + (on ? ' on' : '') + '" data-pl="follow" aria-pressed="' + (on ? 'true' : 'false') + '">' + (on ? '已关注' : '关注') + '</button>' +
+      '</header>' +
+      '<div class="rpp-pl-tabs">' +
+        '<div class="rpp-pl-tabrow" data-pl-tabs aria-label="选择日期"></div>' +
+        '<button type="button" class="rpp-pl-arrow" data-pl="date" aria-label="日期选择">' + icon('chevron') + '</button>' +
+      '</div>' +
+      '<div class="rpp-pl-list" data-pl-list><div class="rpp-pl-loading"><i></i><span>正在加载节目单…</span></div></div>';
+  }
+
+  function renderProgramTabs() {
+    if (!pl) return;
+    const host = pl.el.querySelector('[data-pl-tabs]');
+    if (!host) return;
+    let html = '';
+    for (let i = 0; i < 4; i++) {
+      const d = addDaysYmd(pl.winStart, i);
+      html += '<button type="button" class="rpp-pl-tab' + (d === pl.date ? ' on' : '') + '" data-pl-date="' + esc(d) + '">' + esc(dayLabel(d)) + '</button>';
+    }
+    host.innerHTML = html;
+  }
+
+  function renderProgramList(keepScroll) {
+    if (!pl) return;
+    const listEl = pl.el.querySelector('[data-pl-list]');
+    if (!listEl) return;
+    const now = Date.now();
+    const isToday = pl.date === dateStr(0);
+    if (!pl.list.length) {
+      listEl.innerHTML = '<div class="rpp-pl-empty">' + icon('calendar') + '<span>' + esc(dayLabel(pl.date)) + '没有节目单</span></div>';
+      return;
+    }
+    listEl.innerHTML = pl.list.map(function (p, i) { return plItemHtml(p, i, now, isToday); }).join('');
+    /* 跨档期刷新时保留用户当前滚动位置，不重新定位到直播项 */
+    if (typeof keepScroll === 'number') { listEl.scrollTop = keepScroll; return; }
+    const active = listEl.querySelector('.rpp-pl-item.on-air');
+    if (active) {
+      setTimeout(function () {
+        if (!pl || !active.isConnected) return;
+        const top = active.getBoundingClientRect().top - listEl.getBoundingClientRect().top + listEl.scrollTop;
+        listEl.scrollTop = Math.max(0, top - 10);
+      }, 30);
+    }
+  }
+
+  async function loadProgramsDate(date, force) {
+    if (!pl) return;
+    const p = pl;
+    const seq = ++p.seq;
+    p.date = date;
+    p.list = [];
+    renderProgramTabs();
+    const listEl = p.el.querySelector('[data-pl-list]');
+    if (listEl) listEl.innerHTML = '<div class="rpp-pl-loading"><i></i><span>正在加载节目单…</span></div>';
+    let arr;
+    try {
+      arr = await fetchProgramsDate(p.c.id, date, !!force);
+    } catch (e) {
+      if (!pl || pl !== p || seq !== p.seq) return;
+      if (listEl) {
+        listEl.innerHTML = '<div class="rpp-pl-empty err">' + icon('calendar') +
+          '<span>节目单加载失败：' + esc((e && e.message) || '网络异常') + '</span>' +
+          '<button type="button" class="rpp-pl-retry" data-pl="retry">重试</button></div>';
+      }
+      return;
+    }
+    if (!pl || pl !== p || seq !== p.seq) return;
+    p.list = arr || [];
+    const oa = p.date === dateStr(0) ? onAirProgram(p.list, Date.now()) : null;
+    p.onAirId = oa ? oa.id : '';
+    renderProgramList();
+  }
+
+  /* 节目单页跟随播放页 tick：跨过节目边界或跨天时刷新直播/预约状态 */
+  function plTick(now) {
+    if (!pl || !pl.el || !pl.el.isConnected) return;
+    if (pl.dayStamp !== dateStr(0)) {
+      pl.dayStamp = dateStr(0);
+      renderProgramTabs();
+      loadProgramsDate(pl.date);
+      return;
+    }
+    if (pl.date !== dateStr(0)) return;
+    const oa = onAirProgram(pl.list, now);
+    const id = oa ? oa.id : '';
+    if (id === pl.onAirId) return;
+    pl.onAirId = id;
+    const listEl = pl.el.querySelector('[data-pl-list]');
+    renderProgramList(listEl ? listEl.scrollTop : 0);
+  }
+
+  function closeProgramsPage() {
+    if (!pl) return;
+    const p = pl;
+    pl = null;
+    if (p.dateModal) { try { p.dateModal.close(); } catch (e) {} p.dateModal = null; }
+    if (p.el && p.el.parentNode) p.el.parentNode.removeChild(p.el);
+    if (p.pushed && ui.dropLayer) { try { ui.dropLayer(closeProgramsPage); } catch (e) {} }
+  }
+
+  function openProgramsPage() {
+    if (!ctx || ctx.dead || pl) return;
+    const c = ctx;
+    const t = dateStr(0);
+    const el = U.el('div', { class: 'rpp-pl' });
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', '节目单');
+    el.innerHTML = programsPageHtml(c.station);
+    pl = {
+      el: el, c: c, date: t, winStart: addDaysYmd(t, -2), list: [], seq: 0,
+      onAirId: '', dayStamp: t, dateModal: null, pushed: false
+    };
+    c.el.appendChild(el);
+    el.addEventListener('click', onProgramsClick);
+    if (ui.pushLayer) { ui.pushLayer(closeProgramsPage); pl.pushed = true; }
+    renderProgramTabs();
+    loadProgramsDate(t);
+  }
+
+  function onProgramsClick(e) {
+    if (!pl) return;
+    const el = pl.el;
+    if (e.target.closest('[data-pl="back"]')) { closeProgramsPage(); return; }
+    if (e.target.closest('[data-pl="follow"]')) {
+      const on = FM.ytradio.toggleFollow(pl.c.id);
+      const btn = el.querySelector('[data-pl="follow"]');
+      if (btn) {
+        btn.classList.toggle('on', on);
+        btn.textContent = on ? '已关注' : '关注';
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      if (ctx && String(ctx.id) === String(pl.c.id)) applyFollow();
+      ui.toast(on ? '已关注 ' + (pl.c.station.title || '') : '已取消关注 ' + (pl.c.station.title || ''));
+      return;
+    }
+    if (e.target.closest('[data-pl="date"]')) { openDatePicker(); return; }
+    if (e.target.closest('[data-pl="retry"]')) { loadProgramsDate(pl.date, true); return; }
+    const tab = e.target.closest('[data-pl-date]');
+    if (tab) {
+      const d = tab.dataset.plDate;
+      if (d && d !== pl.date) loadProgramsDate(d);
+      return;
+    }
+    const card = e.target.closest('[data-pl-i]');
+    if (!card) return;
+    const p = pl.list[Number(card.dataset.plI)];
+    if (!p) return;
+    const now = Date.now();
+    const onAir = pl.date === dateStr(0) && now >= p.start && now < p.end;
+    const past = p.end <= now;
+    if (!onAir && p.start > now) { ui.toast('该节目尚未播出', 'warn'); return; }
+    if (!onAir && past && !p.url) { ui.toast('该节目暂无回听', 'warn'); return; }
+    closeProgramsPage();
+    if (!ctx || ctx.dead) return;
+    playRow(p);
+  }
+
+  function openDatePicker() {
+    if (!pl || !ui.openModal) return;
+    const cur = parseYmd(pl.date);
+    const sel = { y: cur.getFullYear(), m: cur.getMonth() + 1, d: cur.getDate() };
+    const wrap = U.el('div', { class: 'rpp-dp' });
+    wrap.innerHTML =
+      '<div class="rpp-dp-head">' +
+        '<span class="rpp-dp-title">日期选择</span>' +
+        '<button type="button" class="rpp-dp-today" data-dp="today">回到今天</button>' +
+      '</div>' +
+      '<div class="rpp-dp-wheel">' +
+        '<div class="rpp-dp-col" data-col="y"></div>' +
+        '<div class="rpp-dp-col" data-col="m"></div>' +
+        '<div class="rpp-dp-col" data-col="d"></div>' +
+      '</div>' +
+      '<div class="rpp-dp-foot">' +
+        '<button type="button" class="rpp-dp-btn cancel" data-dp="cancel">取消</button>' +
+        '<button type="button" class="rpp-dp-btn ok" data-dp="ok">确认</button>' +
+      '</div>';
+    let modal = null;
+    modal = ui.openModal({
+      title: '', body: wrap, cls: 'rpp-dp-modal', maskCls: 'rpp-dp-mask', actions: [],
+      onClose: function () { if (pl && pl.dateModal === modal) pl.dateModal = null; }
+    });
+    if (pl) pl.dateModal = modal;
+
+    const colY = wrap.querySelector('[data-col="y"]');
+    const colM = wrap.querySelector('[data-col="m"]');
+    let colD = wrap.querySelector('[data-col="d"]');
+
+    function rowH(col) {
+      const f = col.firstElementChild;
+      return f ? (f.getBoundingClientRect().height || 40) : 40;
+    }
+    function selIdx(col) {
+      if (!col || !col.children.length) return 0;
+      return Math.max(0, Math.min(col.children.length - 1, Math.round(col.scrollTop / rowH(col))));
+    }
+    function buildCol(col, labels, selIndex, onChange) {
+      col.innerHTML = labels.map(function (lb, i) {
+        return '<div class="rpp-dp-item' + (i === selIndex ? ' on' : '') + '">' + esc(lb) + '</div>';
+      }).join('');
+      let curIdx = selIndex;
+      let timer = 0;
+      function mark(idx) {
+        curIdx = idx;
+        const kids = col.children;
+        for (let i = 0; i < kids.length; i++) kids[i].classList.toggle('on', i === idx);
+      }
+      col.addEventListener('scroll', function () {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () {
+          if (!col.isConnected) return;
+          const idx = selIdx(col);
+          if (idx !== curIdx) { mark(idx); if (onChange) onChange(idx); }
+        }, 90);
+      }, { passive: true });
+      col.addEventListener('click', function (e) {
+        const it = e.target.closest('.rpp-dp-item');
+        if (!it) return;
+        const idx = Array.prototype.indexOf.call(col.children, it);
+        if (idx >= 0 && idx !== curIdx) {
+          mark(idx);
+          col.scrollTop = idx * rowH(col);
+          if (onChange) onChange(idx);
+        }
+      });
+      /* 同步定位到选中项（rowH 已触发布局）：避免 rAF 前点「确认」读到 scrollTop=0 */
+      col.scrollTop = selIndex * rowH(col);
+    }
+
+    buildCol(colY, [sel.y + '年'], 0, null);
+    const monthLabels = [];
+    for (let m = 1; m <= 12; m++) monthLabels.push(m + '月');
+    buildCol(colM, monthLabels, sel.m - 1, function (idx) {
+      const m = idx + 1;
+      if (m === sel.m) return;
+      sel.m = m;
+      rebuildDay();
+    });
+    function rebuildDay() {
+      const n = daysOfMonth(sel.y, sel.m);
+      if (sel.d > n) sel.d = n;
+      const labels = [];
+      for (let d = 1; d <= n; d++) labels.push(d + '日');
+      /* 每次重建都换一个新节点，避免在同一节点上反复叠加 scroll/click 监听器 */
+      const fresh = document.createElement('div');
+      fresh.className = 'rpp-dp-col';
+      fresh.setAttribute('data-col', 'd');
+      if (colD && colD.parentNode) colD.parentNode.replaceChild(fresh, colD);
+      colD = fresh;
+      buildCol(colD, labels, sel.d - 1, function (idx) { sel.d = idx + 1; });
+    }
+    rebuildDay();
+
+    function applyDate(date) {
+      try { if (modal) modal.close(); } catch (e) {}
+      if (!pl) return;
+      /* 选中的日期放到标签行第三位，与默认「今天」窗口位置一致 */
+      pl.winStart = addDaysYmd(date, -2);
+      loadProgramsDate(date);
+    }
+
+    wrap.addEventListener('click', function (e) {
+      if (e.target.closest('[data-dp="cancel"]')) { modal.close(); return; }
+      if (e.target.closest('[data-dp="today"]')) { applyDate(dateStr(0)); return; }
+      if (e.target.closest('[data-dp="ok"]')) {
+        const y = sel.y;
+        const m = selIdx(colM) + 1;
+        const d = Math.min(selIdx(colD) + 1, daysOfMonth(y, m));
+        applyDate(y + '-' + pad2(m) + '-' + pad2(d));
+      }
+    });
+  }
+
   function bind(c, wrap) {
     wrap.addEventListener('click', function (e) {
       /* 点空白处收起音量/模式浮层 */
@@ -1069,12 +1560,12 @@
           return;
         }
         if (kind === 'programs') {
-          /* 手机端节目单改为浮层弹层（页面本身不滚动、不内嵌长列表）；桌面端仍滚到右栏节目单 */
-          if (ui.openPrograms) ui.openPrograms(c.station);
-          else scrollToPrograms();
+          /* 全屏节目单页（设计稿：时间轴 + 日期选择），不再弹底部半屏节目单 */
+          openProgramsPage();
           return;
         }
-        if (kind === 'switch' || kind === 'back-list') { ui.go('#/radio'); return; }
+        if (kind === 'switch') { openSwitchSheet(); return; }
+        if (kind === 'back-list') { ui.go('#/radio'); return; }
         if (kind === 'retry-list') { loadDay(c, c.dayOff, { force: true }); return; }
         if (kind === 'retry-station') {
           c.el.innerHTML = pageHtml(c.station);
@@ -1098,6 +1589,8 @@
         return;
       }
       if (e.target.closest('#rppPlay')) { togglePlay(); return; }
+      if (e.target.closest('#rppBack30')) { jumpBackBy(-30); return; }
+      if (e.target.closest('#rppFwd30')) { jumpBackBy(30); return; }
       if (e.target.closest('#rppPrev')) {
         if (!e.currentTarget.querySelector('#rppPrev').disabled) step(-1);
         return;
@@ -1134,7 +1627,7 @@
           { label: '分享电台', icon: 'share', onClick: function () { closeUtil(); shareStation(); } },
           { label: '回到直播', icon: 'radio', onClick: function () { closeUtil(); startLiveFromPage({ fresh: true }); } },
           { sep: true },
-          { label: '换台', icon: 'swap', onClick: function () { closeUtil(); ui.go('#/radio'); } }
+          { label: '换台', icon: 'swap', onClick: function () { closeUtil(); openSwitchSheet(); } }
         );
         ui.openMenu(anchor, items);
         return;
@@ -1335,6 +1828,8 @@
   function teardown() {
     const c = ctx;
     ctx = null;
+    if (pl) closeProgramsPage();
+    if (switchModal) { const sm = switchModal; switchModal = null; try { sm.close(); } catch (e) {} }
     if (!c) return;
     c.dead = true;
     if (c.tick) { clearInterval(c.tick); c.tick = 0; }
@@ -1388,7 +1883,7 @@
 
   FM.radiopage = {
     configure, mount, teardown, openStation, stationHash, titleFor,
-    playLive, playBack, step, scrollToPrograms,
+    playLive, playBack, step, scrollToPrograms, openProgramsPage,
     syncTrack, syncState, syncTime, syncVolume, syncLoop, syncSleep, syncLoading, stop,
     stationOfTrack, isMountedFor, activeStationId
   };

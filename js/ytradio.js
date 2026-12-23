@@ -199,10 +199,10 @@
   function recent() {
     try { return FM.store.read('radioRecent') || []; } catch (e) { return []; }
   }
-  function pushRecent(st) {
+  function pushRecent(st, progName) {
     try {
       const list = recent().filter(function (r) { return r.id !== st.id; });
-      list.unshift({ id: st.id, title: st.title, sub: st.sub || '', image: st.image || '', province: st.province || '', t: Date.now() });
+      list.unshift({ id: st.id, title: st.title, sub: progName || st.sub || '', image: st.image || '', province: st.province || '', t: Date.now() });
       FM.store.write('radioRecent', list.slice(0, 20));
     } catch (e) {}
   }
