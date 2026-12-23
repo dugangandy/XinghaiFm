@@ -294,7 +294,7 @@
           '</div>' +
           '<div class="rpp-progress" id="rppProgress">' +
             '<div class="rpp-progress-row">' +
-              '<button type="button" class="rpp-skip" id="rppBack30" title="后退 30 秒" aria-label="后退 30 秒">' + icon('back30') + '</button>' +
+              '<button type="button" class="rpp-skip" id="rppBack15" title="后退 15 秒" aria-label="后退 15 秒">' + icon('back15') + '</button>' +
               '<div class="rpp-scrub live" id="rppScrub" role="slider" aria-label="播放进度" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
                 '<div class="rpp-track" aria-hidden="true">' +
                   '<i class="rpp-wave-bg"></i>' +
@@ -882,8 +882,8 @@
     return true;
   }
 
-  /* 回听快进 / 快退：直播没有可拖的媒体时间轴，不响应 */
-  function jumpBackBy(dt) {
+  /* 回听快退 15 秒 / 快进 30 秒：直播没有可拖的媒体时间轴，不响应 */
+  function jumpRadioBy(dt) {
     if (!ctx || ctx.dead) return;
     const t = P.current;
     if (!isActive(ctx) || !t || !t.radio || t.live) return;
@@ -1589,8 +1589,8 @@
         return;
       }
       if (e.target.closest('#rppPlay')) { togglePlay(); return; }
-      if (e.target.closest('#rppBack30')) { jumpBackBy(-30); return; }
-      if (e.target.closest('#rppFwd30')) { jumpBackBy(30); return; }
+      if (e.target.closest('#rppBack15')) { jumpRadioBy(-15); return; }
+      if (e.target.closest('#rppFwd30')) { jumpRadioBy(30); return; }
       if (e.target.closest('#rppPrev')) {
         if (!e.currentTarget.querySelector('#rppPrev').disabled) step(-1);
         return;

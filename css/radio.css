@@ -199,7 +199,7 @@
 .rpp-livecard.is-live .rpp-live-btn{color:#9ff3ff;background:rgba(34,211,238,.12);border-color:rgba(84,215,235,.28)}
 .rpp-livecard.is-back .rpp-live-btn{color:#04182f;background:#fff;border-color:transparent}
 
-/* ── 进度条：动态波浪曲线（直播 / 回放共用）；回听两侧带 ±30 秒 ── */
+/* ── 进度条：动态波浪曲线（直播 / 回放共用）；回听两侧带后退 15 秒 / 前进 30 秒 ── */
 .rpp-progress{width:100%;margin-top:17px}
 .rpp-progress-row{
   display:grid;width:100%;align-items:center;
@@ -209,18 +209,18 @@
 .rpp-progress.is-back .rpp-progress-row{
   grid-template-columns:auto minmax(0,1fr) auto;
   grid-template-areas:"back bar fwd" ". times .";
-  column-gap:clamp(6px,2vw,10px);
+  column-gap:clamp(8px,2.4vw,10px);
 }
 .rpp-skip{
-  display:none;align-items:center;justify-content:center;width:34px;height:34px;padding:0;
+  display:none;align-items:center;justify-content:center;width:30px;height:30px;padding:0;
   border:0;border-radius:50%;background:transparent;color:rgba(232,243,255,.84);cursor:pointer;
   -webkit-tap-highlight-color:transparent;
   transition:background .18s var(--ease),color .18s var(--ease),transform .18s var(--ease);
 }
 .rpp-progress.is-back .rpp-skip{display:inline-flex}
-#rppBack30{grid-area:back}
+#rppBack15{grid-area:back}
 #rppFwd30{grid-area:fwd}
-.rpp-skip .i{width:27px;height:27px}
+.rpp-skip .i{width:28px;height:28px}
 .rpp-skip:hover{background:rgba(255,255,255,.07)}
 .rpp-skip:active{transform:scale(.9);background:rgba(255,255,255,.1)}
 .rpp-scrub{
@@ -229,7 +229,7 @@
 }
 .rpp-scrub.seekable{cursor:pointer;touch-action:none}
 .rpp-scrub.live{cursor:default}
-.rpp-track{position:relative;width:100%;height:20px}
+.rpp-track{position:relative;width:100%;height:20px;overflow:hidden;border-radius:99px}
 .rpp-wave-bg,.rpp-wave-fg i{
   position:absolute;left:0;top:0;height:100%;width:calc(100% + 40px);
   background-color:currentColor;
@@ -251,7 +251,7 @@
   .rpp-wave-bg,.rpp-wave-fg i{animation:none}
 }
 .rpp-knob{
-  position:absolute;left:var(--p);top:50%;width:9px;height:9px;border-radius:50%;
+  position:absolute;left:clamp(4px,var(--p),calc(100% - 4px));top:50%;width:9px;height:9px;border-radius:50%;
   background:#fff;transform:translate(-50%,-50%);pointer-events:none;
   box-shadow:0 0 0 4px rgba(255,255,255,.13),0 0 10px rgba(120,215,255,.5);
 }
@@ -549,8 +549,8 @@
   /* 进度条 */
   .rpp-progress{margin-top:clamp(10px,2vh,18px)}
   .rpp-scrub{height:28px}
-  .rpp-skip{width:clamp(30px,8.4vw,36px);height:clamp(30px,8.4vw,36px)}
-  .rpp-skip .i{width:clamp(24px,6.6vw,28px);height:clamp(24px,6.6vw,28px)}
+  .rpp-skip{width:30px;height:30px}
+  .rpp-skip .i{width:28px;height:28px}
   .rpp-tip{height:20px;padding:0 8px;font-size:10.5px;top:-10px}
   .rpp-times{margin-top:3px;font-size:clamp(10.5px,2.6vw,12px);color:rgba(176,202,236,.62)}
   .rpp-progress.is-back .rpp-times{margin-top:1px}
