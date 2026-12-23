@@ -783,3 +783,78 @@ body.app-fs .vstage{
   .radio-prov-item{font-size:13px;padding:9px 6px}
   .radio-group-head{font-size:14px}
 }
+
+/* ── 浅色主题下的全屏播放器（有声书 / 电台旧弹层 / 视频）保持深色 ──
+   安卓壳「外观」切到浅色时会往 <head> 注入 #fmAndroidTheme（:root 变量 + .sheet/.queue-panel
+   等浅色覆盖，见 MainActivity.applyWebTheme）。全屏播放页仍要和深色主题一致，这里用更高优先级
+   把 .sheet 子树整体还原成深色；其余页面继续沿用壳注入的浅色变量，互不影响。 */
+html.fm-light .sheet{
+  --bg:#05070e;
+  --bg-2:#080b14;
+  --panel:rgba(15,20,34,.62);
+  --panel-2:rgba(255,255,255,.035);
+  --panel-3:rgba(255,255,255,.06);
+  --line:rgba(255,255,255,.075);
+  --line-2:rgba(255,255,255,.12);
+  --txt:#e9eefb;
+  --txt-2:#aab4cb;
+  --dim:#7a869e;
+  --dim-2:#59637a;
+  --cyan:#22d3ee;
+  --violet:#a855f7;
+  --pink:#f472b6;
+  --lime:#5eead4;
+  --accent-ink:#22d3ee;
+  --accent-ink:color-mix(in srgb, var(--cyan) 32%, var(--txt));
+  --danger-ink:#ff8a65;
+  --danger-ink:color-mix(in srgb, #ff3b47 55%, var(--txt));
+  --ok-ink:#7ef7d0;
+  --ok-ink:color-mix(in srgb, #10b981 55%, var(--txt));
+  --warn-ink:#ffd166;
+  --warn-ink:color-mix(in srgb, #f59e0b 58%, var(--txt));
+  --bad-ink:#ff8095;
+  --bad-ink:color-mix(in srgb, #ef4444 55%, var(--txt));
+  --grad:linear-gradient(120deg,#22d3ee 0%,#8b5cf6 52%,#f472b6 100%);
+  --grad-soft:linear-gradient(120deg,rgba(34,211,238,.18),rgba(168,85,247,.18));
+  --glow-cyan:0 0 32px -8px rgba(34,211,238,.65);
+  --shadow-1:0 10px 30px -12px rgba(0,0,0,.7);
+  --shadow-2:0 26px 60px -28px rgba(0,0,0,.9);
+  color:#e9eefb;
+  color-scheme:dark;
+  background:radial-gradient(1200px 800px at 50% 110%,#0b1424,#05070e 62%) !important;
+}
+html.fm-light .sheet .queue-panel{background:rgba(8,11,20,.92) !important}
+html.fm-light .sheet .icon-btn{color:var(--txt-2)}
+html.fm-light .sheet .icon-btn:hover{background:var(--panel-3)}
+html.fm-light .sheet .icon-btn:not(.on):hover{color:var(--txt)}
+html.fm-light .sheet .icon-btn.is-disabled:hover,
+html.fm-light .sheet .icon-btn:disabled:hover{color:var(--txt-2);background:transparent}
+html.fm-light .sheet .icon-btn.on{color:var(--accent-ink)}
+html.fm-light .sheet .sheet-actions .icon-btn.on{color:var(--pink)}
+html.fm-light .sheet .sheet-controls .icon-btn.sm-only.on{color:var(--accent-ink)}
+html.fm-light .sheet .ac-fav.on{color:var(--pink)}
+html.fm-light .sheet .v-btn{color:#eaf6ff}
+html.fm-light .sheet .chip{color:var(--txt-2);background:var(--panel-2);border-color:var(--line)}
+html.fm-light .sheet .rate-chip{color:var(--txt)}
+html.fm-light .sheet .chip b{color:var(--txt)}
+html.fm-light .sheet .chip:hover{color:var(--txt);border-color:var(--line-2);background:var(--panel-3)}
+html.fm-light .sheet .chip.on{color:#04070d;background:var(--grad);border-color:transparent}
+html.fm-light .sheet .chip.on b{color:inherit}
+html.fm-light .sheet .sheet-meta p{color:var(--dim)}
+html.fm-light .sheet .sheet-scrub-row .tnum{color:var(--dim)}
+html.fm-light .sheet .sheet-scrub-row .tnum.cur{color:var(--txt-2)}
+html.fm-light .sheet .fav-tag{color:#f8cf8a;background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.34)}
+html.fm-light .sheet .scrub-tip{background:rgba(10,14,24,.95);color:#fff}
+html.fm-light .sheet .vol-pop{background:rgba(10,14,24,.94);box-shadow:0 20px 44px -22px #000,0 0 0 1px rgba(255,255,255,.04) inset}
+html.fm-light .sheet #shScrub .scrub-track{background:var(--line-2) !important}
+html.fm-light .sheet #shScrub .scrub-buf{background:var(--line-2) !important}
+html.fm-light .sheet #shScrub .scrub-fill{background:linear-gradient(90deg,#22d3ee,#8b5cf6 70%,#f472b6) !important}
+html.fm-light .sheet .q-item.on{color:var(--txt)}
+@media (max-width:760px), (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  html.fm-light .sheet{background:radial-gradient(120% 80% at 50% 0%,#0c1526,#05070e 70%) !important}
+  html.fm-light .sheet .queue-panel{background:linear-gradient(180deg,rgba(11,15,26,.985),rgba(6,9,16,.995)) !important}
+  html.fm-light .sheet .queue-panel::before{background:rgba(255,255,255,.28) !important}
+  html.fm-light .sheet #shScrub .scrub-track{background:rgba(255,255,255,.15) !important}
+  html.fm-light .sheet #shScrub .scrub-buf{background:rgba(255,255,255,.22) !important}
+  html.fm-light .sheet #shScrub .scrub-fill{background:linear-gradient(90deg,rgba(255,255,255,.72),#fff) !important}
+}
