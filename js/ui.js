@@ -2601,11 +2601,11 @@
   /* 子路由保留字（与电台数字 id 不冲突）：#/radio/local|news|traffic|music|browse */
   const RADIO_SUB_TITLES = { local: '本地台', news: '新闻台', traffic: '交通台', music: '音乐台', browse: '全部地方台' };
   const RADIO_CATS = [
-    { key: 'local', label: '本地台', ic: 'locate', c: '#f5b942' },
-    { key: 'news', label: '新闻台', ic: 'news', c: '#f97316' },
-    { key: 'traffic', label: '交通台', ic: 'car', c: '#22c55e' },
-    { key: 'music', label: '音乐台', ic: 'music', c: '#38bdf8' },
-    { key: 'browse', label: '全部电台', ic: 'radio', c: '#f472b6' }
+    { key: 'local', label: '本地台', ic: 'cat-local', bg: '#fdf2d0' },
+    { key: 'news', label: '新闻台', ic: 'cat-news', bg: '#fdefe2' },
+    { key: 'traffic', label: '交通台', ic: 'cat-traffic', bg: '#e9fbee' },
+    { key: 'music', label: '音乐台', ic: 'cat-music', bg: '#d9eefd' },
+    { key: 'browse', label: '全部电台', ic: 'cat-radio', bg: '#fceee9' }
   ];
   /* 省份 → 拼音首字母（固定 31 省，全部地方台浏览页分组用） */
   const PROV_INITIAL = {
@@ -2720,7 +2720,7 @@
     }
     function catsHtml() {
       return '<div class="radio-cats">' + RADIO_CATS.map(function (it) {
-        return '<button type="button" class="radio-cat-item" data-cat="' + it.key + '" style="--c:' + it.c + '">' +
+        return '<button type="button" class="radio-cat-item" data-cat="' + it.key + '" style="--bg:' + it.bg + '">' +
           '<span class="radio-cat-ic">' + icon(it.ic) + '</span>' +
           '<span class="radio-cat-label">' + esc(it.label) + '</span></button>';
       }).join('') + '</div>';

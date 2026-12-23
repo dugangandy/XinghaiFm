@@ -1718,8 +1718,8 @@ body.radio-list-route .search{display:none !important}
 .radio-cats{display:flex;gap:6px;padding:6px 2px 14px}
 .radio-cat-item{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 2px;border:0;background:none;color:var(--txt-2);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:color .18s var(--ease),transform .18s var(--ease)}
 .radio-cat-item:active{transform:scale(.96)}
-.radio-cat-ic{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;color:var(--c,var(--cyan));background:color-mix(in srgb,var(--c,#22d3ee) 18%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c,#22d3ee) 32%,transparent)}
-.radio-cat-ic .i{width:26px;height:26px}
+.radio-cat-ic{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;background:var(--bg,#eef2f7)}
+.radio-cat-ic .i{width:100%;height:100%}
 .radio-cat-label{font-size:13px;font-weight:600;color:var(--txt-2);white-space:nowrap}
 .radio-cat-item:hover .radio-cat-label{color:var(--txt)}
 .radio-hot-head{padding:2px 6px 10px;font-size:16px;font-weight:800;color:var(--txt);letter-spacing:.01em}

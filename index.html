@@ -80,6 +80,76 @@
   <symbol id="i-car" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 16.5h14"/><path d="M6.5 16.5v-3.2l1.5-4.1a2 2 0 0 1 1.9-1.3h4.2a2 2 0 0 1 1.9 1.3l1.5 4.1v3.2"/><path d="M6.5 13.3h11"/><circle cx="9" cy="16.8" r="1.3"/><circle cx="15" cy="16.8" r="1.3"/></symbol>
   <symbol id="i-news" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><path d="M7.5 9h6M7.5 12h9M7.5 15h5"/></symbol>
   <symbol id="i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.2V6.2l9-2v11.3"/><circle cx="6.4" cy="17.4" r="2.6"/><circle cx="15.4" cy="15.5" r="2.6"/></symbol>
+  <!-- 地方台分类图标（参考云听）：彩色渐变填充，底圆颜色由 .radio-cat-ic 的 --bg 提供 -->
+  <symbol id="i-cat-local" viewBox="0 0 32 32">
+    <defs>
+      <linearGradient id="i-cat-local-g" x1="0" y1="0" x2="0.35" y2="1">
+        <stop offset="0" stop-color="#ffd04e"/>
+        <stop offset="1" stop-color="#f5a31f"/>
+      </linearGradient>
+    </defs>
+    <ellipse cx="16" cy="21.9" rx="10.1" ry="3.1" fill="none" stroke="url(#i-cat-local-g)" stroke-width="1.7"/>
+    <path d="M16 6.35c-3.2 0-5.75 2.6-5.75 5.75 0 4.25 5.75 10 5.75 10s5.75-5.75 5.75-10c0-3.15-2.55-5.75-5.75-5.75z" fill="url(#i-cat-local-g)"/>
+    <circle cx="16" cy="12" r="2.5" fill="#fdf2d0"/>
+  </symbol>
+  <symbol id="i-cat-news" viewBox="0 0 32 32">
+    <defs>
+      <linearGradient id="i-cat-news-g" x1="0" y1="0" x2="0.3" y2="1">
+        <stop offset="0" stop-color="#fca85c"/>
+        <stop offset="1" stop-color="#f06a24"/>
+      </linearGradient>
+    </defs>
+    <path d="M13.4 8.3Q13.4 7 14.7 7h7.5Q24 7 24 8.8v14.9q0 1.8-1.8 1.8H9.8Q8 25.5 8 23.7v-10.3q0-.9.9-.9h4.1q.4 0 .4-.4z" fill="url(#i-cat-news-g)"/>
+    <path d="M9.8 11.45 12.1 7.9V11.45Z" fill="url(#i-cat-news-g)" stroke="url(#i-cat-news-g)" stroke-width=".7" stroke-linejoin="round"/>
+    <text x="16.2" y="15.4" font-size="3.1" font-weight="800" font-family="Arial,Helvetica,sans-serif" text-anchor="middle" letter-spacing=".25" fill="#ffe5cf" opacity=".82">NEWS</text>
+    <rect x="10.8" y="17.7" width="10.4" height="1.15" rx=".575" fill="#ffede0"/>
+    <rect x="10.8" y="20.8" width="10.4" height="1.15" rx=".575" fill="#ffede0"/>
+  </symbol>
+  <symbol id="i-cat-traffic" viewBox="0 0 32 32">
+    <defs>
+      <linearGradient id="i-cat-traffic-g" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#b8ee92"/>
+        <stop offset="1" stop-color="#5ac637"/>
+      </linearGradient>
+      <linearGradient id="i-cat-traffic-d" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#9fe177"/>
+        <stop offset="1" stop-color="#56c334"/>
+      </linearGradient>
+    </defs>
+    <path d="M9.3 7h3q1 0 .85 1L11.25 23.4q-.15.95-1.15.95H6.75q-1 0-.85-.95L8.05 8q.2-1 1.25-1z" fill="url(#i-cat-traffic-g)"/>
+    <path d="M19.7 7h3q1.05 0 1.25 1l2.15 15.4q.15.95-.85.95h-3.35q-1 0-1.15-.95L18.85 8q-.15-1 .85-1z" fill="url(#i-cat-traffic-g)"/>
+    <path d="M15.35 7h1.3q.3 0 .28.3l-.3 1.6q-.03.2-.24.2h-.78q-.2 0-.23-.2l-.3-1.6q-.03-.3.27-.3z" fill="url(#i-cat-traffic-d)"/>
+    <path d="M15.05 11.1h1.9q.3 0 .26.3l-.45 4.1q-.03.25-.28.25h-.96q-.25 0-.28-.25l-.45-4.1q-.04-.3.26-.3z" fill="url(#i-cat-traffic-d)"/>
+    <path d="M14.75 18.2h2.5q.32 0 .27.32l-.65 5.35q-.04.28-.32.28h-1.1q-.28 0-.32-.28l-.65-5.35q-.05-.32.27-.32z" fill="url(#i-cat-traffic-d)"/>
+  </symbol>
+  <symbol id="i-cat-music" viewBox="0 0 32 32">
+    <defs>
+      <linearGradient id="i-cat-music-g" x1="0" y1="0" x2="0.2" y2="1">
+        <stop offset="0" stop-color="#8fd9fc"/>
+        <stop offset="1" stop-color="#39a9ef"/>
+      </linearGradient>
+    </defs>
+    <path d="M10.65 10.4 23 6.8v2.75L10.65 13.2z" fill="url(#i-cat-music-g)"/>
+    <rect x="10.7" y="10" width="1.95" height="10.6" rx=".3" fill="url(#i-cat-music-g)"/>
+    <rect x="21.05" y="6.9" width="1.95" height="11.6" rx=".3" fill="url(#i-cat-music-g)"/>
+    <ellipse cx="11" cy="21.5" rx="3.75" ry="3.15" transform="rotate(-20 11 21.5)" fill="url(#i-cat-music-g)"/>
+    <ellipse cx="20.85" cy="19.95" rx="3.75" ry="3.15" transform="rotate(-20 20.85 19.95)" fill="url(#i-cat-music-g)"/>
+  </symbol>
+  <symbol id="i-cat-radio" viewBox="0 0 32 32">
+    <defs>
+      <linearGradient id="i-cat-radio-g" x1="0" y1="0" x2="0.4" y2="1">
+        <stop offset="0" stop-color="#fb9c8e"/>
+        <stop offset="1" stop-color="#f05d50"/>
+      </linearGradient>
+    </defs>
+    <path d="M9.4 11.4 12.2 7.7" fill="none" stroke="url(#i-cat-radio-g)" stroke-width="1.9" stroke-linecap="round"/>
+    <rect x="7" y="11.4" width="18" height="13.4" rx="1.9" fill="url(#i-cat-radio-g)"/>
+    <rect x="9.6" y="13.6" width="5.3" height="7.9" rx="1.5" fill="#fff2ea"/>
+    <rect x="17.1" y="15.25" width="5.7" height="1.15" rx=".575" fill="#fff2ea" opacity=".78"/>
+    <rect x="17.1" y="17.35" width="5.7" height="1.15" rx=".575" fill="#fff2ea" opacity=".78"/>
+    <rect x="17.1" y="19.45" width="5.7" height="1.15" rx=".575" fill="#fff2ea" opacity=".78"/>
+    <rect x="10.1" y="22.8" width="11.9" height=".9" rx=".45" fill="#fff2ea" opacity=".5"/>
+  </symbol>
   <symbol id="i-meal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4v6.2a2.3 2.3 0 0 0 4.6 0V4"/><path d="M9.8 4v16"/><path d="M16.6 4c-1.1 1.7-1.7 3.9-1.7 6.4 0 1.8.7 3.1 1.7 3.7V20"/></symbol>
   <symbol id="i-pip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.2"/><rect x="12.2" y="11.6" width="6.6" height="5.6" rx="1.2" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-cinema" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.6" y="5.4" width="18.8" height="13.2" rx="2"/><path d="M7 8.6v6.8M17 8.6v6.8"/></symbol>
