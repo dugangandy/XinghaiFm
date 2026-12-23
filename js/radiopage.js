@@ -28,6 +28,7 @@
   };
   let ctx = null;        // 当前挂载的电台播放页
   let autoId = '';       // 从电台列表点进来时要自动起播的电台
+  let autoFresh = false; // 自动起播时是否强制重取线路（热播/分类榜来自 1h 缓存，playUrl key 可能过期）
   let playSeq = 0;       // 连点 / 连续切台时只让最后一次起播生效
   let switchModal = null; // 换台弹层（我的关注 / 最近收听）
   let pl = null;          // 全屏节目单页 { el, date, winStart, list, seq, dateModal, pushed }
@@ -1774,11 +1775,13 @@
     applyVolume(P.volume, P.muted);
     applyLoop(P.loop);
     const auto = !!c.auto;
+    const fresh = auto ? autoFresh : false;
+    autoFresh = false;
     c.auto = false;
     await loadDay(c, c.dayOff, { noAttach: true });
     if (c.dead) return;
     if (auto) {
-      await startLiveFromPage({ fresh: false });
+      await startLiveFromPage({ fresh: fresh });
     } else {
       attachCurrentToQueue(c);
       sync(c);
@@ -1847,8 +1850,8 @@
     /* 已经在同一台的播放页（例如从节目单弹层点选回听）：不重复导航，避免整页重渲染。
        放在设置 autoId 之前，避免同页调用把待自动起播的台号留在那里 */
     if (isMountedFor(st.id) && location.hash === stationHash(st.id)) return;
-    if (o.autoplay) autoId = String(st.id);
-    else if (!o.keepAuto) autoId = '';
+    if (o.autoplay) { autoId = String(st.id); autoFresh = !!o.fresh; }
+    else if (!o.keepAuto) { autoId = ''; autoFresh = false; }
     ui.go(stationHash(st.id));
   }
   function titleFor(id) {

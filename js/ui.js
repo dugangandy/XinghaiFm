@@ -1362,8 +1362,10 @@
     if (!refs || !refs.tbBack) return;
     const meMode = state.view === 'me' && !state.q;
     document.body.classList.toggle('me-route', meMode);
-    /* 电台播放页：手机端顶栏只留返回 + 电台名，底栏/顶栏融入设计稿的深海军蓝 */
-    const radioStation = state.view === 'radio' && !!state.radioId && !state.q;
+    /* 电台播放页：手机端顶栏只留返回 + 电台名，底栏/顶栏融入设计稿的深海军蓝。
+       地方台子页（本地台/新闻台/交通台/音乐台/全部地方台）走普通子页顶栏（返回 + 标题），不算电台播放页 */
+    const radioSubTitle = (state.view === 'radio' && RADIO_SUB_TITLES[state.radioId]) ? RADIO_SUB_TITLES[state.radioId] : '';
+    const radioStation = state.view === 'radio' && !!state.radioId && !radioSubTitle && !state.q;
     document.body.classList.toggle('radio-route', radioStation);
     /* 广播列表页：顶栏不显示品牌 logo 与搜索框，让「中央台 / 地方台」成为页面最顶部的入口 */
     const radioList = state.view === 'radio' && !state.radioId && !state.q;
@@ -1376,7 +1378,9 @@
     if (refs.btnSettings) refs.btnSettings.hidden = isPhone() || meMode;
     /* 搜索态下一律按常规顶栏走：搜索框必须还在 */
     const cfg = (isPhone() && !state.q)
-      ? (radioStation ? { title: RP ? RP.titleFor(state.radioId) : '电台', search: false, settings: false } : PHONE_TOPBAR[state.view])
+      ? (radioStation ? { title: RP ? RP.titleFor(state.radioId) : '电台', search: false, settings: false }
+        : radioSubTitle ? { title: radioSubTitle, search: false, settings: false }
+        : PHONE_TOPBAR[state.view])
       : null;
     if (refs.topbar) {
       refs.topbar.classList.toggle('tb-no-search', !!(cfg && cfg.search === false));
@@ -1513,7 +1517,7 @@
     else if (state.view === 'albumManage') node = viewAlbumManage();
     else if (state.view === 'audiobook') node = viewKind('audio');
     else if (state.view === 'video') node = viewKind('video');
-    else if (state.view === 'radio') node = state.radioId ? RP.mount(state.radioId) : viewRadio();
+    else if (state.view === 'radio') node = renderRadioRoute(state.radioId);
     else if (state.view === 'hot') node = viewHot();
     else if (state.view === 'me') node = viewMe();
     else node = viewHome();
@@ -2594,94 +2598,173 @@
     return true;
   }
 
+  /* ── 地方台重构（参考云听）：分类图标行 + 热播榜首页 + 分类/本地/全部地方台子页 ── */
+  /* 子路由保留字（与电台数字 id 不冲突）：#/radio/local|news|traffic|music|browse */
+  const RADIO_SUB_TITLES = { local: '本地台', news: '新闻台', traffic: '交通台', music: '音乐台', browse: '全部地方台' };
+  const RADIO_CATS = [
+    { key: 'local', label: '本地台', ic: 'locate', c: '#f5b942' },
+    { key: 'news', label: '新闻台', ic: 'news', c: '#f97316' },
+    { key: 'traffic', label: '交通台', ic: 'car', c: '#22c55e' },
+    { key: 'music', label: '音乐台', ic: 'music', c: '#38bdf8' },
+    { key: 'browse', label: '全部电台', ic: 'radio', c: '#f472b6' }
+  ];
+  /* 省份 → 拼音首字母（固定 31 省，全部地方台浏览页分组用） */
+  const PROV_INITIAL = {
+    '安徽': 'A', '北京': 'B', '重庆': 'C', '福建': 'F', '甘肃': 'G', '广东': 'G', '广西': 'G', '贵州': 'G',
+    '海南': 'H', '河北': 'H', '河南': 'H', '黑龙江': 'H', '湖北': 'H', '湖南': 'H', '吉林': 'J', '江苏': 'J',
+    '江西': 'J', '辽宁': 'L', '内蒙古': 'M', '宁夏': 'N', '青海': 'Q', '山东': 'S', '山西': 'S', '陕西': 'S',
+    '上海': 'S', '四川': 'S', '天津': 'T', '西藏': 'X', '新疆': 'X', '新疆兵团': 'X', '云南': 'Y', '浙江': 'Z'
+  };
+  const RADIO_LOCAL_DEFAULT = '110000';
+  function radioLocalProv() { return String(FM.store.read('radio.localProv') || RADIO_LOCAL_DEFAULT); }
+  function radioLocalName() { return String(FM.store.read('radio.localProvName') || '北京'); }
+  function radioSetLocal(code, name) {
+    try {
+      FM.store.write('radio.localProv', String(code || RADIO_LOCAL_DEFAULT));
+      FM.store.write('radio.localProvName', String(name || ''));
+    } catch (e) {}
+  }
+  function provInitial(name) { return PROV_INITIAL[String(name || '')] || '#'; }
+
+  let radioProvCache = null;
+  async function radioProvinces() {
+    if (radioProvCache) return radioProvCache;
+    const raw = await FM.ytradio.provinces();
+    radioProvCache = (Array.isArray(raw) ? raw : []).map(function (p) {
+      if (!p) return null;
+      const code = String(p.provinceCode != null ? p.provinceCode : (p.code || ''));
+      const name = String(p.provinceName || p.name || '');
+      return code && code !== '0' && name ? { code: code, name: name, letter: provInitial(name) } : null;
+    }).filter(Boolean).sort(function (a, b) {
+      if (a.letter !== b.letter) return a.letter < b.letter ? -1 : 1;
+      return a.name.localeCompare(b.name, 'zh-Hans-CN');
+    });
+    return radioProvCache;
+  }
+
+  function radioRowHtml(st, i, playingId) {
+    return '<button type="button" class="radio-row' + (String(playingId) === String(st.id) ? ' playing' : '') + '"' +
+      ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '" data-rsid="' + esc(st.id) + '">' +
+      '<span class="radio-row-img">' +
+        (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</span>' +
+      '<span class="radio-row-meta">' +
+        '<span class="radio-row-name">' + esc(st.title) + '</span>' +
+        '<span class="radio-row-sub">' + esc(radioSubText(st)) + '</span>' +
+      '</span>' +
+      '<span class="radio-row-live">' + icon('radio') + '直播中</span>' +
+    '</button>';
+  }
+  /* fresh=true 时开播前强制重取一次线路（热播/分类榜来自 1h 聚合缓存，playUrl 的 key 可能过期）。
+     大列表（如新闻榜 400 条）分批 append，避免弱 WebView 一帧解析过多节点卡顿 */
+  const RADIO_ROW_CHUNK = 80;
+  function bindRadioRows(listEl, list, fresh) {
+    let shown = 0;
+    listEl.onclick = function (e) {
+      const row = e.target.closest('.radio-row');
+      if (!row) return;
+      const st = list[Number(row.dataset.i)];
+      if (!st) return;
+      RP.openStation(st, { autoplay: true, fresh: !!fresh });
+    };
+    if (!list.length) { listEl.innerHTML = ''; return; }
+    (function appendChunk() {
+      if (!listEl.isConnected) return;
+      const playing = (radioStationOf(FM.player.current) || {}).id || '';
+      const end = Math.min(list.length, shown + RADIO_ROW_CHUNK);
+      let html = '';
+      for (let i = shown; i < end; i++) html += radioRowHtml(list[i], i, playing);
+      if (shown === 0) listEl.innerHTML = html;
+      else listEl.insertAdjacentHTML('beforeend', html);
+      shown = end;
+      if (shown < list.length) setTimeout(appendChunk, 0);
+    })();
+  }
+  function radioErrHtml(msg, retryLabel) {
+    return '<div class="radio-loading">' + esc(msg) + ' <button class="chip r-retry">' + esc(retryLabel || '重试') + '</button></div>';
+  }
+  function wireRetry(rootEl, fn) {
+    const r = rootEl.querySelector('.r-retry');
+    if (r) r.onclick = fn;
+  }
+  /* 子页外壳：桌面端显示页内「返回 + 标题」，手机端由壳层顶栏承担（见 paintTopbar），CSS 隐藏 .radio-subhead */
+  function radioSubWrap(title) {
+    const wrap = U.el('div', { class: 'radio-view radio-subview' });
+    wrap.innerHTML =
+      '<div class="radio-subhead">' +
+        '<button type="button" class="radio-back" aria-label="返回">' + icon('chevron') + '</button>' +
+        '<h2 class="radio-subtitle">' + esc(title) + '</h2>' +
+      '</div>' +
+      '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
+    const back = wrap.querySelector('.radio-back');
+    if (back) back.onclick = function () { goBack(); };
+    return wrap;
+  }
+
   function viewRadio() {
     const wrap = U.el('div', { class: 'radio-view' });
     let scope = FM.store.read('radio.scope') || 'national';
-    let prov = FM.store.read('radio.province') || '110000';
     wrap.innerHTML =
       '<div class="radio-toolbar">' +
         '<div class="radio-tabs">' +
           '<button class="r-scope" data-scope="national">中央台</button>' +
           '<button class="r-scope" data-scope="local">地方台</button>' +
-          '<select class="radio-prov" hidden></select>' +
         '</div>' +
       '</div>' +
-      '<div class="radio-list-head"></div>' +
-      '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
-    const listEl = wrap.querySelector('.radio-list');
-    const headEl = wrap.querySelector('.radio-list-head');
-    const provSel = wrap.querySelector('.radio-prov');
-    let provReady = false;
-    let loadSeq = 0;   // 快速切分段/省份时，只让最后一次请求落屏
-
-    function updateHead() {
-      if (scope !== 'local') { headEl.textContent = '全部电台'; return; }
-      const opt = provSel.options && provSel.selectedIndex >= 0 ? provSel.options[provSel.selectedIndex] : null;
-      const name = opt ? String(opt.textContent || '').trim() : '';
-      headEl.textContent = name ? ('地方台 · ' + name) : '地方台';
-    }
+      '<div class="radio-panel"></div>';
+    const panelEl = wrap.querySelector('.radio-panel');
+    let loadSeq = 0;
 
     function paintTabs() {
       wrap.querySelectorAll('.r-scope').forEach(function (b) {
         b.classList.toggle('on', b.dataset.scope === scope);
       });
-      provSel.hidden = scope !== 'local';
-      updateHead();
-      if (scope === 'local' && !provReady) {
-        provReady = true;
-        FM.ytradio.provinces().then(function (list) {
-          provSel.innerHTML = (list || []).map(function (p) {
-            const code = String(p.provinceCode || p.code || '');
-            const name = String(p.provinceName || p.name || code);
-            return code && code !== '0'
-              ? '<option value="' + esc(code) + '"' + (code === prov ? ' selected' : '') + '>' + esc(name) + '</option>'
-              : '';
-          }).join('');
-          updateHead();
-        }).catch(function () { provSel.hidden = true; });
-      }
+    }
+    function catsHtml() {
+      return '<div class="radio-cats">' + RADIO_CATS.map(function (it) {
+        return '<button type="button" class="radio-cat-item" data-cat="' + it.key + '" style="--c:' + it.c + '">' +
+          '<span class="radio-cat-ic">' + icon(it.ic) + '</span>' +
+          '<span class="radio-cat-label">' + esc(it.label) + '</span></button>';
+      }).join('') + '</div>';
     }
 
     async function load() {
       const seq = ++loadSeq;
-      listEl.innerHTML = '<div class="radio-loading">正在加载电台…</div>';
-      let list;
-      try {
-        list = await FM.ytradio.stations(scope === 'local' ? { provinceCode: prov } : {});
-      } catch (e) {
+      if (scope === 'national') {
+        panelEl.innerHTML = '<div class="radio-list-head">全部电台</div>' +
+          '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
+        const listEl = panelEl.querySelector('.radio-list');
+        let list;
+        try { list = await FM.ytradio.stations({}); }
+        catch (e) {
+          if (!wrap.isConnected || seq !== loadSeq) return;
+          listEl.innerHTML = radioErrHtml('电台列表加载失败：' + (e.message || ''), '重试');
+          wireRetry(listEl, load);
+          return;
+        }
         if (!wrap.isConnected || seq !== loadSeq) return;
-        listEl.innerHTML = '<div class="radio-loading">电台列表加载失败：' + esc(e.message || '') +
-          ' <button class="chip r-retry">重试</button></div>';
-        const r = listEl.querySelector('.r-retry');
-        if (r) r.onclick = load;
+        if (!list.length) { listEl.innerHTML = '<div class="radio-loading">暂时没有电台</div>'; return; }
+        bindRadioRows(listEl, list, true);
+        return;
+      }
+      /* 地方台首页：分类图标行 + 热播电台榜 */
+      panelEl.innerHTML = catsHtml() +
+        '<div class="radio-hot-head">热播电台榜</div>' +
+        '<div class="radio-list"><div class="radio-loading">正在加载热播电台…</div></div>';
+      panelEl.querySelectorAll('.radio-cat-item').forEach(function (b) {
+        b.onclick = function () { go('#/radio/' + b.dataset.cat); };
+      });
+      const listEl = panelEl.querySelector('.radio-list');
+      let list;
+      try { list = await FM.ytradio.radioHot(); }
+      catch (e) {
+        if (!wrap.isConnected || seq !== loadSeq) return;
+        listEl.innerHTML = radioErrHtml('热播榜加载失败：' + (e.message || ''), '重试');
+        wireRetry(listEl, load);
         return;
       }
       if (!wrap.isConnected || seq !== loadSeq) return;
-      /* 接口不回带省份字段：按当前查询条件补上去，「最近收听」重播时要用 */
-      list.forEach(function (st) { st.province = scope === 'local' ? prov : ''; });
-      if (!list.length) { listEl.innerHTML = '<div class="radio-loading">这个地区暂时没有电台</div>'; return; }
-      const playing = (radioStationOf(FM.player.current) || {}).id || '';
-      listEl.innerHTML = list.map(function (st, i) {
-        return '<button type="button" class="radio-row' + (String(playing) === String(st.id) ? ' playing' : '') + '"' +
-          ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '" data-rsid="' + esc(st.id) + '">' +
-          '<span class="radio-row-img">' +
-            (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</span>' +
-          '<span class="radio-row-meta">' +
-            '<span class="radio-row-name">' + esc(st.title) + '</span>' +
-            '<span class="radio-row-sub">' + esc(radioSubText(st)) + '</span>' +
-          '</span>' +
-          '<span class="radio-row-live">' + icon('radio') + '直播中</span>' +
-        '</button>';
-      }).join('');
-      listEl.onclick = function (e) {
-        const row = e.target.closest('.radio-row');
-        if (!row) return;
-        const st = list[Number(row.dataset.i)];
-        if (!st) return;
-        /* 点电台进独立的电台播放页（#/radio/<id>）并自动起播直播；
-           页面自己拉当天节目单、排回听队列，底栏与页面共用同一套播放状态 */
-        RP.openStation(st, { autoplay: true });
-      };
+      if (!list.length) { listEl.innerHTML = '<div class="radio-loading">暂无热播电台</div>'; return; }
+      bindRadioRows(listEl, list, true);
     }
 
     wrap.querySelectorAll('.r-scope').forEach(function (b) {
@@ -2693,15 +2776,160 @@
         load();
       };
     });
-    provSel.onchange = function () {
-      prov = provSel.value;
-      FM.store.write('radio.province', prov);
-      updateHead();
-      load();
-    };
     paintTabs();
     load();
     return wrap;
+  }
+
+  function viewRadioCategory(title, categoryId) {
+    const wrap = radioSubWrap(title);
+    const listEl = wrap.querySelector('.radio-list');
+    (async function () {
+      let list;
+      try { list = await FM.ytradio.radioCat(categoryId); }
+      catch (e) {
+        if (!wrap.isConnected) return;
+        listEl.innerHTML = radioErrHtml((title || '电台') + '加载失败：' + (e.message || ''), '重试');
+        wireRetry(listEl, function () { route(); });
+        return;
+      }
+      if (!wrap.isConnected) return;
+      if (!list.length) { listEl.innerHTML = '<div class="radio-loading">这个分类暂时没有电台</div>'; return; }
+      bindRadioRows(listEl, list, true);
+    })();
+    return wrap;
+  }
+
+  function viewRadioLocal() {
+    const prov = radioLocalProv();
+    const pname = radioLocalName();
+    const wrap = radioSubWrap('本地台' + (pname ? ' · ' + pname : ''));
+    const listEl = wrap.querySelector('.radio-list');
+    (async function () {
+      let list;
+      try { list = await FM.ytradio.stations({ provinceCode: prov }); }
+      catch (e) {
+        if (!wrap.isConnected) return;
+        listEl.innerHTML = radioErrHtml('本地台加载失败：' + (e.message || ''), '重试');
+        wireRetry(listEl, function () { route(); });
+        return;
+      }
+      if (!wrap.isConnected) return;
+      list.forEach(function (st) { st.province = prov; });
+      if (!list.length) {
+        listEl.innerHTML = '<div class="radio-loading">' + esc(pname || '本地') + '暂时没有电台，可去「全部电台」切换省份</div>';
+        return;
+      }
+      bindRadioRows(listEl, list, false);
+    })();
+    return wrap;
+  }
+
+  /* 全部地方台浏览：左侧省份分组列表（A-Z 字母头），右侧选中省的电台；城市分组接口不提供，按约定省略 */
+  function viewLocalBrowse() {
+    const wrap = U.el('div', { class: 'radio-view radio-subview radio-browse' });
+    wrap.innerHTML =
+      '<div class="radio-subhead">' +
+        '<button type="button" class="radio-back" aria-label="返回">' + icon('chevron') + '</button>' +
+        '<h2 class="radio-subtitle">全部地方台</h2>' +
+      '</div>' +
+      '<div class="radio-browse-search">' +
+        '<span class="radio-browse-ic">' + icon('search') + '</span>' +
+        '<input class="radio-browse-input" type="search" placeholder="搜索省份" aria-label="搜索省份">' +
+      '</div>' +
+      '<div class="radio-browse-body">' +
+        '<div class="radio-prov-list"><div class="radio-loading">正在加载…</div></div>' +
+        '<div class="radio-prov-panel"><div class="radio-loading">选择省份查看电台</div></div>' +
+      '</div>';
+    const back = wrap.querySelector('.radio-back');
+    if (back) back.onclick = function () { goBack(); };
+    const provListEl = wrap.querySelector('.radio-prov-list');
+    const panelEl = wrap.querySelector('.radio-prov-panel');
+    const searchEl = wrap.querySelector('.radio-browse-input');
+    let provs = [];
+    let activeCode = radioLocalProv();
+    let filter = '';
+    let listSeq = 0;
+
+    function renderProvList() {
+      const list = provs.filter(function (p) { return !filter || p.name.indexOf(filter) >= 0; });
+      if (!list.length) {
+        provListEl.innerHTML = '<div class="radio-browse-empty">没有匹配的省份</div>';
+        return;
+      }
+      let html = '';
+      let last = '';
+      list.forEach(function (p) {
+        if (p.letter !== last) { last = p.letter; html += '<div class="radio-prov-letter">' + esc(p.letter) + '</div>'; }
+        html += '<button type="button" class="radio-prov-item' + (p.code === activeCode ? ' on' : '') + '"' +
+          ' data-code="' + esc(p.code) + '" data-name="' + esc(p.name) + '">' + esc(p.name) + '</button>';
+      });
+      provListEl.innerHTML = html;
+    }
+
+    /* 只切换选中态，不重画整个省份列表（重画会把左栏滚动位置弹回顶部） */
+    function markActive(code) {
+      provListEl.querySelectorAll('.radio-prov-item').forEach(function (b) {
+        b.classList.toggle('on', b.dataset.code === code);
+      });
+    }
+
+    async function loadProv(code, name) {
+      activeCode = code;
+      radioSetLocal(code, name);
+      markActive(code);
+      const s = ++listSeq;
+      panelEl.innerHTML = '<div class="radio-loading">正在加载电台…</div>';
+      let list;
+      try { list = await FM.ytradio.stations({ provinceCode: code }); }
+      catch (e) {
+        if (!wrap.isConnected || s !== listSeq) return;
+        panelEl.innerHTML = radioErrHtml('电台加载失败：' + (e.message || ''), '重试');
+        wireRetry(panelEl, function () { loadProv(code, name); });
+        return;
+      }
+      if (!wrap.isConnected || s !== listSeq) return;
+      list.forEach(function (st) { st.province = code; });
+      panelEl.innerHTML = '<div class="radio-group-head">' + esc(name) + '</div>' +
+        '<div class="radio-list"></div>';
+      const le = panelEl.querySelector('.radio-list');
+      if (!list.length) { le.innerHTML = '<div class="radio-loading">这个省份暂时没有电台</div>'; return; }
+      bindRadioRows(le, list, false);
+    }
+
+    provListEl.onclick = function (e) {
+      const b = e.target.closest('.radio-prov-item');
+      if (!b) return;
+      loadProv(b.dataset.code, b.dataset.name);
+    };
+    if (searchEl) searchEl.oninput = function () { filter = searchEl.value.trim(); renderProvList(); };
+
+    (async function () {
+      try { provs = await radioProvinces(); }
+      catch (e) {
+        if (!wrap.isConnected) return;
+        provListEl.innerHTML = radioErrHtml('省份加载失败', '重试');
+        wireRetry(provListEl, function () { route(); });
+        return;
+      }
+      if (!wrap.isConnected) return;
+      renderProvList();
+      const hit = provs.filter(function (p) { return p.code === activeCode; })[0] || provs[0];
+      if (hit) loadProv(hit.code, hit.name);
+    })();
+    return wrap;
+  }
+
+  /* 广播路由分发：#/radio 列表；保留字进入子页；其余按电台 id 打开播放页 */
+  function renderRadioRoute(rid) {
+    const id = String(rid || '');
+    if (!id) return viewRadio();
+    if (id === 'local') return viewRadioLocal();
+    if (id === 'news') return viewRadioCategory('新闻台', 9);
+    if (id === 'traffic') return viewRadioCategory('交通台', 15);
+    if (id === 'music') return viewRadioCategory('音乐台', 5);
+    if (id === 'browse') return viewLocalBrowse();
+    return RP.mount(id);
   }
 
   function viewGridPage(title, sub, list) {

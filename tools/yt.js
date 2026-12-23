@@ -45,7 +45,90 @@ function cacheSet(k, v) {
   if (cache.size > 500) cache.delete(cache.keys().next().value);
 }
 
+/* ── 跨省聚合（热播榜 / 分类榜）：云听明文接口只能按省取列表，没有现成的跨省/榜单接口。
+   这里把「热门(7)」「新闻(9)」「交通(15)」「音乐(5)」按省逐个取回、合并去重，结果缓存 1h。 */
+const AGG_TTL = 60 * 60 * 1000;
+const aggCache = new Map();
+function aggGet(k) { const e = aggCache.get(k); if (e && e.t > Date.now()) return e.v; aggCache.delete(k); return undefined; }
+function aggSet(k, v) {
+  aggCache.set(k, { v: v, t: Date.now() + AGG_TTL });
+  if (aggCache.size > 50) aggCache.delete(aggCache.keys().next().value);
+}
+
+/* 纯函数：把多个省的电台数组合并，按 contentId 去重（先到先得，保留首个来源省），跳过无 id 的项 */
+function mergeStations(lists) {
+  const seen = new Set();
+  const out = [];
+  (lists || []).forEach(function (list) {
+    (list || []).forEach(function (it) {
+      if (!it) return;
+      const id = (it.contentId == null) ? '' : String(it.contentId);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(it);
+    });
+  });
+  return out;
+}
+
+const aggInflight = new Map();
+
+/* 命中 1h 缓存直接返回；冷启动并发只跑一次聚合（in-flight 去重），避免同时打 31×N 次上游 */
+function aggregateProvinces(categoryId) {
+  const key = 'agg|' + categoryId;
+  const hit = aggGet(key);
+  if (hit !== undefined) return Promise.resolve(hit);
+  const pending = aggInflight.get(key);
+  if (pending) return pending;
+  const p = doAggregateProvinces(categoryId).then(function (merged) {
+    aggInflight.delete(key);
+    /* 一条都没取到（多为上游临时不可用）时不要缓存空结果，避免把空榜钉死 1h */
+    if (merged.length) aggSet(key, merged);
+    return merged;
+  }, function (e) {
+    aggInflight.delete(key);
+    throw e;
+  });
+  aggInflight.set(key, p);
+  return p;
+}
+
+async function doAggregateProvinces(categoryId) {
+  const provs = await ytGet('provinces', { provinceCode: '' });
+  const provList = (Array.isArray(provs) ? provs : []).filter(function (p) {
+    if (!p) return false;
+    const code = (p.provinceCode != null) ? p.provinceCode : p.code;
+    return code != null && String(code) !== '' && String(code) !== '0';
+  }).map(function (p) {
+    return {
+      code: String((p.provinceCode != null) ? p.provinceCode : p.code),
+      name: String(p.provinceName || p.name || '')
+    };
+  });
+  const lists = [];
+  /* 并发受限（每批 6 省），失败省忽略、返回部分结果 */
+  for (let i = 0; i < provList.length; i += 6) {
+    const batch = provList.slice(i, i + 6);
+    const res = await Promise.all(batch.map(function (p) {
+      return ytGet('stations', { categoryId: String(categoryId), provinceCode: p.code }).then(function (arr) {
+        return (Array.isArray(arr) ? arr : []).map(function (s) {
+          return Object.assign({}, s, { _provinceCode: p.code, _provinceName: p.name });
+        });
+      }, function () { return []; });
+    }));
+    res.forEach(function (r) { lists.push(r); });
+  }
+  return mergeStations(lists);
+}
+
 async function ytGet(name, params) {
+  /* 伪接口：跨省聚合（详见上方 aggregateProvinces），不是云听真实路径 */
+  if (name === 'radioHot') return aggregateProvinces('7');
+  if (name === 'radioCat') {
+    const cid = (params && params.categoryId != null) ? String(params.categoryId) : '';
+    if (!cid) { const e = new Error('缺少 categoryId'); e.status = 400; throw e; }
+    return aggregateProvinces(cid);
+  }
   const path = ENDPOINTS[name];
   if (!path) { const e = new Error('未知云听接口: ' + name); e.status = 400; throw e; }
   const cacheKey = name + '|' + JSON.stringify(params || {});
@@ -80,4 +163,4 @@ async function ytGet(name, params) {
   return data;
 }
 
-module.exports = { ytGet, sign, ENDPOINTS, BASE, SIGN_KEY };
+module.exports = { ytGet, sign, mergeStations, ENDPOINTS, BASE, SIGN_KEY };

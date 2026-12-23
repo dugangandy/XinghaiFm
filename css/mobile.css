@@ -771,4 +771,15 @@ body.app-fs .vstage{
   .sheet.is-radio .sheet-art-veil{background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 46%,transparent) 0%,color-mix(in srgb,var(--bg) 18%,transparent) 28%,color-mix(in srgb,var(--bg) 84%,transparent) 68%,var(--bg) 100%)}
   .sheet.is-radio .sheet-scrub-row{margin-top:auto;padding-top:22px}
   .sheet.is-radio-live .sheet-controls{margin-top:auto;padding-top:22px}
+  /* 地方台重构：手机端页内子页头部收起（改由壳层顶栏显示返回+标题），分类图标行更紧凑，浏览两栏收窄 */
+  .radio-subhead{display:none}
+  .radio-cats{gap:2px;padding:8px 0 14px}
+  .radio-cat-ic{width:46px;height:46px}
+  .radio-cat-ic .i{width:23px;height:23px}
+  .radio-cat-label{font-size:11.5px}
+  .radio-hot-head{font-size:15px;padding:4px 4px 8px}
+  .radio-browse-search{height:40px}
+  .radio-prov-list{width:82px;max-height:none;overflow:visible;padding-right:0}
+  .radio-prov-item{font-size:13px;padding:9px 6px}
+  .radio-group-head{font-size:14px}
 }

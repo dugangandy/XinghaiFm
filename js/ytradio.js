@@ -44,6 +44,9 @@
       title: String(it.title || ''),
       sub: String(it.subtitle || '').trim(),
       image: it.image || '',
+      /* 聚合结果的来源省（单省列表接口不回带，只有 radioHot/radioCat 会补） */
+      province: (it._provinceCode != null) ? String(it._provinceCode) : '',
+      provinceName: String(it._provinceName || ''),
       ytUrls: urls
     };
   }
@@ -55,6 +58,16 @@
       categoryId: o.categoryId == null ? 0 : o.categoryId,
       provinceCode: o.provinceCode || ''
     });
+    return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+  }
+
+  /* 跨省聚合：热播榜（热门=7）与分类榜（新闻=9 / 交通=15 / 音乐=5），服务端缓存 1h */
+  async function radioHot() {
+    const list = await ytFetch('radioHot', {});
+    return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+  }
+  async function radioCat(categoryId) {
+    const list = await ytFetch('radioCat', { categoryId: categoryId });
     return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
   }
 
@@ -309,6 +322,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, programs, provinces, categories, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, radioHot, radioCat, programs, provinces, categories, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();
