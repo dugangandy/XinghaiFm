@@ -54,4 +54,22 @@ class CoversTest {
         /* 桌面端的 fm:// 不会进这里；真进来了也只是返回空键，不产生垃圾缓存名 */
         assertEquals("", Covers.key("fm://app/__cover/a.jpg"))
     }
+
+    @Test
+    fun `长地址截断后仍能区分不同图片`() {
+        /* 超过上限的地址会截断。以前直接 take(150)，两张只有尾部不同的图
+           会落成同一个缓存名、互相覆盖（表现为「通知栏一直显示同一张封面」）。
+           现在截断处补一段地址散列，截断后仍然唯一。 */
+        val a = Covers.key("https://ytmedia.radio.cn/CCYT%2F202302%2F09%2F16%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")
+        val b = Covers.key("https://ytmedia.radio.cn/CCYT%2F202302%2F09%2F16%2Faaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab.png")
+        assertNotEquals("截断后两个不同地址不能撞成同一个缓存名", a, b)
+        assertTrue(a.length <= 150)
+        assertTrue(b.length <= 150)
+    }
+
+    @Test
+    fun `短地址不受散列后缀影响`() {
+        val k = Covers.key("http://h:8080/api/cover/a.jpg")
+        assertEquals("h_8080_api_cover_a.jpg", k)
+    }
 }

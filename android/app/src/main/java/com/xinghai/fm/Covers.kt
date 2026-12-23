@@ -24,6 +24,7 @@ object Covers {
     private const val MAX_ONE = 4L * 1024 * 1024       // 单张上限：正常封面几十 KB
     private const val TRIM_GAP = 60_000L               // 两次真扫描之间至少隔 1 分钟
     private const val FAIL_TTL = 60_000L               // 下载失败后的冷却，别让每次渲染都再试一遍
+    private const val MAX_NAME = 150                   // 缓存文件名长度上限（截断时补散列后缀）
 
     /* 固定 64 把锁按 key 取模（striped）：同一 key 必定落在同一把锁上，
        又不会像「每个 key 一个锁」那样常驻几万个对象 */
@@ -54,7 +55,18 @@ object Covers {
             .filter { it.isNotEmpty() && !it.startsWith("t=") }
             .joinToString("&")
         val s = u.host + "_" + u.port + u.path + (if (q.isEmpty()) "" else "?" + q)
-        return s.replace(Regex("[^A-Za-z0-9._-]"), "_").take(150)
+        val safe = s.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        /* 太长的名字要截断，但截断后不能只剩前缀：
+           截断成同一个名字 = 两张不同的图互相覆盖（表现为「通知栏一直显示同一张封面」）。
+           补一段地址本身的散列当后缀，截断后仍然唯一。
+           （实际封面地址目前是 80~120 字符，够不到这个上限；
+             但网盘库的路径可以很长，别让它成为隐患。） */
+        if (safe.length <= MAX_NAME) return safe
+        val h = java.security.MessageDigest.getInstance("MD5")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(12)
+        return safe.take(MAX_NAME - h.length - 1) + "_" + h
     }
 
     /* 类型按原始 URL 的扩展名判断：缓存名里带了 query 尾巴，不能再从文件名推 */
@@ -69,20 +81,23 @@ object Covers {
     }
 
     /* 命中直接返回本地文件；没有就下这一次。
-       非 200 / 网络失败 / 体积异常一律不落盘，下次再试（401 不能缓存成坏图） */
-    fun get(ctx: Context, url: String, cookie: String): File? {
+       非 200 / 网络失败 / 体积异常一律不落盘，下次再试（401 不能缓存成坏图）
+       retry = true：忽略失败冷却，强制再试一次。通知栏的封面靠这个：
+       一次瞬时失败（切网、服务端刚起）不能把封面永久退化成应用图标。 */
+    fun get(ctx: Context, url: String, cookie: String, retry: Boolean = false): File? {
         val k = key(url)
         if (k.isEmpty()) return null
         val f = File(dir(ctx), k)
         if (f.length() > 0) { touch(f); return f }
         /* 刚失败过就先别试：拦截层返回 null 后 WebView 还会自己发一次请求，
-           没有冷却的话会话过期/服务端没开时每张封面都是「原生试一次 + WebView 再试一次」 */
-        if (coolingDown(k)) return null
+           没有冷却的话会话过期/服务端没开时每张封面都是「原生试一次 + WebView 再试一次」。
+           retry 走的是另一条路（通知栏自己叫的），不受这条冷却约束 */
+        if (!retry && coolingDown(k)) return null
 
         synchronized(lockOf(k)) {
             /* 同一个 key 并发请求时，等锁的那个直接拿到刚写好的文件 */
             if (f.length() > 0) { touch(f); return f }
-            if (coolingDown(k)) return null
+            if (!retry && coolingDown(k)) return null
             val tmp = File(dir(ctx), k + ".part")
             try {
                 val req = Request.Builder()

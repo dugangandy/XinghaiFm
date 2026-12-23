@@ -59,11 +59,16 @@ import java.util.concurrent.TimeUnit
 class MainActivity : Activity() {
 
     companion object {
-        private const val PREFS = "fm"
-        private const val KEY_BASE = "base"
+        const val PREFS = "fm"
+        const val KEY_BASE = "base"
         private const val BG = 0xFF05070E.toInt()
         private const val NOTI_PERM = 11
         private const val MAX_MS = 24L * 60 * 60 * 1000
+
+        /* 服务器地址：前台服务在界面不在场时也要用（补站内相对路径的封面地址），
+           所以从 prefs 里读，别只认还活着的 Activity */
+        fun baseOf(ctx: Context): String =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_BASE, "") ?: ""
 
         @Volatile
         var current: MainActivity? = null

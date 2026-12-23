@@ -56,7 +56,9 @@
     return [
       e.t ? e.t.title : '',
       e.a ? e.a.title : '',
-      e.a && e.a.cover ? e.a.cover : '',
+      /* 封面用同一套解析：电台是台标/节目图，不是专辑封面。
+         这里必须和 push() 推给壳的地址同源，否则换台标时指纹不变、回前台的重推会被跳过 */
+      coverFor(e.t, e.a),
       e.hasPrev ? 1 : 0,
       e.hasNext ? 1 : 0,
       e.playing ? 1 : 0
@@ -68,6 +70,29 @@
      先补成绝对地址，壳那边再去拿（会话 cookie 也在壳里，见 PlaybackService.loadArtwork） */
   function coverUrl(a) {
     const u = a && a.cover ? String(a.cover) : '';
+    if (!u) return '';
+    try { return new URL(u, location.href).href; } catch (e) { return u; }
+  }
+
+  /* 这一集在通知栏该显示哪张图。
+     电台（track.radio）没有专辑：台标 / 当前节目图直接挂在 track.image 上，
+     之前只认专辑封面，电台那一条推给壳的地址恒为空，通知栏只能显示应用图标。
+     台标是 ytmedia.radio.cn 上的远端图（不在站内），壳里按普通 http 图去取。 */
+  function coverFor(t, a) {
+    if (t && t.radio) {
+      /* new URL(x, base) 连协议相对的（//ytmedia.radio.cn/…）也会补上协议 */
+      const img = String(t.image || '');
+      if (img) return absolute(img);
+      /* 回听节目没图时退回台标 */
+      const st = t.station || null;
+      if (st && st.image) return absolute(String(st.image));
+      return '';
+    }
+    return coverUrl(a);
+  }
+
+  /* 补成绝对地址：壳里是原生直连下载，<img> 那套同源逻辑不生效 */
+  function absolute(u) {
     if (!u) return '';
     try { return new URL(u, location.href).href; } catch (e) { return u; }
   }
@@ -137,7 +162,7 @@
     const a = e.a;
     const key = keyOf(e);
     try {
-      NATIVE.setTrack(t ? t.title : '', a ? a.title : '', coverUrl(a));
+      NATIVE.setTrack(t ? t.title : '', a ? a.title : '', coverFor(t, a));
       NATIVE.setNav(e.hasPrev, e.hasNext);
       NATIVE.setPlaying(e.playing);
       const pg = e.nativeOwns

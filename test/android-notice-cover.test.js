@@ -1,0 +1,105 @@
+/* 安卓通知栏播放器小组件的封面传递：网页推给壳的封面地址对不对。
+   重点是电台（radio:*）那一条：电台没有专辑，封面挂在 track.image 上，
+   以前只认专辑封面 → 推给壳的地址恒为空 → 通知栏只能显示应用图标。
+   用最小桩（window.fmAndroid + FM.player/FM.lib），不碰 DOM。 */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+
+const pushed = [];
+const fakeAndroid = {
+  setTrack: function (title, sub, cover) { pushed.push({ title: title, sub: sub, cover: cover }); },
+  setNav: function () {},
+  setPlaying: function () {},
+  setProgress: function () {},
+  audioState: function () { return '{"exists":false}'; },
+  audioLoad: function () {},
+  audioPlay: function () {},
+  audioPause: function () {},
+  audioStop: function () {},
+  audioRate: function () {},
+  audioSeek: function () {}
+};
+
+/* document 只用到 addEventListener / removeEventListener */
+global.document = {
+  addEventListener: function () {},
+  removeEventListener: function () {},
+  body: { classList: { contains: function () { return false; }, toggle: function () {} } },
+  activeElement: null
+};
+global.location = { href: 'http://192.168.1.8:8889/', protocol: 'http:' };
+global.window = { fmAndroid: fakeAndroid, FM: {} };
+
+const FM = (global.window.FM = global.window.FM || {});
+
+/* 播放器桩：切这一集就能换 track */
+let cur = null;
+FM.player = {
+  get current() { return cur; },
+  queue: [],
+  index: 0,
+  playing: true,
+  nativeVideo: false,
+  loaded: false,
+  ready: false,
+  media: null,
+  on: function () {},
+  play: function () { return Promise.resolve(); },
+  pause: function () {},
+  next: function () {},
+  prev: function () {}
+};
+/* 资源库桩：专辑封面挂在 album().cover 上 */
+FM.lib = {
+  libId: 'l1',
+  album: function (id) {
+    if (id === 'alb1') return { id: 'alb1', title: '三体', cover: '/api/cover/santi.jpg' };
+    return null;
+  },
+  track: function () { return null; },
+  progressOf: function () { return null; }
+};
+FM.ui = { isLibSwitching: function () { return false; } };
+
+require('../js/android.js');
+
+const STATION = 'https://ytmedia.radio.cn/CCYT%2F202302%2F09%2F16%2FooaRWbtET4tHDAMFR2023020916528.png';
+
+test('专辑封面照旧推给壳', () => {
+  pushed.length = 0;
+  cur = { id: 't1', title: '三体', albumId: 'alb1' };
+  FM.android.syncMedia(true);
+  assert.equal(pushed.length, 1, '应推一次');
+  assert.equal(pushed[0].cover, 'http://192.168.1.8:8889/api/cover/santi.jpg',
+    '站内相对路径要补成绝对地址：' + pushed[0].cover);
+});
+
+test('电台台标推给壳：地址不能是空', () => {
+  pushed.length = 0;
+  cur = { id: 'radio:1', title: '中国之声', radio: true, image: STATION };
+  FM.android.syncMedia(true);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].cover, STATION, '电台的封面应是台标图：' + pushed[0].cover);
+});
+
+test('电台回听没节目图时退回台标', () => {
+  pushed.length = 0;
+  cur = { id: 'radio:1:9', title: '整点新闻', radio: true, image: '', station: { image: STATION } };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, STATION, '没节目图就用台标：' + pushed[0].cover);
+});
+
+test('电台协议相对地址补成 http', () => {
+  pushed.length = 0;
+  cur = { id: 'radio:2', title: '央广', radio: true, image: '//ytmedia.radio.cn/x.png' };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, 'http://ytmedia.radio.cn/x.png', '协议相对要补协议：' + pushed[0].cover);
+});
+
+test('没有任何封面时推空串（壳那边退回应用图标）', () => {
+  pushed.length = 0;
+  cur = { id: 'radio:3', title: '某台', radio: true, image: '' };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, '');
+});

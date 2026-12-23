@@ -37,8 +37,21 @@ class PlaybackService : Service() {
         private const val CHANNEL = "fm-playback"
         private const val NOTI_ID = 4101
         private const val EXTRA_CMD = "cmd"
-        private const val TARGET_ART = 384   // 锁屏封面边长上限，控制位图大小避免 binder 1MB 上限
+        /* 封面边长上限。位图要进 Bundle 再过 binder（1MB 事务上限），ARGB_8888 每像素 4 字节。
+           TARGET_ART 通知本体那份（独立事务）；ART_META 元数据那份（两个键各存一份）。
+           见 ArtBudgetTest：这两个数不能随便调大 */
+        const val TARGET_ART = 256   // 通知本体那份封面边长上限（256px ≈ 262KB）
+        const val ART_META = 192     // 元数据里那份封面边长上限（192px ≈ 147KB）
         private const val WAKE_MS = 3 * 60 * 1000L   // 一次唤醒最多 3 分钟，够网页把源取回来起播
+
+        /* 封面没拿到时的重试间隔（毫秒）与次数。
+           一次瞬时失败不该把通知栏的封面永久锁死成应用图标 */
+        private val ART_RETRY_DELAYS = longArrayOf(1_500L, 5_000L, 15_000L, 30_000L)
+        private const val ART_RETRY_MAX = 4
+
+        /* 元数据发失败后的重试冷却（毫秒）：refresh 每秒被进度更新叫一次，
+           不冷却的话一次失败就是每秒一次 binder 事务 */
+        private const val META_RETRY_GAP = 10_000L
 
         @Volatile
         var current: PlaybackService? = null
@@ -108,14 +121,25 @@ class PlaybackService : Service() {
     private var title = ""
     private var sub = ""
     private var coverUrl = ""
+    /* 封面位图有两份用途，两个独立的 binder 事务（通知一份、元数据一份），不叠加：
+       artBitmap   通知本体的 setLargeIcon（256px ≈ 262KB）
+       metaBitmap 元数据里的封面（192px ≈ 147KB；两个键各存一份 ≈ 294KB）
+       注意元数据那个事务里不能放大的位图：同一个键放两份 = 位图翻倍，
+       再多放一个键就是三份，384px×3 会顶到 binder 的 1MB 事务上限
+       （TransactionTooLargeException → setMetadata 抛异常 → 系统媒体控件拿不到封面）。 */
     private var artBitmap: Bitmap? = null
+    private var metaBitmap: Bitmap? = null
     private var logoArt: Bitmap? = null
     private var metaKey = ""
+    /* 元数据上次发送失败的时间（elapsedRealtime）：冷却期内不重试 */
+    private var metaFailAt = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hasPrev = false
     private var hasNext = false
     private var position = 0L
     private var duration = 0L
+    /* 封面已重试几次（换封面时归零） */
+    private var artRetry = 0
 
     val isPlaying: Boolean get() = playing
 
@@ -179,6 +203,9 @@ class PlaybackService : Service() {
         runCatching { AudioPlayer.current?.persistNow() }
         if (registered) runCatching { unregisterReceiver(noisy) }
         releaseWake()
+        /* 取消还挂着的封面重试：它会让已销毁的 Service 被 Handler 一直吊着，
+           而且重试打完只会去 refresh 一个已经关掉的 session（纯浪费一次网络请求） */
+        mainHandler.removeCallbacksAndMessages(null)
         session?.isActive = false
         session?.release()
         session = null
@@ -202,6 +229,7 @@ class PlaybackService : Service() {
         sub = s
         if (cover != coverUrl) {
             coverUrl = cover
+            artRetry = 0      /* 换封面了：上一张的重试计数作废 */
             loadArtwork(cover)
         }
         refresh()
@@ -295,79 +323,115 @@ class PlaybackService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    /* ── 锁屏封面：有封面用专辑图、无封面用 App logo ──
+    /* ── 锁屏/通知封面：有封面用专辑图、无封面用 App logo ──
      * 网页传进来的是封面 URL（服务器模式下多半是站内相对路径 + 会话 cookie）。
      * 原生下载拿不到 WebView 的同源身份，所以这里要自己补绝对地址、带上 WebView 的 cookie；
      * 拉取失败或没有封面就回退到应用图标。
      * 图片统一走 Covers 的磁盘缓存：和网页里的 <img> 共用一份，切集不再重复下载。 */
     private fun loadArtwork(url: String) {
-        if (url.isEmpty()) { artBitmap = null; return }
+        if (url.isEmpty()) { artBitmap = null; metaBitmap = null; artRetry = 0; return }
         val full = absoluteCoverUrl(url)
-        if (full.isEmpty()) { artBitmap = null; return }
-        /* cookie 得在主线程取（CookieManager 要走 WebView 的线程） */
+        if (full.isEmpty()) { artBitmap = null; metaBitmap = null; return }
+        /* cookie 只能发给自己的服务器。
+           CookieManager.getCookie(url) 本来就按地址的域/路径取（第三方地址取不到我们的会话 cookie），
+           这里直接用完整地址问一次即可：站内封面拿得到会话 cookie，
+           台标那类远端图（ytmedia.radio.cn）自然拿不到。 */
         val cookie = runCatching { CookieManager.getInstance().getCookie(full) }.getOrNull().orEmpty()
+        val want = url
         Thread {
             val bmp = runCatching {
-                val f = Covers.get(this, full, cookie) ?: return@runCatching null
-                decodeArtwork(f.readBytes())
+                val f = Covers.get(this, full, cookie, retry = true) ?: return@runCatching null
+                decodeArtwork(f.readBytes(), TARGET_ART)
             }.getOrNull()
             /* 回到主线程应用；期间可能已切了别的封面，只应用仍是最新的那次 */
             mainHandler.post {
-                if (url == coverUrl) {
+                if (want != coverUrl) return@post
+                if (bmp == null) {
+                    /* 没拿到图：先退到应用图标，再排一次重试。
+                       一次瞬时失败（切网、服务端刚起、CDN 抖动）不该把封面永久锁死成图标 */
+                    artBitmap = null
+                    metaBitmap = null
+                    scheduleArtworkRetry(want)
+                } else {
                     artBitmap = bmp
-                    refresh()
+                    metaBitmap = scaleArt(bmp, ART_META)
+                    artRetry = 0
                 }
+                refresh()
             }
         }.apply { isDaemon = true }.start()
     }
 
+    /* 封面没拿到时的重试：间隔逐次拉长，最多试几次。
+       换封面（URL 变了）会重置计数，别让上一张的重试把新图也搅黄 */
+    private fun scheduleArtworkRetry(url: String) {
+        if (artRetry >= ART_RETRY_MAX) return
+        artRetry++
+        val delay = ART_RETRY_DELAYS[artRetry - 1]
+        mainHandler.postDelayed({
+            if (url != coverUrl) return@postDelayed
+            loadArtwork(url)
+        }, delay)
+    }
+
     /* 网页给的是站内路径（/api/cover/…）时补上当前连的服务端。
-       界面已经拆掉的话拿不到 base，这时只能放弃（回退应用图标） */
+       地址从 prefs 读（MainActivity.baseOf），不依赖还活着的 Activity：
+       App 退到后台、界面被系统回收时通知栏那条还在，
+       那时若拿不到 base，站内相对路径的封面就永远补不出来（只剩应用图标）。 */
     private fun absoluteCoverUrl(url: String): String {
         if (url.startsWith("http://") || url.startsWith("https://")) return url
-        val base = MainActivity.current?.serverBase().orEmpty()
+        val base = MainActivity.baseOf(this).ifEmpty { MainActivity.current?.serverBase().orEmpty() }
         if (base.isEmpty()) return ""
         return base + if (url.startsWith("/")) url else "/" + url
     }
 
-    /* 从缓存文件的字节解码出锁屏用的位图（缩到 TARGET_ART 以内，别顶到 binder 上限） */
-    private fun decodeArtwork(bytes: ByteArray): Bitmap? {
+    /* 从缓存文件的字节解码出封面位图（缩到 maxDim 以内，别顶到 binder 上限） */
+    private fun decodeArtwork(bytes: ByteArray, maxDim: Int = TARGET_ART): Bitmap? {
         if (bytes.isEmpty()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) > TARGET_ART) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) > maxDim) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        val maxDim = maxOf(bmp.width, bmp.height)
-        if (maxDim > TARGET_ART) {
-            val sc = TARGET_ART.toFloat() / maxDim
-            return Bitmap.createScaledBitmap(
-                bmp,
-                (bmp.width * sc).toInt().coerceAtLeast(1),
-                (bmp.height * sc).toInt().coerceAtLeast(1),
-                true
-            )
-        }
-        return bmp
+        return scaleArt(bmp, maxDim)
+    }
+
+    /* 缩到边长上限以内。
+       位图要进 Bundle 再过 binder（1MB 事务上限），ARGB_8888 每像素 4 字节：
+       256px 的方图 ≈ 262KB，一个事务里放一份就稳。
+       （同一张图放两个键 = 翻倍 = 524KB，加上通知本体那份就会顶到上限。） */
+    private fun scaleArt(bmp: Bitmap, maxDim: Int): Bitmap {
+        val dim = maxOf(bmp.width, bmp.height)
+        if (dim <= maxDim) return bmp
+        val sc = maxDim.toFloat() / dim
+        return Bitmap.createScaledBitmap(
+            bmp,
+            (bmp.width * sc).toInt().coerceAtLeast(1),
+            (bmp.height * sc).toInt().coerceAtLeast(1),
+            true
+        )
     }
 
     private fun logoBitmap(): Bitmap? {
         logoArt?.let { return it }
         val d = getDrawable(R.drawable.icon) ?: return null
-        val bmp = Bitmap.createBitmap(TARGET_ART, TARGET_ART, Bitmap.Config.ARGB_8888)
+        /* 用小一号的那份：这张图是「没有封面时的兜底」，会同时进元数据的两个键
+           （两份 ≈ 294KB）。做成 256px 就是两份 ≈ 512KB，离 binder 的 1MB 上限太近，
+           别的字段再多一点就顶爆了。192px 显示效果没差别（通知里也就 48dp 大小）。 */
+        val bmp = Bitmap.createBitmap(ART_META, ART_META, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val iw = if (d.intrinsicWidth > 0) d.intrinsicWidth else TARGET_ART
-        val ih = if (d.intrinsicHeight > 0) d.intrinsicHeight else TARGET_ART
-        val scale = minOf(TARGET_ART.toFloat() / iw, TARGET_ART.toFloat() / ih)
+        val iw = if (d.intrinsicWidth > 0) d.intrinsicWidth else ART_META
+        val ih = if (d.intrinsicHeight > 0) d.intrinsicHeight else ART_META
+        val scale = minOf(ART_META.toFloat() / iw, ART_META.toFloat() / ih)
         val w = (iw * scale).toInt()
         val h = (ih * scale).toInt()
-        val left = (TARGET_ART - w) / 2
-        val top = (TARGET_ART - h) / 2
+        val left = (ART_META - w) / 2
+        val top = (ART_META - h) / 2
         d.setBounds(left, top, left + w, top + h)
         d.draw(canvas)
         logoArt = bmp
@@ -398,21 +462,40 @@ class PlaybackService : Service() {
 
     private fun refresh(notify: Boolean = true) {
         val s = session ?: return
-        val art = artBitmap ?: logoBitmap()
         /* 元数据含大位图，只在曲目/封面变化时重发；播放进度刷新不动它，避免频繁走 binder */
-        val key = title + "\u0000" + sub + "\u0000" + duration + "\u0000" + System.identityHashCode(art)
+        val metaArt = metaBitmap ?: logoBitmap()
+        val key = title + "\u0000" + sub + "\u0000" + duration + "\u0000" + System.identityHashCode(metaArt)
         if (key != metaKey) {
-            metaKey = key
             val md = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title.ifEmpty { "星海 FM" })
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, sub)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, "星海 FM")
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, if (duration > 0) duration else 0L)
-            if (art != null) {
-                md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
-                md.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+            /* 两个键都放，但位图要小：
+               ALBUM_ART 是系统媒体控件（通知栏那块播放器小组件）读的键，
+               ART 是蓝牙 / Android Auto 那类消费方读的键，两个都要有。
+               同一张图放两个键 = 位图在 bundle 里存了两份，
+               所以这里用小一号的那份（192px ≈ 147KB，两份 ≈ 294KB，仍在 binder 上限内）。
+               通知本体那份（setLargeIcon，256px）是另一笔独立的事务，不叠加。 */
+            if (metaArt != null) {
+                md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, metaArt)
+                md.putBitmap(MediaMetadata.METADATA_KEY_ART, metaArt)
             }
-            s.setMetadata(md.build())
+            /* 位图过大时 setMetadata 会抛（bitmap is too large），不能让整个通知因此发不出去。
+               发了成功才记 metaKey：失败了下次 refresh 还会重试，
+               不然一次失败就永远停在「媒体控件没有封面」的状态。
+               但 refresh 每秒都会被进度更新叫到，失败时不能每秒都重试：
+               记一下上次失败的时间，冷却期内直接跳过。 */
+            val now = SystemClock.elapsedRealtime()
+            if (now - metaFailAt > META_RETRY_GAP) {
+                val ok = runCatching { s.setMetadata(md.build()) }.isSuccess
+                if (ok) {
+                    metaKey = key
+                    metaFailAt = 0
+                } else {
+                    metaFailAt = now
+                }
+            }
         }
         val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         val speed = if (playing) 1f else 0f
@@ -441,6 +524,8 @@ class PlaybackService : Service() {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
         return builder
             .setSmallIcon(android.R.drawable.ic_media_play)
+            /* 封面：MediaStyle 模板把它放到 album_art 上（通知栏那块播放器小组件）。
+               没有封面时退回应用图标，别留空 */
             .setLargeIcon(artBitmap ?: logoBitmap())
             .setContentTitle(title.ifEmpty { "星海 FM" })
             .setContentText(sub.ifEmpty { "点击回到播放界面" })
