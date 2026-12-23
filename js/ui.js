@@ -948,8 +948,11 @@
     if (show) {
       refs.tabbar.innerHTML = TOP_TABS.map(function (t) {
         const on = state.view === t.key;
+        /* 描边 + 填充两枚图标都画出来，激活时换成填充：
+           只靠颜色区分选中态，低亮度或色弱用户分不出来（见评审报告的图标一节） */
         return '<button class="tb-item' + (on ? ' on' : '') + '" data-tab="' + t.key + '">' +
-          icon(t.icon) + '<span>' + t.label + '</span></button>';
+          icon(t.icon, 'tb-ic') + icon(t.icon + '-fill', 'tb-ic tb-ic-fill') +
+          '<span>' + t.label + '</span></button>';
       }).join('');
     }
     refs.tabbar.hidden = !show;
@@ -1358,6 +1361,18 @@
     stats: { title: '收听统计', search: false, settings: false }
   };
 
+  /* 系统栏跟随页面底色（仅安卓壳）：电台播放页和全屏播放页都是深色页面，
+     浅色主题下如果状态栏 / 导航栏还是浅色，就会出现浅色系统栏夹着深色播放器。
+     页面配色一行不动（和云听一致：App 浅色、播放器深色），只让系统栏跟着当前页面走。
+     桌面 / 浏览器没有这个桥，这里直接空转。 */
+  var CHROME_DARK = { radio: '#020b1f', sheet: '#05070e' };
+  function syncChrome() {
+    if (!FM.android || !FM.android.setDarkChrome) return;
+    var radio = document.body.classList.contains('radio-route');
+    var sheet = document.body.classList.contains('sheet-open');
+    FM.android.setDarkChrome(radio || sheet, radio ? CHROME_DARK.radio : CHROME_DARK.sheet);
+  }
+
   function paintTopbar() {
     if (!refs || !refs.tbBack) return;
     const meMode = state.view === 'me' && !state.q;
@@ -1393,6 +1408,8 @@
       refs.tbTitle.hidden = !cfg;
       refs.tbTitle.textContent = cfg ? cfg.title : '';
     }
+    /* 电台播放页是深色页面：系统栏跟着它走 */
+    syncChrome();
   }
 
   /* 顶栏返回：先退出搜索态——搜索结果不换 hash，直接 history.back() 会离开当前页；
@@ -1725,11 +1742,13 @@
      下方每个分类一块，沉浸式铺在页面底色上，每行 3 个专辑、露两行。
      「换一换」只轮换本块的起始位置，不重绘整页；「更多」进分类页看全部。
      没有分类的库（如平铺音乐库）回退成「全部专辑」一块，照常可以换一换。 */
+  /* 首页快捷入口：命名跟底部五栏完全一致（有声书 / 广播 / 影视），
+     同一个入口两套名字（听广播 / 广播）会让人以为是两个东西 */
   const HOME_QUICK = [
-    { key: 'hot',       label: '热听榜单', img: 'assets/home/quick-hot.svg',       glow: 'rgba(255,176,92,.42)' },
-    { key: 'audiobook', label: '有声书',   img: 'assets/home/quick-audiobook.svg', glow: 'rgba(92,166,255,.42)' },
-    { key: 'radio',     label: '听广播',   img: 'assets/home/quick-radio.svg',     glow: 'rgba(145,116,255,.46)' },
-    { key: 'movie',     label: '看电影',   img: 'assets/home/quick-movie.svg',     glow: 'rgba(244,114,166,.44)' }
+    { key: 'hot',       label: '热听榜', img: 'assets/home/quick-hot.svg',       glow: 'rgba(255,176,92,.42)' },
+    { key: 'audiobook', label: '有声书', img: 'assets/home/quick-audiobook.svg', glow: 'rgba(92,166,255,.42)' },
+    { key: 'radio',     label: '广播',   img: 'assets/home/quick-radio.svg',     glow: 'rgba(145,116,255,.46)' },
+    { key: 'movie',     label: '影视',   img: 'assets/home/quick-movie.svg',     glow: 'rgba(244,114,166,.44)' }
   ];
   const HOME_SHUF = {};             // libId|sectionId -> 该块「换一换」的起始下标
 
@@ -7386,6 +7405,7 @@
     refs.sheet.setAttribute('aria-hidden', 'false');
     /* 盖住背景时把背景动画层停掉：它们每帧都在重算，会把视频拖到几帧 */
     document.body.classList.add('sheet-open');
+    syncChrome();
     if (P.kind === 'video') { wakeUi(); return; }
     /* 音频播放详情页在壳里锁竖屏：这一页布局只按竖屏排，横过来会挤成一团 */
     if (FM.android && FM.android.lockPortrait) FM.android.lockPortrait(true);
@@ -7401,6 +7421,7 @@
     refs.sheet.classList.add('open', 'queue-solo');
     refs.sheet.setAttribute('aria-hidden', 'false');
     document.body.classList.add('sheet-open');
+    syncChrome();
     if (!queueOpen) toggleQueue();
   }
 
@@ -7415,6 +7436,7 @@
     refs.sheet.classList.remove('open');
     refs.sheet.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('sheet-open');
+    syncChrome();
     if (queueOpen) toggleQueue();
     FM.viz.stop();
     /* 画面看不见了：换成 <audio> 继续放声音，别再解码视频轨道 */

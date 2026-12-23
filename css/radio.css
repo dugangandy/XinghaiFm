@@ -1,6 +1,6 @@
 /* ── 星海 FM · 电台播放页（#/radio/<id>）────────────────────────────────
- * 视觉基准：设计稿的深海军蓝夜色 + 白色圆形台标 + 青绿极光 + 磨砂直播卡。
- * 结构顺序：信息区 → 直播卡 → 进度 → 控制 → 音量/模式 → 操作行 → 节目单。
+ * 视觉基准：设计稿的深海军蓝夜色 + 白色圆形台标 + 青绿极光。
+ * 结构顺序：信息区（封面 + 节目信息 + 标签）→ 进度 → 控制 → 音量/模式 → 操作行 → 节目单。
  * 手机（安卓 WebView）是主场景；≥980px 时左右两栏，左栏播放器吸顶，右栏节目单自己滚。
  * 只作用于 .rpp-page 内部；body.radio-route 只负责壳层顶栏 / 底栏融入夜色。 */
 .rpp-page{
@@ -72,7 +72,6 @@
 .rpp-onair{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;letter-spacing:.05em;color:rgba(208,228,250,.8);white-space:nowrap}
 .rpp-onair-ico{display:grid;place-items:center;flex:none}
 .rpp-onair-ico .i{width:15px;height:15px}
-.rpp-grow{display:none}
 .rpp-share{
   width:34px;height:34px;flex:none;display:grid;place-items:center;border:0;border-radius:50%;
   color:rgba(232,243,255,.9);background:rgba(255,255,255,.055);
@@ -126,17 +125,6 @@
 .rpp-host{display:inline-flex;align-items:center;gap:4px;margin-top:3px;font-size:11.5px;line-height:1.4;color:var(--rpp-mut-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:72vw}
 .rpp-host .i{width:12px;height:12px;flex:none;opacity:.9}
 
-.rpp-followbtn{
-  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;
-  height:30px;padding:0 12px;border-radius:99px;border:1px solid rgba(178,212,250,.22);
-  background:rgba(255,255,255,.055);color:#e8f4ff;font-size:11.5px;font-weight:600;line-height:1;
-  white-space:nowrap;cursor:pointer;-webkit-tap-highlight-color:transparent;
-  transition:background .18s var(--ease),border-color .18s var(--ease),color .18s var(--ease),transform .18s var(--ease);
-}
-.rpp-followbtn .i{width:13px;height:13px}
-.rpp-followbtn.on{color:#9ff3ff;border-color:rgba(94,226,240,.32);background:rgba(34,211,238,.11)}
-.rpp-followbtn:active{transform:scale(.95)}
-
 .rpp-tags{display:flex;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap;margin-top:13px}
 .rpp-tag{
   display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 10px;
@@ -149,55 +137,6 @@
 .rpp-tag-btn{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .rpp-tag-btn:active{transform:scale(.95);background:rgba(255,255,255,.09)}
 .rpp-tag-btn.on{color:#9ff3ff;border-color:rgba(84,215,235,.42);background:rgba(34,211,238,.12)}
-
-/* ── 直播卡片（设计稿的磨砂玻璃条） ── */
-.rpp-livecard{
-  position:relative;display:flex;align-items:center;gap:11px;width:100%;min-height:72px;
-  margin-top:16px;padding:9px 11px;border-radius:16px;overflow:hidden;text-align:left;cursor:pointer;
-  background:linear-gradient(104deg,rgba(35,66,100,.72),rgba(21,47,80,.5) 64%,rgba(14,37,68,.44));
-  border:1px solid rgba(162,208,255,.13);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 16px 30px -24px rgba(0,0,0,.95);
-  -webkit-tap-highlight-color:transparent;
-  transition:border-color .2s var(--ease),background .2s var(--ease),transform .18s var(--ease);
-}
-.rpp-livecard::after{
-  content:"";position:absolute;right:-34px;top:-34px;width:130px;height:130px;border-radius:50%;pointer-events:none;
-  background:radial-gradient(closest-side,rgba(34,211,238,.16),transparent 72%);
-}
-.rpp-livecard:active{transform:scale(.992)}
-.rpp-live-thumb{
-  position:relative;width:52px;height:52px;flex:none;border-radius:11px;overflow:hidden;
-  display:grid;place-items:center;background:linear-gradient(150deg,#1d4d80,#0d2a50);
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 8px 16px -10px rgba(0,0,0,.9);
-}
-.rpp-live-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-.rpp-live-fb{display:grid;place-items:center;color:#8ad9ff}
-.rpp-live-fb .i{width:22px;height:22px}
-.rpp-live-thumb.has-img .rpp-live-fb{display:none}
-.rpp-live-badge{
-  position:absolute;left:4px;bottom:4px;z-index:2;height:16px;padding:0 5px;border-radius:4px;
-  display:inline-flex;align-items:center;font-size:8.5px;font-weight:800;letter-spacing:.05em;line-height:1;
-  color:#fff;background:linear-gradient(180deg,#4da9ff,#2678ff);
-  box-shadow:0 3px 8px -3px rgba(23,97,255,.9),inset 0 1px 0 rgba(255,255,255,.35);
-}
-.rpp-live-badge.back{background:linear-gradient(180deg,#22c1d6,#0d8fa8);box-shadow:0 3px 8px -3px rgba(13,143,168,.8)}
-.rpp-live-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;position:relative;z-index:1}
-.rpp-live-title{
-  font-size:13.5px;font-weight:600;line-height:1.35;color:#fff;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.rpp-live-sub{
-  font-size:11px;line-height:1.4;color:rgba(190,214,242,.6);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;
-}
-.rpp-live-btn{
-  position:relative;z-index:1;flex:none;height:30px;padding:0 13px;border-radius:8px;
-  display:inline-flex;align-items:center;justify-content:center;
-  font-size:12px;font-weight:600;line-height:1;color:rgba(242,249,255,.94);white-space:nowrap;
-  background:rgba(255,255,255,.085);border:1px solid rgba(255,255,255,.09);
-}
-.rpp-livecard.is-live .rpp-live-btn{color:#9ff3ff;background:rgba(34,211,238,.12);border-color:rgba(84,215,235,.28)}
-.rpp-livecard.is-back .rpp-live-btn{color:#04182f;background:#fff;border-color:transparent}
 
 /* ── 进度条：动态波浪曲线（直播 / 回放共用）；回听两侧带后退 15 秒 / 前进 30 秒 ── */
 .rpp-progress{width:100%;margin-top:17px}
@@ -293,8 +232,13 @@
 .rpp-ctl:disabled{opacity:.28;cursor:default;pointer-events:none}
 .rpp-ctl.on{color:#8ceef9}
 .rpp-ctl.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.65))}
-#rppFav{justify-self:start}
 #rppMore{justify-self:end;color:rgba(219,234,252,.78)}
+/* 控制行只剩「上一档 / 播放 / 下一档 / 更多」四个（关注并到底部操作条）：
+   显式指定列位，少一个按钮后自动排位会把「上一档」塞进第一个 1fr 列，播放键也跟着偏心 */
+.rpp-controls #rppPrev{grid-column:2}
+.rpp-controls #rppPlay{grid-column:3}
+.rpp-controls #rppNext{grid-column:4}
+.rpp-controls #rppMore{grid-column:5}
 .rpp-play{
   position:relative;width:62px;height:62px;border-radius:50%;display:grid;place-items:center;border:0;
   background:#fff;color:#041a36;cursor:pointer;-webkit-tap-highlight-color:transparent;
@@ -482,7 +426,7 @@
 
 /* ══ 手机 / 安卓 WebView（≤760px）══════════════════════════════════════
    全屏播放器：隐藏壳层顶栏与底部播放条、页面不滚动，按设计稿 486×1080 比例排布：
-   页内顶栏 → 封面/信息/标签 → 弹性留白 → 直播卡 → 进度 → 控制 → 底部三栏。 */
+   页内顶栏 → 封面/信息/标签（吃掉剩余高度并垂直居中）→ 进度 → 控制 → 底部三栏。 */
 @media (max-width:760px){
   body.radio-route{background:#020b1f}
   body.radio-route .bg{display:none !important}
@@ -527,31 +471,24 @@
   .rpp-share{width:38px;height:38px;margin-right:-8px;background:transparent}
   .rpp-share .i{width:20px;height:20px}
 
-  /* 封面 + 节目信息 + 标签 */
-  .rpp-stage{flex:none;padding:0}
-  .rpp-cover-wrap{width:min(49.5vw,30vh,260px);margin:clamp(12px,6.2vh,66px) auto 0}
+  /* 封面 + 节目信息 + 标签：整块吃掉进度条上方的剩余高度并垂直居中。
+     原来这里是一块 flex:1 的弹性留白（.rpp-grow），删掉直播卡后那段高度全变成空洞，
+     播放键并没有上移；改成居中后，空档被均分到封面上下，视觉上是有意留白。 */
+  .rpp-stage{flex:1 1 auto;justify-content:center;padding:0}
+  .rpp-cover-wrap{width:min(49.5vw,30vh,260px);margin:clamp(6px,1.6vh,18px) auto 0}
   .rpp-cover-halo{inset:-10%;filter:blur(12px)}
   .rpp-cover-fb{font-size:clamp(34px,9.4vw,48px)}
   .rpp-headline{margin-top:clamp(10px,2.3vh,24px)}
   .rpp-program{font-size:clamp(20px,5.6vw,28px);line-height:1.25}
   .rpp-time{margin-top:clamp(5px,1.35vh,13px);font-size:clamp(12px,3vw,15px)}
   .rpp-stationrow{margin-top:clamp(6px,1.5vh,14px);flex-wrap:nowrap}
+  /* 主播行手机上不占位（原来这条和 .rpp-followbtn.sm 写在一起，那颗关注键已并到底部操作条） */
+  .rpp-host{display:none}
   .rpp-station{font-size:clamp(15px,3.5vw,18px);gap:3px}
   .rpp-station .i{width:16px;height:16px}
   .rpp-station span{max-width:70vw}
-  .rpp-host,.rpp-followbtn.sm{display:none}
   .rpp-tags{margin-top:clamp(8px,1.7vh,16px);gap:7px}
   .rpp-tag{height:24px;padding:0 9px;font-size:11.5px}
-
-  /* 弹性留白：把直播卡/进度/控制/底部三栏压到设计稿位置 */
-  .rpp-grow{display:block;flex:1 1 0;min-height:10px}
-
-  /* 直播卡片 */
-  .rpp-livecard{margin-top:0;min-height:68px;padding:8px 10px;border-radius:14px;gap:10px}
-  .rpp-live-thumb{width:50px;height:50px;border-radius:10px}
-  .rpp-live-title{font-size:13px}
-  .rpp-live-sub{font-size:10.5px}
-  .rpp-live-btn{height:30px;padding:0 12px;font-size:12px}
 
   /* 进度条 */
   .rpp-progress{margin-top:clamp(10px,2vh,18px)}
@@ -562,7 +499,7 @@
   .rpp-times{margin-top:3px;font-size:clamp(10.5px,2.6vw,12px);color:rgba(176,202,236,.62)}
   .rpp-progress.is-back .rpp-times{margin-top:1px}
 
-  /* 控制行：收藏 · 上一档 · 播放 · 下一档 · 设置 */
+  /* 控制行：上一档 · 播放 · 下一档 · 更多（关注已并到底部操作条） */
   .rpp-controls{
     margin-top:clamp(10px,2.6vh,26px);max-width:none;padding:0 clamp(2px,2.6vw,14px);
     grid-template-columns:1fr auto auto auto 1fr;gap:clamp(4px,2vw,14px);
@@ -601,8 +538,6 @@
 @media (max-width:760px) and (max-height:820px){
   .rpp-cover-wrap{width:min(46vw,28vh,240px);margin-top:clamp(8px,4.6vh,44px)}
   .rpp-headline{margin-top:clamp(8px,2vh,20px)}
-  .rpp-livecard{min-height:62px;padding:7px 10px}
-  .rpp-live-thumb{width:46px;height:46px}
   .rpp-controls{margin-top:clamp(8px,2vh,20px)}
   .rpp-actionbar{margin-top:clamp(6px,1.4vh,14px)}
 }
@@ -612,8 +547,6 @@
   .rpp-topbar{min-height:38px}
   .rpp-cover-wrap{width:min(38vw,24vh,200px);margin-top:clamp(4px,3vh,26px)}
   .rpp-program{font-size:clamp(18px,5.1vw,23px)}
-  .rpp-livecard{min-height:56px}
-  .rpp-live-thumb{width:42px;height:42px}
   .rpp-play{width:clamp(46px,12.4vw,54px);height:clamp(46px,12.4vw,54px)}
   .rpp-ctl{width:clamp(34px,9.6vw,42px);height:clamp(34px,9.6vw,42px)}
   .rpp-act{min-height:42px;gap:3px}
@@ -621,7 +554,6 @@
 }
 
 @media (max-width:350px){
-  .rpp-live-btn{padding:0 9px;font-size:11.5px}
   .rpp-vol{flex-basis:110px}
 }
 
@@ -631,7 +563,6 @@
   body.radio-route .view > *{height:auto}
   .rpp-page{height:auto;min-height:100%;overflow:visible}
   .rpp-layout,.rpp-player{height:auto}
-  .rpp-grow{min-height:14px}
   .rpp-utility{position:fixed;left:12px;right:12px;bottom:12px}
 }
 
@@ -660,9 +591,6 @@
   .rpp-stationrow{margin-top:8px}
   .rpp-station{font-size:16px}
   .rpp-tags{margin-top:10px}
-  .rpp-livecard{margin-top:13px;min-height:66px;padding:8px 10px}
-  .rpp-live-thumb{width:46px;height:46px}
-  .rpp-live-btn{padding:0 10px;font-size:11.5px}
   .rpp-progress{margin-top:12px}
   .rpp-controls{margin-top:8px}
   .rpp-utility{margin-top:8px}
@@ -696,8 +624,6 @@
   .rpp-time{margin-top:4px}
   .rpp-stationrow{margin-top:6px}
   .rpp-tags{margin-top:8px}
-  .rpp-livecard{margin-top:8px;min-height:56px;padding:6px 10px}
-  .rpp-live-thumb{width:42px;height:42px}
   .rpp-progress{margin-top:7px}
   .rpp-controls{margin-top:3px}
   .rpp-ctl{width:40px;height:40px}

@@ -237,6 +237,15 @@
     try { NATIVE.lockPortrait(!!on); } catch (e) {}
   }
 
+  /* 系统栏跟随页面底色：电台播放页 / 全屏播放页是深色的，浅色主题下把状态栏、导航栏
+     也切成深色，否则浅色系统栏会夹着深色播放器（云听的全屏播放器同样用深色系统栏）。
+     color 是页面底色（十六进制），不传就交回外观主题那套。
+     旧 APK 没有这个桥方法（网页热更新、壳不更新），调用直接忽略 */
+  function setDarkChrome(on, color) {
+    if (typeof NATIVE.setDarkChrome !== 'function') return;
+    try { NATIVE.setDarkChrome(!!on, color || null); } catch (e) {}
+  }
+
   /* 曲目列表 → 壳里的下载队列。返回交给原生的条数；0 表示没提交（桌面/浏览器没这能力），
      真正入队几条由原生判定（已下载/已在队列的会跳过），结果由原生的 toast 告诉用户 */
   function download(list) {
@@ -419,6 +428,7 @@
     back,
     fullscreen,
     lockPortrait,
+    setDarkChrome,
     playVideo,
     onNativeVideo,
     /* 原生落盘的某条视频进度（毫秒 {p,d,t}）；旧 APK 没这桥方法返回空串 */

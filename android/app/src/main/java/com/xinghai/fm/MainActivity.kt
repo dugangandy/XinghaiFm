@@ -113,6 +113,14 @@ class MainActivity : Activity() {
     @Volatile
     private var selectAllowed = true
 
+    /* 系统栏是否跟随「深色页面」：电台播放页和全屏播放页是深色的（云听的全屏播放器也是深色），
+       浅色主题下若状态栏 / 导航栏还是浅色，就会出现浅色系统栏夹着深色播放器。
+       网页进入这两类页面时调 setDarkChrome(true)，离开时调 false。 */
+    private var darkChrome = false
+
+    /* 深色页面最近一次传过来的底色（切外观时用来复位系统栏） */
+    private var chromeColor: Int? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         current = this
@@ -141,6 +149,43 @@ class MainActivity : Activity() {
 
     /* ── 服务器地址 ── */
     fun serverBase(): String = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_BASE, "") ?: ""
+
+    /* 系统栏配色：跟随当前页面底色。
+       深色页面（电台播放页 / 全屏播放页）用深色系统栏 + 浅色图标；
+       其余页面回到外观设置决定的那套（浅色主题下是浅色系统栏 + 深色图标）。
+       状态栏图标明暗和颜色一起改，只改颜色会出现「白字压白底」。 */
+    private fun applyChrome(darkColor: Int?) {
+        if (darkChrome && darkColor != null) {
+            window.statusBarColor = darkColor
+            window.navigationBarColor = darkColor
+            if (Build.VERSION.SDK_INT >= 23) {
+                var flags = window.decorView.systemUiVisibility
+                flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                if (Build.VERSION.SDK_INT >= 26) {
+                    flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                }
+                window.decorView.systemUiVisibility = flags
+            }
+        } else {
+            ThemePrefs.apply(this, root)
+        }
+    }
+
+    /* 网页调：进入 / 离开深色页面时同步系统栏。
+       color 是页面底色（十六进制），传 null 就用外观主题那套。
+       最近一次的深色底色记在 chromeColor 里：切外观时要用它把系统栏刷回深色，
+       不能写死一个色值——电台页是 #020b1f，全屏播放页是 #05070e。 */
+    fun setDarkChrome(on: Boolean, color: String?) {
+        runOnUiThread {
+            if (darkChrome == on && (color == null || !darkChrome)) return@runOnUiThread
+            darkChrome = on
+            val c = if (on && !color.isNullOrBlank()) {
+                runCatching { Color.parseColor(color) }.getOrNull()
+            } else null
+            if (c != null) chromeColor = c
+            applyChrome(c)
+        }
+    }
 
     /* 封面接口的路径前缀。base 允许带子路径（http://host/fm），
        这种情况下 <img> 的 path 是 /fm/api/cover/…，不能只认 /api/cover/ */
@@ -801,6 +846,8 @@ class MainActivity : Activity() {
                 ThemePrefs.save(this, values[which])
                 ThemePrefs.apply(this, root)
                 applyWebTheme()
+                /* 切完外观，深色页面（电台页 / 播放页）的系统栏还得跟着页面底色走 */
+                if (darkChrome) applyChrome(chromeColor ?: Color.rgb(5, 7, 14)) else ThemePrefs.apply(this, root)
                 dialog.dismiss()
             }
             .setNegativeButton("取消", null)
@@ -1254,6 +1301,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun setFullscreen(on: Boolean) = this@MainActivity.setFullscreen(on)
+
+        /* 系统栏跟随页面底色：电台播放页 / 全屏播放页是深色的，浅色主题下把状态栏、导航栏
+           也切成深色，否则会出现浅色系统栏夹着深色播放器（云听的全屏播放器也是深色系统栏）。
+           网页在进入这两类页面时调 true，离开时调 false。 */
+        @JavascriptInterface
+        fun setDarkChrome(on: Boolean, color: String?) = this@MainActivity.setDarkChrome(on, color)
 
         /* 播放详情页（音频）锁竖屏：只有网页里那一页要禁横屏，
            视频走原生播放器（VideoPlayerActivity 自己管横竖），列表页也照旧跟随系统。

@@ -505,9 +505,10 @@ body.is-server #libSwitch .lib-caret{display:none}
 
 .pb-center{flex:0 1 620px;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:280px}
 .pb-controls{display:flex;align-items:center;gap:14px}
-/* 播放条的 ±15 秒：比常规图标键小一圈，贴着播放键 */
+/* 播放条的 ±15 秒：比常规图标键小一圈，贴着播放键。
+   26px 是下限——再小图标里那行 "15S"（38 网格）就只剩 7px 出头，读不清。 */
 .pb-controls .skip-btn{width:34px;height:34px;margin:0 -4px}
-.pb-controls .skip-btn .i{width:22px;height:22px}
+.pb-controls .skip-btn .i{width:26px;height:26px}
 .pb-scrub-row{display:flex;align-items:center;gap:10px;width:100%}
 .pb-scrub-row .tnum{font-size:10.5px;color:var(--dim);min-width:38px;text-align:center}
 .pb-scrub-row .cur{color:var(--txt-2)}
@@ -668,6 +669,8 @@ body.is-server #libSwitch .lib-caret{display:none}
 .sheet-meta p{margin-top:6px;font-size:12.5px;color:var(--dim)}
 .sheet-scrub-row{display:flex;align-items:center;gap:12px;width:100%}
 .sheet-scrub-row .tnum{font-size:11px;color:var(--dim);min-width:42px;text-align:center}
+/* 桌面端全屏播放器的 ±15 秒：26px 下 "15S" 才看得清 */
+.sheet-scrub-row .skip-btn .i{width:26px;height:26px}
 .sheet-controls{display:flex;align-items:center;justify-content:center;gap:clamp(10px,2vw,20px);width:100%}
 .sheet-extra{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
 /* 新版播放页（操作行 / 控制行队列+定时 / 底部专辑卡）只在手机上启用：

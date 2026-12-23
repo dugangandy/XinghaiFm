@@ -360,7 +360,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   #shCur{grid-area:times;justify-self:start}
   #shDur{grid-area:times;justify-self:end}
   .sheet-scrub-row .skip-btn{width:38px;height:38px;color:var(--txt-2)}
-  .sheet-scrub-row .skip-btn .i{width:24px;height:24px}
+  .sheet-scrub-row .skip-btn .i{width:26px;height:26px}
   /* 轨道收细、去掉霓虹光晕，改成干净的浅色进度（参考主流播客播放页） */
   #shScrub .scrub-track{height:4px;background:rgba(255,255,255,.15)}
   #shScrub .scrub-buf{background:rgba(255,255,255,.22)}
@@ -733,13 +733,17 @@ body.app-fs .vstage{
   .tabbar[hidden]{display:none}
   .tb-item{
     flex:1 1 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-    color:var(--txt-2);font-size:10.5px;letter-spacing:.02em;
+    /* 文字 12px / 500：原来 10.5px 在 360 宽屏上偏小，中文标签几乎贴着看不清 */
+    color:var(--txt-2);font-size:12px;font-weight:500;letter-spacing:0;
     transition:color .18s var(--ease),transform .18s var(--ease);
   }
   .tb-item:active{transform:scale(.94)}
-  .tb-item .i{width:22px;height:22px}
-  .tb-item.on{color:var(--accent-ink)}
-  .tb-item.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.5))}
+  .tb-item .i{width:23px;height:23px}
+  /* 激活态三重信号：填充图标 + 主色 + 600 字重（不只靠颜色） */
+  .tb-item .tb-ic-fill{display:none}
+  .tb-item.on{color:var(--accent-ink);font-weight:600}
+  .tb-item.on .tb-ic{display:none}
+  .tb-item.on .tb-ic-fill{display:block}
   /* 有底部栏时：播放条、内容留白、定位键、toast 再让出一截，避免被 tab 栏压住 */
   body.has-tabbar .playerbar{bottom:calc(var(--tabbar-h) + var(--sab))}
   body.has-tabbar .view{padding-bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 18px)}
