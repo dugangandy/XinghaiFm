@@ -298,7 +298,7 @@
               '<button type="button" class="rpp-skip" id="rppBack15" title="后退 15 秒" aria-label="后退 15 秒">' + icon('back15') + '</button>' +
               '<div class="rpp-scrub live" id="rppScrub" role="slider" aria-label="播放进度" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
                 '<div class="rpp-track" aria-hidden="true">' +
-                  '<i class="rpp-wave-bg"></i>' +
+                  '<span class="rpp-wave-bg"><i></i></span>' +
                   '<span class="rpp-wave-fg"><i></i></span>' +
                   '<i class="rpp-knob"></i>' +
                 '</div>' +
