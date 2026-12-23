@@ -65,6 +65,8 @@
   let rootName = '';
   let scannedAt = 0;
   let libId = '';
+  /* 跨库只读快照缓存（见 snapshotOf）：活动库一旦重建 / 切换就作废 */
+  let snapCache = null;
   /* 当前内存模型是按哪种口径分组的：
        flat 默认（每个文件夹 = 一张专辑）
        cat  二级目录（一级 = 分类，二级 = 专辑）
@@ -613,6 +615,7 @@
     /* 推给数据库（fs.pushMeta 会攒批，且按 400 条拆包）。纯网页本地库没有后端，这里直接 no-op */
     if (Object.keys(touchedMeta).length) pushMeta({ albumMeta: touchedMeta });
 
+    snapCache = null;
     albums = nextAlbums.sort(albumSort);
     tracks = nextTracks;
     reindex();
@@ -699,6 +702,7 @@
      enterLib 是「先 pullMeta 再 restore」，而 applyMeta 的 albumMeta 用 rootKey 当前缀——
      不先切过来的话，切库时会把新库的整理写到上一个库的键下，导致专辑列表看起来不对。 */
   function prime(id) {
+    snapCache = null;
     libId = id || '';
     const cached = db.index(id);
     if (cached) {
@@ -717,6 +721,7 @@
   }
 
   function restore(id) {
+    snapCache = null;
     ensureMetaKeys();
     const cached = db.index(id);
     if (!cached || !cached.albums || !cached.albums.length) return false;
@@ -750,6 +755,140 @@
     reindex();
     if (FM.covers) FM.covers.apply();
     return true;
+  }
+
+  /* ── 跨库只读快照 ──
+     手机端「有声书 / 影视」tab 浏览的不是活动库时，用本机 index:<libId> 缓存还原一份只读模型：
+     切 tab 只换视图，不调 fs.activate、不重建活动模型，正在播的曲目 / 队列 / 底栏完全不动。
+     推导口径与 restore + reindex 一致（含 videoCount、改名、隐藏、收藏标记），但写入接口一概
+     不暴露——进度 / 分类 / 时长 / 收藏仍只归活动库；用户点播放时再走 switchLib 真正切库。 */
+  function storeList(key) {
+    try {
+      const v = (FM.store && FM.store.read) ? FM.store.read(key, []) : [];
+      return Array.isArray(v) ? v : [];
+    } catch (e) { return []; }
+  }
+  /* 分类展示顺序：手动排过序的按 order，否则按名称；平铺模式滤掉目录分类（d 前缀） */
+  function orderCats(list, manual, grouped) {
+    let out = Array.isArray(list) ? list : [];
+    if (!grouped) out = out.filter(function (c) { return String(c.id).charAt(0) !== 'd'; });
+    return out.slice().sort(function (a, b) {
+      if (manual) return (Number(a.order) || 0) - (Number(b.order) || 0) || U.naturalCompare(a.name || '', b.name || '');
+      return U.naturalCompare(a.name || '', b.name || '') || (Number(a.order) || 0) - (Number(b.order) || 0);
+    });
+  }
+  function snapshotOf(id) {
+    const cached = db.index(id);
+    const rootName2 = cached.rootName || '';
+    const rootKey2 = String(cached.root || cached.rootName || '');
+    const mode = (cached.dirMode === 'cat' || cached.dirMode === 'auto' || cached.dirMode === 'flat')
+      ? cached.dirMode : (cached.dirGroup ? 'cat' : 'flat');
+    const grouped = mode !== 'flat';
+    const rawCats = db.catsFor(id);
+    const manual = !!(FM.store && FM.store.read && FM.store.read('catsManual:' + id, false));
+    /* rawCats=null 表示这个库的分类从未初始化过：像 restore 一样别按空集过滤（否则分类全掉） */
+    const catsList = orderCats(rawCats, manual, grouped);
+    /* 归属校验按原始分类全集（与 restore 的 ensureCats 口径一致），不要用展示时已滤掉 d 前缀的 catsList */
+    const catIds = rawCats === null ? null : new Set((Array.isArray(rawCats) ? rawCats : []).map(function (c) { return c.id; }));
+    const metas = db.albumMeta();
+    const favIds = new Set(storeList('favs:' + id));
+    const favTrackIds = new Set(storeList('favTracks:' + id));
+    const albumsS = indexAlbums(cached).map(function (a) {
+      const m = metas[rootKey2 + '|' + a.id] || {};
+      const own = !m.root || m.root === rootKey2;
+      return Object.assign({ path: a.key === '__root__' ? '' : (a.key || '') }, a, {
+        cats: own ? (catIds ? (m.cats || []).filter(function (x) { return catIds.has(x); }) : (m.cats || []).slice()) : [],
+        fav: favIds.has(a.id), pinned: own && !!m.pinned, hidden: own && !!m.hidden,
+        title: (own && m.title) || a.title
+      });
+    }).sort(albumSort);
+    const tracksS = (cached.tracks || []).map(function (row) {
+      const t = rowTrack(row, cached);
+      t.fav = favTrackIds.has(t.id);
+      return t;
+    });
+    const albumMap2 = new Map(), trackMap2 = new Map(), byAlbum2 = new Map();
+    albumsS.forEach(function (a) { albumMap2.set(a.id, a); byAlbum2.set(a.id, []); a.videoCount = 0; });
+    tracksS.forEach(function (t) {
+      trackMap2.set(t.id, t);
+      if (byAlbum2.has(t.albumId)) {
+        byAlbum2.get(t.albumId).push(t);
+        if (t.kind === 'video') albumMap2.get(t.albumId).videoCount++;
+      }
+    });
+    byAlbum2.forEach(function (l) { l.sort(function (a, b) { return a.order - b.order; }); });
+    return {
+      readonly: true,
+      libId: id,
+      get rootName() { return rootName2; },
+      get rootKey() { return rootKey2; },
+      get scannedAt() { return Number(cached.scannedAt) || 0; },
+      dirMode: function () { return mode; },
+      isDirGroup: function () { return grouped; },
+      isAutoGroup: function () { return mode === 'auto'; },
+      albums: function () { return albumsS.slice(); },
+      tracks: function () { return tracksS.slice(); },
+      allAlbums: function (opt) {
+        const o = opt || {};
+        return albumsS.filter(function (a) {
+          if (!o.showHidden && a.hidden) return false;
+          if (o.cat && a.cats.indexOf(o.cat) < 0) return false;
+          if (o.fav && !a.fav) return false;
+          return true;
+        });
+      },
+      album: function (aid) { return albumMap2.get(aid) || null; },
+      track: function (tid) { return trackMap2.get(tid) || null; },
+      albumTracks: function (aid) { return (byAlbum2.get(aid) || []).slice(); },
+      cats: function () { return catsList.slice(); },
+      albumStat: function (album) { return statOf(byAlbum2.get(album.id) || [], db.progress()); },
+      progressOf: progressOf
+    };
+  }
+
+  /* 快照签名里的元数据 / 收藏片段：只扫该库 rootKey 前缀下的条目，避免每次重绘都序列化整份 albumMeta */
+  function metaSigOf(cached) {
+    const root = String((cached && (cached.root || cached.rootName)) || '');
+    const prefix = root + '|';
+    const metas = db.albumMeta() || {};
+    let out = '';
+    Object.keys(metas).forEach(function (k) {
+      if (k.indexOf(prefix) !== 0) return;
+      const m = metas[k] || {};
+      out += k + '=' + (m.root || '') + '\u0001' + (m.title || '') + '\u0001' +
+        (m.pinned ? '1' : '0') + (m.hidden ? '1' : '0') + '\u0001' +
+        (m.cats || []).join('\u0002') + '\u0003';
+    });
+    return out;
+  }
+  function favSigOf(id) {
+    const f = storeList('favs:' + id).slice().sort();
+    const t = storeList('favTracks:' + id).slice().sort();
+    return JSON.stringify(f) + '|' + JSON.stringify(t);
+  }
+  /* FM.lib.view(libId)：拿某个库的只读模型给浏览视图用。
+     · 空 / 就是活动库 → 返回活动模型自己（行为与原来完全一致）
+     · 别的库 → index:<libId> 缓存还原的只读快照，没有缓存返回 null（由界面提示先切过去扫描）
+     活动库重建 / 切换（prime / restore / build / clear）时快照缓存作废；索引、该库元数据、收藏任一变化也会重建。 */
+  function view(id) {
+    const want = id || libId;
+    if (!want || want === libId) return FM.lib;
+    const cached = db.index(want);
+    if (!cached || !Array.isArray(cached.albums) || !cached.albums.length) {
+      if (snapCache && snapCache.id === want) snapCache = null;
+      return null;
+    }
+    let sig = [cached.scannedAt || 0, cached.root || '', cached.rootName || '',
+      cached.dirMode || '', cached.dirGroup ? '1' : '0'].join('|');
+    try {
+      sig += '|c:' + JSON.stringify(db.catsFor(want)) +
+        '|cm:' + ((FM.store && FM.store.read && FM.store.read('catsManual:' + want, false)) ? '1' : '0') +
+        '|m:' + metaSigOf(cached) + '|f:' + favSigOf(want);
+    } catch (e) {}
+    if (snapCache && snapCache.id === want && snapCache.sig === sig) return snapCache.model;
+    const model = snapshotOf(want);
+    snapCache = { id: want, sig: sig, model: model };
+    return model;
   }
 
   /* ── 查询 ── */
@@ -1034,10 +1173,8 @@
     /* 上报由 player.saveProgress 按 10 秒 / 强制点触发，这里只落本地缓存 */
   }
 
-  function albumStat(album) {
-    const list = byAlbum.get(album.id) || [];
+  function statOf(list, all) {
     let dur = 0, pos = 0, doneCount = 0, started = 0, lastAt = 0;
-    const all = db.progress();
     list.forEach(function (t) {
       const p = all[t.id];
       const d = t.duration || (p && p.d) || 0;
@@ -1051,6 +1188,9 @@
     });
     const pct = dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : (list.length ? Math.round(doneCount / list.length * 100) : 0);
     return { count: list.length, dur, pos, pct, doneCount, started, lastAt };
+  }
+  function albumStat(album) {
+    return statOf(byAlbum.get(album.id) || [], db.progress());
   }
 
   function recomputeAlbum(albumId) {
@@ -1141,14 +1281,7 @@
     return !!libId && !!FM.store.read('catsManual:' + libId, false);
   }
   function cats() {
-    let list = ensureCats();
-    /* 平铺模式不展示「目录分类」（d 前缀）：那是按目录分两级时自动建的，
-       切回平铺后没有专辑会挂上去，留着点进去就是空的 */
-    if (!dirGroupMode) list = list.filter(function (c) { return String(c.id).charAt(0) !== 'd'; });
-    return list.slice().sort(function (a, b) {
-      if (manualCatOrder()) return (Number(a.order) || 0) - (Number(b.order) || 0) || U.naturalCompare(a.name || '', b.name || '');
-      return U.naturalCompare(a.name || '', b.name || '') || (Number(a.order) || 0) - (Number(b.order) || 0);
-    });
+    return orderCats(ensureCats(), manualCatOrder(), dirGroupMode);
   }
   function saveCats(list, patch) {
     db.setCatsFor(libId, list);
@@ -1294,6 +1427,7 @@
 
   /* 一个库都没有时把内存里的模型清干净 */
   function clear() {
+    snapCache = null;
     albums = []; tracks = []; rootName = ''; rootKey = ''; libId = ''; scannedAt = 0;
     setDirMode('flat');
     reindex();
@@ -1301,6 +1435,7 @@
 
   FM.lib = {
     build, prime, restore, saveIndex, clear,
+    view,
     ensureCats, groupFiles, dirCatId,
     dirMode: () => dirMode,
     isDirGroup: () => dirGroupMode,

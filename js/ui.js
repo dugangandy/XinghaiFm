@@ -4,7 +4,7 @@
   const U = FM.util, L = FM.lib, P = FM.player;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, albumId: null, radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0 };
+  const state = { view: 'home', cat: null, albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0 };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -27,6 +27,8 @@
   }
   let gridTail = null;        // 还没画出来的专辑（滚动加载用）
   let trackTail = null;       // 手机端还没画出来的曲目（滚动加载用）
+  let gridOpts = null;        // 当前网格的渲染上下文（跨库浏览时带 browseLib，追加批次沿用）
+  let trackOpts = null;       // 当前曲目列表的渲染上下文（同上）
   let searchTail = null;      // 搜索结果当前标签下、还没画出来的条目（滚动加载用）
   let searchTotal = 0;        // 当前标签的命中总数（副标题「当前显示 x / y」用）
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
@@ -953,30 +955,72 @@
     refs.tabbar.hidden = !show;
   }
 
-  /* 点底部栏：有声书 / 影视各自记住自己的库并自动切过去（切库会停播，用户已确认接受） */
-  async function switchToTab(key) {
-    if (navLocked()) { toast(NAV_LOCK_TIP); return; }
-    if (key === 'audiobook' || key === 'video') {
-      let want = FM.store.read('tabLib.' + key, '');
-      if (!want && key === 'video') want = libByName('电影');   /* 影视默认加载【电影】库 */
-      const l = want ? FM.fs.libs().find(function (x) { return x.id === want && !x.missing; }) : null;
-      if (l && want !== FM.fs.activeId) {
-        try { await switchLib(want); } catch (e) {}
-        /* switchLib 内部吞掉异常只 toast，不一定真切成功：确认激活后再落记忆，
-           避免「记住了但没切过去」的脏值；失败则保持原记忆不动 */
-        if (FM.fs.activeId === want) FM.store.write('tabLib.' + key, want);
-      } else if (want && !l) {
-        /* 记住的库已不存在（被移除 / 目录丢失）：清掉脏记忆，下次回落到默认库 */
-        FM.store.write('tabLib.' + key, '');
-      }
+  /* ── 浏览库（browse lib）──
+     手机端「有声书 / 影视」tab 各有自己的浏览库（tabLib.<key>），与活动库（FM.fs.activeId /
+     FM.lib 实时模型）解耦：切 tab 只换浏览视图，不调 switchLib，正在播的曲目 / 队列 / 底栏完全不动。
+     浏览别的库时用 FM.lib.view() 的只读快照渲染；只有点播放才通过 switchLib 真正切库并替换当前播放。
+     桌面端没有这层，仍一律看活动库。 */
+  function validLib(id) {
+    if (!id) return null;
+    const libs = FM.fs.libs() || [];
+    for (let i = 0; i < libs.length; i++) if (libs[i].id === id && !libs[i].missing) return libs[i];
+    return null;
+  }
+  function tabBrowseLibId(key) {
+    if (!isPhone() || (key !== 'audiobook' && key !== 'video')) return '';
+    const mem = FM.store.read('tabLib.' + key, '');
+    if (validLib(mem)) return mem;
+    /* 记住的库已删除 / 目录丢失：清掉脏记忆，回落默认（影视→名为「电影」的库→活动库；有声书→活动库） */
+    if (mem) FM.store.write('tabLib.' + key, '');
+    if (key === 'video') {
+      const movie = libByName('电影');
+      if (validLib(movie)) return movie;
     }
+    return '';
+  }
+  /* 切库成功后：哪个 tab 的浏览库正好是这个库就把它记到那个 tab 名下（影视默认的「电影」也在此落盘） */
+  function rememberTabLib(id) {
+    if (!id || !isPhone()) return;
+    ['audiobook', 'video'].forEach(function (key) {
+      if (FM.store.read('tabLib.' + key, '') === id) return;
+      if (tabBrowseLibId(key) === id) FM.store.write('tabLib.' + key, id);
+    });
+  }
+  /* tab 视图当前解析出的浏览库：{ key, libId, foreign, model, lib }；foreign 时 model 是只读快照，没缓存为 null */
+  function kindBrowse(kind) {
+    const key = kind === 'video' ? 'video' : 'audiobook';
+    const want = tabBrowseLibId(key);
+    const active = FM.fs.activeId || '';
+    const libId = want || active;
+    const foreign = !!libId && libId !== active;
+    return { key: key, libId: libId, foreign: foreign, model: foreign ? FM.lib.view(libId) : L, lib: validLib(libId) };
+  }
+  function browseName(B) {
+    return (B && ((B.lib && B.lib.name) || (B.model && B.model.rootName))) || '资源库';
+  }
+  /* 专辑详情用哪个库的模型：hash 带了 /album/<id>/<libId> 且不是活动库 → 只读快照（不切库）。
+     missing：'' 正常 / 'noindex' 该库本机没有索引 / 'gone' 库已删除或目录丢失 */
+  function albumBrowse() {
+    const bid = state.albumLib || '';
+    const active = FM.fs.activeId || '';
+    if (!bid || bid === active) return { libId: active, foreign: false, model: L, lib: validLib(active), missing: '' };
+    const lib = validLib(bid);
+    if (!lib) return { libId: bid, foreign: true, model: null, lib: null, missing: 'gone' };
+    const model = FM.lib.view(bid);
+    if (!model) return { libId: bid, foreign: true, model: null, lib: lib, missing: 'noindex' };
+    return { libId: bid, foreign: true, model: model, lib: lib, missing: '' };
+  }
+
+  /* 点底部栏：只切视图。有声书 / 影视用各自的浏览库，不再自动 switchLib —— 那会 P.stop() 把正在听/看的打断 */
+  function switchToTab(key) {
+    if (navLocked()) { toast(NAV_LOCK_TIP); return; }
     const t = TOP_TABS.filter(function (x) { return x.key === key; })[0];
     if (t) go(t.hash);
   }
 
-  /* 在「有声书 / 影视」里手动切资源库：切完把所选库记到该 tab 名下 */
+  /* 在 tab 页头手动选浏览库：只改这个 tab 显示哪个库，不切活动库、不断播 */
   function pickTabLib(key) {
-    openLibSwitch(function (id) { if (id) FM.store.write('tabLib.' + key, id); });
+    openLibSwitch(null, { browse: key });
   }
 
   function renderNav() {
@@ -1368,12 +1412,19 @@
     state.q = '';
     state.qTab = 'album';
     state.radioId = '';
+    state.albumLib = '';
     refs.searchInput.value = '';
     refs.searchClear.hidden = true;
     /* 顺带刷一下占位：从搜索结果点进专辑时会 push 一条历史，回来后提示词要跟着换 */
     paintSearchHint();
     if (!seg.length) { state.view = 'home'; }
-    else if (seg[0] === 'album') { state.view = 'album'; state.albumId = seg[1]; }
+    else if (seg[0] === 'album') {
+      state.view = 'album';
+      state.albumId = seg[1];
+      /* 跨库浏览的专辑带库 id（#/album/<id>/<libId>）：浏览别的库不切活动库、不断播；
+         没带就是活动库的专辑（老链接 / 搜索结果切换后进入） */
+      state.albumLib = seg[2] || '';
+    }
     else if (seg[0] === 'cat') { state.view = 'cat'; state.cat = seg[1]; }
     else if (seg[0] === 'downloads' && seg[2] === 'more') { state.view = 'dlMore'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[2] === 'remove') { state.view = 'dlRemove'; state.albumId = seg[1]; }
@@ -1432,7 +1483,14 @@
     trackTail = null;
     searchTail = null;
     /* 批量下载/删除页：让页面铺满（没有播放条时不留底部空档） */
-    if (!L.albums().length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio') { v.classList.remove('dl-view'); renderWelcome(); return; }
+    /* 空库兜底按「当前视图实际用的模型」判断：跨库浏览时快照里可能有内容，活动库空也不能把页面判成欢迎页；
+       跨库浏览遇到无缓存 / 库已丢由 viewKind / viewAlbum 自己给说明页 */
+    const kindB0 = (state.view === 'audiobook' || state.view === 'video') ? kindBrowse(state.view) : null;
+    const albumB0 = state.view === 'album' ? albumBrowse() : null;
+    const foreignView0 = !!((kindB0 && kindB0.foreign) || (albumB0 && albumB0.foreign));
+    const viewAlbums = kindB0 ? (kindB0.model ? kindB0.model.albums() : null)
+      : (albumB0 ? (albumB0.model ? albumB0.model.albums() : null) : L.albums());
+    if (!foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio') { v.classList.remove('dl-view'); renderWelcome(); return; }
     v.classList.toggle('dl-view', state.view === 'dlMore' || state.view === 'dlRemove');
     /* 专辑管理：页面撑满、列表自己滚，底部操作条不浮在内容上 */
     v.classList.toggle('am-view', state.view === 'albumManage' && !state.q);
@@ -1466,7 +1524,10 @@
     syncLocateFab();
     centerActiveTab();
     if (state.view === 'album' && !state.q && state.albumId) {
-      probeDurations(L.albumTracks(state.albumId));
+      /* 跨库浏览的专辑不探时长：probeDurations 会写 FM.lib.setDuration 并 pushMeta，只能落在活动库 */
+      const ab = albumBrowse();
+      if (ab.model && !ab.foreign) probeDurations(ab.model.albumTracks(state.albumId));
+      else probeToken++;
     } else {
       probeToken++;
     }
@@ -1482,16 +1543,20 @@
      别的库的封面从各自那份索引里现查（FM.covers.forAlbum），查不到才退回首字渐变 */
   function albumCard(a, opts) {
     const o = opts || {};
+    const browseLib = o.browseLib || '';    /* 跨库浏览：卡片本体只进只读详情，播放键才切库 */
     const foreign = !!o.libId && !o.self;
     const initial = initialOf(a);
     /* 别的库的专辑对象来自 index:<libId> 缓存，没有 cover 字段：按 libId 现查一份
        （covers.js 里按库存了索引，索引还没读到时返回 null，读完会补一次静默重绘） */
-    const cover = a.cover || (foreign && FM.covers ? FM.covers.forAlbum(a, o.libId) : null);
+    const coverLib = browseLib || o.libId;
+    const cover = a.cover || ((foreign || browseLib) && FM.covers ? FM.covers.forAlbum(a, coverLib) : null);
     const art = cover
       ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
       : '<div class="rings"><i></i><i></i><i></i></div><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
     const libAttr = foreign ? ' data-lib="' + esc(o.libId) + '"' : '';
-    return '<article class="card' + (a.fav ? ' fav' : '') + (a.hidden ? ' is-hidden' : '') + '" data-id="' + a.id + '"' + libAttr + ' draggable="' + (foreign ? 'false' : 'true') + '" style="' +
+    /* 播放键的 data-lib：跨库搜索卡带在卡片上；跨库浏览卡只带在播放键上（卡片点击不切库） */
+    const playAttr = foreign ? libAttr : (browseLib ? ' data-lib="' + esc(browseLib) + '"' : '');
+    return '<article class="card' + (a.fav ? ' fav' : '') + (a.hidden ? ' is-hidden' : '') + '" data-id="' + a.id + '"' + libAttr + ' draggable="' + (foreign || browseLib ? 'false' : 'true') + '" style="' +
       U.coverVars(a.seed) + '">' +
       '<div class="card-cover' + (cover ? ' has-photo' : '') + '">' +
         art +
@@ -1501,7 +1566,7 @@
         (foreign && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
         /* 首页分类区块把集数收在封面角上，别的列表页继续只留封面 + 标题 */
         (o.ep && a.count ? '<span class="card-ep" title="共 ' + a.count + ' 集">' + a.count + ' 集</span>' : '') +
-        '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + libAttr + ' title="播放全部">' + icon('play') + '</button>' +
+        '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部">' + icon('play') + '</button>' +
       '</div>' +
       '<div class="card-body">' +
         '<h3 class="card-title" title="' + esc(a.title) + '">' + esc(a.title) + '</h3>' +
@@ -1509,7 +1574,8 @@
     '</article>';
   }
 
-  function gridHtml(list) {
+  function gridHtml(list, opts) {
+    gridOpts = opts || null;
     if (!list.length) {
       gridTail = null;
       return '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
@@ -1518,7 +1584,7 @@
     /* 首屏只画前 gridShown 张，剩下的滚到底（或点按钮）再追加，避免一次解析几百张卡 */
     const shown = Math.min(list.length, state.gridShown || GRID_BATCH);
     gridTail = list.length > shown ? list : null;
-    return '<div class="grid">' + list.slice(0, shown).map(albumCard).join('') + '</div>' +
+    return '<div class="grid">' + list.slice(0, shown).map(function (a) { return albumCard(a, gridOpts); }).join('') + '</div>' +
       (gridTail ? moreHtml(list.length - shown) : '');
   }
 
@@ -1535,7 +1601,7 @@
     const next = gridTail.slice(shown, shown + GRID_BATCH);
     if (!next.length) { gridTail = null; paintMoreLabel(); return; }
     const tmp = document.createElement('div');
-    tmp.innerHTML = next.map(albumCard).join('');
+    tmp.innerHTML = next.map(function (a) { return albumCard(a, gridOpts); }).join('');
     const frag = document.createDocumentFragment();
     while (tmp.firstChild) frag.appendChild(tmp.firstChild);
     host.appendChild(frag);
@@ -2092,25 +2158,58 @@
   }
 
   /* ── 有声书 / 影视：按媒体类型过滤的作品页，可切换资源库 ── */
+  /* 有声书 / 影视：手机端按本 tab 记住的浏览库渲染（别的库走只读快照，不切活动库、不断播）；
+     桌面端 B.libId 恒为活动库，行为与原来一致 */
   function viewKind(kind) {
     const isV = kind === 'video';
-    const all = L.allAlbums({ showHidden: state.showHidden });
-    const list = all.filter(function (a) { return isV ? a.videoCount > 0 : !a.videoCount; });
+    const key = isV ? 'video' : 'audiobook';
+    const B = kindBrowse(kind);
+    const name = browseName(B);
     const wrap = U.el('div');
-    wrap.innerHTML =
-      '<div class="view-head"><div>' +
+    const head = '<div class="view-head"><div>' +
         '<div class="page-title">' + (isV ? '影视' : '有声书') + '<span class="accent"> · </span>' +
-          '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(libLabel()) + '</span></div>' +
-        '<div class="page-sub">' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑') + '</div>' +
+          '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
+        '<div class="page-sub"></div>' +
       '</div>' +
       '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>' +
-      '</div>' +
-      (list.length ? gridHtml(list)
+      '</div>';
+    if (!B.model) {
+      /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
+      wrap.innerHTML = head +
+        '<div class="empty"><div class="empty-art">' + icon(isV ? 'video' : 'headphones') + '</div>' +
+          '<h3>「' + esc(name) + '」在本机还没有索引</h3>' +
+          '<p>切到这个资源库扫描一次后，就能在这里浏览它（切换会停止当前播放）。</p>' +
+          '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
+        '</div>';
+      const pick0 = wrap.querySelector('.libpick-chip');
+      if (pick0) pick0.onclick = function () { pickTabLib(key); };
+      const scan0 = wrap.querySelector('.browse-scan');
+      if (scan0) scan0.onclick = function () { switchLib(B.libId); };
+      if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
+      return wrap;
+    }
+    const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) {
+      return isV ? a.videoCount > 0 : !a.videoCount;
+    });
+    const foreign = B.foreign;
+    if (foreign && B.libId) wrap.dataset.browse = B.libId;
+    const tip = foreign
+      ? '<div class="browse-tip">' + icon('library') + '<span>正在浏览「' + esc(name) + '」· 点播放会切到该库并替换当前播放</span></div>'
+      : '';
+    const emptyHead = isV
+      ? (foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视')
+      : (foreign ? '「' + esc(name) + '」里没有有声书' : '这里还没有有声书');
+    const emptyTip = (isV && !foreign)
+      ? '当前资源库里没有视频文件，可在「选择资源库」里切到「电影」。'
+      : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。';
+    wrap.innerHTML = head + tip +
+      (list.length ? gridHtml(list, foreign ? { browseLib: B.libId } : null)
         : '<div class="empty"><div class="empty-art">' + icon(isV ? 'video' : 'headphones') + '</div>' +
-          '<h3>' + (isV ? '这里还没有影视' : '这里还没有有声书') + '</h3>' +
-          '<p>' + (isV ? '当前资源库里没有视频文件，可在「选择资源库」里切到「电影」。' : '当前资源库里没有音频专辑，可切换资源库看看。') + '</p></div>');
+          '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
+    const sub = wrap.querySelector('.page-sub');
+    if (sub) sub.textContent = isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑';
     const pick = wrap.querySelector('.libpick-chip');
-    if (pick) pick.onclick = function () { pickTabLib(isV ? 'video' : 'audiobook'); };
+    if (pick) pick.onclick = function () { pickTabLib(key); };
     return wrap;
   }
 
@@ -3192,28 +3291,77 @@
 
   /* ── 专辑详情 ── */
   function viewAlbum(id) {
-    const a = L.album(id);
-    if (!a) return viewGridPage('专辑不存在', '可能已被移除，请重新扫描资源库', L.albums());
-    const st = L.albumStat(a);
-    const filtered = albumTracksFiltered(a);
-    const trackHtml = trackListHtml(filtered);
+    const B = albumBrowse();
+    if (B.foreign && !B.model) {
+      /* 跨库浏览但该库在本机没索引缓存 / 库已不可用：给说明页，不回落活动库（专辑 id 可能跨库撞名） */
+      const name = browseName(B);
+      const gone = B.missing === 'gone';
+      const wrap = U.el('div');
+      wrap.innerHTML = '<div class="view-head"><div>' +
+          '<div class="page-title">专辑<span class="accent"> · </span>' +
+            '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
+        '</div></div>' +
+        '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
+          '<h3>' + (gone ? '「' + esc(name) + '」已不可用' : '「' + esc(name) + '」在本机还没有索引') + '</h3>' +
+          '<p>' + (gone ? '这个资源库已被移除，或目录不存在。' : '切到这个资源库扫描一次后，就能在这里浏览它的专辑（切换会停止当前播放）。') + '</p>' +
+          (gone ? '' : '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>') +
+        '</div>';
+      if (B.libId) wrap.dataset.browse = B.libId;
+      const scan = wrap.querySelector('.browse-scan');
+      if (scan) scan.onclick = function () { switchLib(B.libId); };
+      return wrap;
+    }
+    const M = B.model || L;
+    const a = M.album(id);
+    if (!a) {
+      if (!B.foreign) return viewGridPage('专辑不存在', '可能已被移除，请重新扫描资源库', M.albums());
+      /* 跨库浏览时不能回落成活动库的网格：专辑 id 只由库内相对路径派生，两库可能撞名；
+         这里给只读说明页，避免把外库专辑当活动库渲染 / 播放 */
+      const name = browseName(B);
+      const wrap = U.el('div');
+      if (B.libId) wrap.dataset.browse = B.libId;
+      wrap.innerHTML = '<div class="view-head"><div>' +
+          '<div class="page-title">专辑<span class="accent"> · </span>' +
+            '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
+        '</div></div>' +
+        '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
+          '<h3>「' + esc(name) + '」里找不到这张专辑</h3>' +
+          '<p>可能已被移出资源库或改名，返回列表重新选择即可；当前播放不会被打断。</p>' +
+          '<div class="empty-actions"><button class="btn btn-primary" data-act="back">返回上一页</button></div>' +
+        '</div>';
+      return wrap;
+    }
+    const foreign = B.foreign;
+    const st = foreign ? null : M.albumStat(a);
+    const filtered = albumTracksFiltered(a, M);
+    const trackHtml = trackListHtml(filtered, B);
     /* 「按分类」分组下，一级文件夹自己会做成一张散集专辑（path 不带 /）。
        它的标题就是分类名，再挂一个同名分类 tag 等于自己标自己，纯噪音——
-       这类专辑不显示 tag；二级专辑才挂分类 tag。 */
-    const topCatAlbum = L.dirMode() === 'cat' && !!a.dirCat && String(a.path || '').indexOf('/') < 0;
-    const cats = topCatAlbum ? [] : L.cats().filter(c => a.cats.indexOf(c.id) >= 0);
+       这类专辑不显示 tag；二级专辑才挂分类 tag。跨库浏览读不到活动库的分类名，也不挂 */
+    const topCatAlbum = M.dirMode() === 'cat' && !!a.dirCat && String(a.path || '').indexOf('/') < 0;
+    const cats = (topCatAlbum || foreign) ? [] : M.cats().filter(c => a.cats.indexOf(c.id) >= 0);
     const catTags = cats.map(c => '<span class="tag cat">' + esc(c.name) + '</span>').join('');
-    const tagHtml = topCatAlbum ? '' : a.tags.map(t => '<span class="tag">' + esc(t) + '</span>').join('');
+    const tagHtml = topCatAlbum ? '' : (a.tags || []).map(t => '<span class="tag">' + esc(t) + '</span>').join('');
     const heroTags = (catTags + tagHtml)
       ? '<div class="hero-tags">' + catTags + tagHtml + '</div>' : '';
-    const done = a.count > 0 && st.doneCount >= a.count;
+    const done = !foreign && a.count > 0 && st.doneCount >= a.count;
+    const libAttr = foreign ? ' data-lib="' + esc(B.libId) + '"' : '';
+    const playNow = foreign ? { icon: 'play', text: '播放全部' } : albumPlayLabel(a);
+    const cover = a.cover || ((foreign || (B.libId && B.libId !== FM.fs.activeId)) && FM.covers
+      ? FM.covers.forAlbum(a, B.libId) : null);
+    const metaHtml = foreign
+      ? '<span>' + a.count + ' 集</span><span class="dot"></span><span>' + fmtS(a.size) + '</span>'
+      : '<span>' + a.count + ' 集</span><span class="dot"></span><span>' + fmtS(a.size) + '</span>' +
+        (st.dur ? '<span class="dot"></span><span>' + fmtD(st.dur) + '</span>' : '') +
+        '<span class="dot"></span><span>已听 ' + st.pct + '%</span>' +
+        (done ? '<span class="dot"></span><span style="color:#7ef7d0">已听完</span>' : '');
 
     const wrap = U.el('div');
     wrap.innerHTML =
       backHead('') +
       '<section class="album-hero" style="' + U.coverVars(a.seed) + '">' +
-        '<div class="hero-cover' + (a.cover ? ' has-photo' : '') + '">' +
-          (a.cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(a.cover) + '" alt="">' : '<span class="card-char' + (initialOf(a).length > 2 ? ' word' : '') + '">' + esc(initialOf(a)) + '</span>') +
+        '<div class="hero-cover' + (cover ? ' has-photo' : '') + '">' +
+          (cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '<span class="card-char' + (initialOf(a).length > 2 ? ' word' : '') + '">' + esc(initialOf(a)) + '</span>') +
         '</div>' +
         '<div class="hero-info">' +
           '<div class="hero-heading">' +
@@ -3221,16 +3369,15 @@
             '<h1 class="hero-title" title="' + esc(a.title) + '">' + esc(a.title) + '</h1>' +
             heroTags +
           '</div>' +
-          '<div class="hero-meta"><span>' + a.count + ' 集</span><span class="dot"></span><span>' + fmtS(a.size) + '</span>' +
-            (st.dur ? '<span class="dot"></span><span>' + fmtD(st.dur) + '</span>' : '') +
-            '<span class="dot"></span><span>已听 ' + st.pct + '%</span>' +
-            (done ? '<span class="dot"></span><span style="color:#7ef7d0">已听完</span>' : '') + '</div>' +
+          '<div class="hero-meta">' + metaHtml + '</div>' +
           '<div class="hero-actions">' +
-            '<button class="btn btn-primary" data-act="album-play" data-id="' + a.id + '">' + icon(albumPlayLabel(a).icon) + albumPlayLabel(a).text + '</button>' +
-            '<button class="btn hero-queue" data-act="queue-album" data-id="' + a.id + '">' + icon('list') + '加入队列</button>' +
-            '<button class="btn' + (a.fav ? ' danger' : '') + '" data-act="fav" data-id="' + a.id + '">' + icon(a.fav ? 'heart-fill' : 'heart') + (a.fav ? '已收藏' : '收藏') + '</button>' +
-            '<button class="btn" data-act="more-album" data-id="' + a.id + '">' + icon('more') + '更多</button>' +
+            '<button class="btn btn-primary" data-act="album-play" data-id="' + a.id + '"' + libAttr + '>' + icon(playNow.icon) + playNow.text + '</button>' +
+            (foreign ? '' :
+              '<button class="btn hero-queue" data-act="queue-album" data-id="' + a.id + '">' + icon('list') + '加入队列</button>' +
+              '<button class="btn' + (a.fav ? ' danger' : '') + '" data-act="fav" data-id="' + a.id + '">' + icon(a.fav ? 'heart-fill' : 'heart') + (a.fav ? '已收藏' : '收藏') + '</button>' +
+              '<button class="btn" data-act="more-album" data-id="' + a.id + '">' + icon('more') + '更多</button>') +
           '</div>' +
+          (foreign ? '<div class="browse-tip">' + icon('library') + '<span>正在浏览「' + esc(browseName(B)) + '」· 点播放会切到该库并替换当前播放</span></div>' : '') +
         '</div>' +
       '</section>' +
       '<div class="track-toolbar">' +
@@ -3243,17 +3390,19 @@
       /* 手机端没有分页条，列表底部挂一条收尾提示，滚到底再填文案 */
       (isPhone() ? '<div class="track-end" id="trackEnd">' + (trackTail ? '' : TRACK_END) + '</div>' : '');
 
+    if (foreign && B.libId) wrap.dataset.browse = B.libId;
     return wrap;
   }
 
-  function sortedTracks(a) {
-    const list = L.albumTracks(a.id).slice();
+  function sortedTracks(a, M) {
+    const model = M || L;
+    const list = model.albumTracks(a.id).slice();
     if (state.sortDesc) list.reverse();
     return list;
   }
 
-  function albumTracksFiltered(a) {
-    const list = sortedTracks(a);
+  function albumTracksFiltered(a, M) {
+    const list = sortedTracks(a, M);
     if (!state.detailQ) return list;
     /* 与全站搜索同一套匹配：拼音 / 首字母在专辑内也生效 */
     return list.filter(t => FM.search.matchText(t.title, state.detailQ));
@@ -3345,14 +3494,15 @@
   }
 
   /* 曲目列表的首屏内容：桌面按页切，手机先画一批、剩下的留在 trackTail 里等滚动加载 */
-  function trackListHtml(list) {
+  function trackListHtml(list, B) {
+    trackOpts = B || null;
     if (!isPhone()) {
       trackTail = null;
-      return pageSlice(list).items.map(t => trackRow(t)).join('');
+      return pageSlice(list).items.map(t => trackRow(t, trackOpts)).join('');
     }
     const shown = Math.min(list.length, state.trackShown || PAGE);
     trackTail = list.length > shown ? list : null;
-    return list.slice(0, shown).map(t => trackRow(t)).join('');
+    return list.slice(0, shown).map(t => trackRow(t, trackOpts)).join('');
   }
 
   /* 手机端滚到底：往现有列表里追加下一批，画完最后一批就把「已经到底啦~」挂上 */
@@ -3364,7 +3514,7 @@
     const next = trackTail.slice(shown, shown + PAGE);
     if (next.length) {
       const tmp = document.createElement('div');
-      tmp.innerHTML = next.map(t => trackRow(t)).join('');
+      tmp.innerHTML = next.map(t => trackRow(t, trackOpts)).join('');
       const frag = document.createDocumentFragment();
       while (tmp.firstChild) frag.appendChild(tmp.firstChild);
       host.appendChild(frag);
@@ -3383,9 +3533,10 @@
 
   /* 翻页统一入口：页码在这里收敛到有效范围，翻完把视口滚回列表顶部 */
   function gotoPage(n) {
-    const a = L.album(state.albumId);
+    const B = albumBrowse();
+    const a = B.model && B.model.album(state.albumId);
     if (!a) return;
-    const pages = Math.max(1, Math.ceil(albumTracksFiltered(a).length / PAGE));
+    const pages = Math.max(1, Math.ceil(albumTracksFiltered(a, B.model).length / PAGE));
     const p = Math.min(Math.max(0, isNaN(n) ? 0 : n), pages - 1);
     if (p === state.page) return;
     state.page = p;
@@ -3401,7 +3552,8 @@
     const btn = refs.locateFab;
     if (!btn) return;
     const t = P.current;
-    btn.hidden = !(t && !state.q && state.view === 'album' && state.albumId && t.albumId === state.albumId);
+    btn.hidden = !(t && !state.q && state.view === 'album' && state.albumId && t.albumId === state.albumId
+      && !albumBrowse().foreign);   /* 跨库浏览的专辑是只读快照，当前播放不在里面，定位键没意义 */
   }
 
   /* 定位到当前播放这一集：先在列表里找到它的下标，把还没画出来的那页/那批补上，
@@ -3409,9 +3561,12 @@
   function locateCurrent() {
     const t = P.current;
     if (!t) return;
-    const a = L.album(t.albumId);
+    const B = albumBrowse();
+    /* 跨库浏览的专辑是别的库的只读快照，当前播放一定不在里面（专辑 / 曲目 id 跨库可能撞名） */
+    if (!B.model || B.foreign) return;
+    const a = B.model.album(t.albumId);
     if (!a) return;
-    let list = albumTracksFiltered(a);
+    let list = albumTracksFiltered(a, B.model);
     let idx = list.findIndex(function (x) { return x.id === t.id; });
     let needRender = false;
     if (idx < 0) {
@@ -3419,7 +3574,7 @@
       state.detailQ = '';
       state.page = 0;
       state.trackShown = 0;
-      list = albumTracksFiltered(a);
+      list = albumTracksFiltered(a, B.model);
       idx = list.findIndex(function (x) { return x.id === t.id; });
       if (idx < 0) { toast('当前播放不在这张专辑的节目里'); return; }
       needRender = true;
@@ -3441,26 +3596,30 @@
   /* 专辑详情的曲目行：两行（标题 / 时长），不放播放按钮 —— 点整行就播（见 onViewClick 的 .track 分支）。
      第二行：没听过的只显示时长；听过一部分的显示「已听位置 / 时长」，一眼能看出听到哪了；
      听完的「已听」跟在时长后面，标题那行只留视频这类内容标记。 */
-  function trackRow(t) {
-    const p = L.progressOf(t.id);
-    const playing = P.current && P.current.id === t.id;
+  function trackRow(t, B) {
+    /* B.foreign：跨库只读浏览的行——不读活动库的进度 / 下载 / 播放态（同 rel 同 id 会撞名），
+       行与播放键带 data-lib，点击走 playTrackIn（先切库再播）；更多菜单隐藏 */
+    const foreign = !!(B && B.foreign);
+    const p = foreign ? null : L.progressOf(t.id);
+    const playing = !foreign && P.current && P.current.id === t.id;
     const dur = t.duration || (p && p.d) || 0;
     const flag = p && p.done ? '<span class="tk-flag">已听</span>' : '';
     const vid = t.kind === 'video' ? '<span class="tk-flag vid">' + icon('video') + '视频</span>' : '';
     /* 和以前一样只在「听过一点、又没听完」时显示进度；5 秒以内当作没听过 */
-    const pos = (!p || !p.done) && p && p.p > 5 && dur ? Math.min(p.p, dur) : 0;
+    const pos = (!p || !p.done) && foreign === false && p && p.p > 5 && dur ? Math.min(p.p, dur) : 0;
     /* 时长单独包一层 .tk-dur：后台探到时长后 probeDurations 按这个类就地刷新，
        滚动加载出来的行也能更新，不会一直显示「—」 */
     const sub = pos ? '<span class="tk-cur">' + fmtT(pos) + '</span> / <span class="tk-dur">' + fmtT(dur) + '</span>'
       : '<span class="tk-dur">' + (dur ? fmtT(dur) : '—') + '</span>';
-    return '<li class="track' + (playing ? ' playing' : '') + '" data-id="' + t.id + '" data-album="' + t.albumId + '">' +
+    const libAttr = foreign ? ' data-lib="' + esc(B.libId) + '"' : '';
+    return '<li class="track' + (playing ? ' playing' : '') + '" data-id="' + t.id + '" data-album="' + t.albumId + '"' + libAttr + '>' +
       '<span class="tk-idx">' + (t.order + 1) + '</span>' +
       '<span class="tk-eq"><i></i><i></i><i></i></span>' +
       '<div class="tk-main tk-col">' +
-        '<span class="tk-title-row">' + dlFlag(t) + vid + '<span class="tk-name" title="' + esc(t.title) + '">' + esc(t.title) + '</span></span>' +
+        '<span class="tk-title-row">' + (foreign ? '' : dlFlag(t)) + vid + '<span class="tk-name" title="' + esc(t.title) + '">' + esc(t.title) + '</span></span>' +
         '<span class="tk-sub">' + icon('clock') + sub + flag + '</span>' +
       '</div>' +
-      '<button class="tk-more" data-act="more-track" data-id="' + t.id + '">' + icon('more') + '</button>' +
+      (foreign ? '' : '<button class="tk-more" data-act="more-track" data-id="' + t.id + '">' + icon('more') + '</button>') +
     '</li>';
   }
 
@@ -3610,7 +3769,7 @@
 
   function syncAlbumPlayBtn() {
     const btn = document.querySelector('#view [data-act="album-play"]');
-    if (!btn) return;
+    if (!btn || btn.dataset.lib) return;   /* 跨库浏览的主按钮（data-lib）归只读快照，不按活动库改文案 */
     const a = L.album(btn.dataset.id);
     if (!a) return;
     const l = albumPlayLabel(a);
@@ -4428,12 +4587,13 @@
         state.detailQ = e.target.value.trim();
         state.page = 0;
         state.trackShown = PAGE;      /* 换了关键词就从第一批重新滚 */
-        const a = L.album(state.albumId);
+        const B = albumBrowse();
+        const a = B.model && B.model.album(state.albumId);
         if (!a) return;
-        const filtered = albumTracksFiltered(a);
+        const filtered = albumTracksFiltered(a, B.model);
         const box = document.getElementById('trackList');
         if (box) {
-          box.innerHTML = trackListHtml(filtered);
+          box.innerHTML = trackListHtml(filtered, B);
           applyPlayingState(box);
           paintTrackEnd();
         }
@@ -4480,6 +4640,12 @@
       const id = actEl.dataset.id;
       switch (act) {
         case 'album-play': {
+          /* 跨库浏览的专辑：先切到浏览库（停掉旧播放）再按整张专辑起播；
+             浏览页本身（hash 指向的 tab / 专辑）切过来就是实时模型，留在原地不回首页 */
+          if (actEl.dataset.lib) {
+            playAlbumIn(actEl.dataset.lib, id, actEl.closest('[data-browse]') ? { keepRoute: true } : null);
+            break;
+          }
           const a = L.album(id);
           if (!a) break;
           if (P.current && P.current.albumId === id && !P.nativeVideo) P.toggle();
@@ -4490,7 +4656,10 @@
           /* 下载管理里点卡片播放：进下载详情页，队列只放已下载的 */
           if (state.view === 'downloads' || state.view === 'dlAlbum') { go('#/downloads/' + id); playDlTracks(id); break; }
           if (state.q) FM.search.history.push(state.q);
-          if (actEl.dataset.lib) { playAlbumIn(actEl.dataset.lib, id); break; }
+          if (actEl.dataset.lib) {
+            playAlbumIn(actEl.dataset.lib, id, actEl.closest('[data-browse]') ? { keepRoute: true } : null);
+            break;
+          }
           P.playAlbum(id); break;
         }
         case 'open-dl-album': if (id) go('#/downloads/' + id); break;
@@ -4636,7 +4805,10 @@
           break;
         case 'row-play': {
           if (state.q) FM.search.history.push(state.q);
-          if (actEl.dataset.lib) { playTrackIn(actEl.dataset.lib, id, false); break; }
+          if (actEl.dataset.lib) {
+            playTrackIn(actEl.dataset.lib, id, false, actEl.closest('[data-browse]') ? { keepRoute: true } : null);
+            break;
+          }
           const t = L.track(id);
           if (!t) break;
           if (P.current && P.current.id === id && P.media.src) P.toggle();
@@ -4692,13 +4864,19 @@
     if (card) {
       if (state.q) FM.search.history.push(state.q);
       if (card.dataset.lib) { openAlbumIn(card.dataset.lib, card.dataset.id); return; }
+      /* 跨库只读浏览：卡片本体只是进只读详情（切不切库、播不播由详情里的播放键决定），不在这里切库 */
+      const host = card.closest('[data-browse]');
+      if (host && host.dataset.browse) { go('#/album/' + card.dataset.id + '/' + encodeURIComponent(host.dataset.browse)); return; }
       go((state.view === 'downloads' ? '#/downloads/' : '#/album/') + card.dataset.id);
       return;
     }
     const tr = e.target.closest('.track');
     if (tr) {
       if (state.q) FM.search.history.push(state.q);
-      if (tr.dataset.lib) { playTrackIn(tr.dataset.lib, tr.dataset.id, true); return; }
+      if (tr.dataset.lib) {
+        playTrackIn(tr.dataset.lib, tr.dataset.id, true, tr.closest('[data-browse]') ? { keepRoute: true } : null);
+        return;
+      }
       const t = L.track(tr.dataset.id);
       if (!t) return;
       P.playTrack(t);
@@ -4722,7 +4900,9 @@
       }
     });
     U.$$('.card', root || document).forEach(function (card) {
-      card.classList.toggle('playing', !!(cur && !card.dataset.lib && cur.albumId === card.dataset.id));
+      /* 跨库只读浏览的卡片不带 data-lib（卡片点击只是进详情），按外层浏览标记排除，免得同 id 误亮播放态 */
+      const foreign = !!(card.dataset.lib || (card.closest && card.closest('[data-browse]')));
+      card.classList.toggle('playing', !!(cur && !foreign && cur.albumId === card.dataset.id));
     });
   }
 
@@ -7431,7 +7611,11 @@
   }
 
   /* 换个资源库：手机首页点 logo 弹出，居中显示当前库 + 其余可选库 */
-  function openLibSwitch(onPick) {
+  function openLibSwitch(onPick, opts) {
+    /* opts.browse = 'audiobook' | 'video'：浏览库模式——只改该 tab 显示哪个库，不切活动库、不断播；
+       其余调用方（选择资源库的真切换入口）保持原行为：先 switchLib 再回调 */
+    const browseKey = (opts && opts.browse) || '';
+    const curId = browseKey ? (tabBrowseLibId(browseKey) || FM.fs.activeId) : FM.fs.activeId;
     const list = FM.fs.libs();
     const body = U.el('div', { class: 'lib-pick' });
     if (!list.length) {
@@ -7448,10 +7632,12 @@
       return;
     }
     const ordered = sortedLibs(list);
-    body.innerHTML = '<p class="lib-pick-tip">点其它资源库即可切换' +
+    body.innerHTML = '<p class="lib-pick-tip">' + (browseKey
+      ? '点一个资源库在本页浏览，不会打断当前播放；点播放时才切到该库'
+      : '点其它资源库即可切换') +
       (FM.fs.remote ? '（远程模式，无法在手机上修改资源库）' : '') + '</p>' +
       ordered.map(function (l) {
-        return '<div class="lib-row' + (l.id === FM.fs.activeId ? ' current' : '') + (l.missing ? ' missing' : '') +
+        return '<div class="lib-row' + (l.id === curId ? ' current' : '') + (l.missing ? ' missing' : '') +
           '" data-lib="' + esc(l.id) + '">' + libRowHtml(l) + '</div>';
       }).join('');
     const m = openModal({
@@ -7465,11 +7651,18 @@
       const row = e.target.closest('.lib-row');
       if (!row) return;
       const id = row.dataset.lib;
-      if (!id || id === FM.fs.activeId) return;
+      if (!id) return;
+      if (!browseKey && id === FM.fs.activeId) return;
       const l = list.filter(function (x) { return x.id === id; })[0];
       if (!l) return;
       if (l.missing) { toast('资源库目录不存在，请先在「管理资源库」里重新定位', 'warn'); return; }
       m.close();
+      if (browseKey) {
+        FM.store.write('tabLib.' + browseKey, id);
+        if (typeof onPick === 'function') { try { onPick(id); } catch (e) {} }
+        renderMain();
+        return;
+      }
       switchLib(id);
       if (typeof onPick === 'function') { try { onPick(id); } catch (e) {} }
     });
@@ -8517,8 +8710,11 @@
     }, 420);
   }
 
-  async function switchLib(id) {
+  async function switchLib(id, opts) {
     if (!id || id === FM.fs.activeId) return;
+    /* opts.keepRoute：从跨库只读浏览里点播时用。当前 hash 描述的就是目标库的内容
+       （tab 页或 #/album/<id>/<libId>），切过来以后同一页面就是实时模型，留在原地别弹回首页 */
+    const keepRoute = !!(opts && opts.keepRoute);
     /* 扫描期间不切库：这份扫描结果会被作废，界面上还会再叠一层加载。遮罩已经挡住点击，
        这里兜住键盘 / 代码路径（跨库跳转、搜索命中另一库等） */
     if (navLocked()) { toast(NAV_LOCK_TIP); return; }
@@ -8543,7 +8739,15 @@
       await FM.fs.activate(id);
       /* 这个库断网期间没写进库的改动，切过来先补发，再进库拉快照（反了会被旧值盖回去） */
       try { await FM.fs.flushPending(); } catch (e) {}
-      resetView();
+      if (keepRoute) {
+        /* 清掉搜索 / 列表内搜索 / 翻页这类临时态，但不动 view / albumId / albumLib / 导航栈 */
+        state.q = '';
+        state.detailQ = '';
+        state.page = 0;
+        state.trackShown = PAGE;
+        if (refs.searchInput) refs.searchInput.value = '';
+        if (refs.searchClear) refs.searchClear.hidden = true;
+      } else resetView();
       /* 服务端模式：切库时强制从服务端扫描缓存重建，不用手机本地索引——
          本地索引一旦串过库，切过去会一直显示错的专辑列表；服务端缓存读取很快，不重扫盘。
          桌面本地库仍用本地缓存秒切。
@@ -8552,6 +8756,9 @@
       /* 切库会 P.stop() 清空播放器：先把上次听到的那集放回底栏（不自动播放），
          再整页重绘一次，底栏和列表的播放标记一次画好，不来回刷两遍 */
       restorePlayerBar();
+      /* 切成功了：把这次的目标库记到「浏览库正好是它」的 tab 名下（影视默认的「电影」也在此落盘），
+         下次点那个 tab 直接显示这个库，不用再猜 */
+      try { rememberTabLib(id); } catch (e) {}
       renderAll();
       await endLibSwitch(seq, started);
       /* 占一个槽位：这条还挂着的时候缓存写失败，会把它换成合并文案（见 cacheBroken） */
@@ -8582,20 +8789,20 @@
     } finally { libNavBusy = false; }
   }
 
-  async function playAlbumIn(libId2, albumId) {
+  async function playAlbumIn(libId2, albumId, opts) {
     if (!albumId) return;
     if (!libId2 || libId2 === FM.fs.activeId) { P.playAlbum(albumId); return; }
     if (libNavBusy) return;
     libNavBusy = true;
     try {
-      await switchLib(libId2);
+      await switchLib(libId2, opts);
       if (FM.fs.activeId !== libId2) return;
       if (!L.album(albumId)) { toast('这张专辑在新资源库里找不到了', 'warn'); return; }
       P.playAlbum(albumId);
     } finally { libNavBusy = false; }
   }
 
-  async function playTrackIn(libId2, trackId, fromSearch) {
+  async function playTrackIn(libId2, trackId, fromSearch, opts) {
     if (!trackId) return;
     if (!libId2 || libId2 === FM.fs.activeId) {
       const t = L.track(trackId);
@@ -8608,7 +8815,7 @@
     if (libNavBusy) return;
     libNavBusy = true;
     try {
-      await switchLib(libId2);
+      await switchLib(libId2, opts);
       if (FM.fs.activeId !== libId2) return;
       const t = L.track(trackId);
       if (!t) { toast('这一集在新资源库里找不到了', 'warn'); return; }
