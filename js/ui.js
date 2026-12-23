@@ -2106,7 +2106,7 @@
       const sec = meSection(g.title, rows);
       if (sec) body.appendChild(sec);
     });
-    m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', actions: [] });
+    m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', maskCls: 'me-settings-mask', actions: [] });
     /* 与顶栏齿轮同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
     if (FM.android && FM.android.native && FM.android.canUpdate) {
       checkUpdate({}).then(updPaintMenu);
