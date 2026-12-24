@@ -502,7 +502,9 @@ function mergeMeta(cur, incoming) {
   const a = (cur && cur.progress) || {};
   const b = out.progress || {};
   const merged = Object.assign({}, a, b);
+  Object.keys(b).forEach(function (k) { if (b[k] === null) delete merged[k]; });
   Object.keys(a).forEach(function (k) {
+    if (b[k] === null) return;
     const x = a[k];
     const y = b[k];
     if (!y || (Number(y.t) || 0) < (Number(x.t) || 0)) merged[k] = x;

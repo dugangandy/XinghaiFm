@@ -484,6 +484,24 @@
       FM.store.write('radioRecent', list.slice(0, 20));
     } catch (e) {}
   }
+  function removeRecent(id) {
+    const key = String(id || '');
+    if (!key) return false;
+    try {
+      const list = recent();
+      const next = list.filter(function (r) { return String(r && r.id) !== key; });
+      if (next.length === list.length) return false;
+      FM.store.write('radioRecent', next);
+      FM.store.touch('radioRecent');
+      return true;
+    } catch (e) { return false; }
+  }
+  function clearRecent() {
+    try {
+      FM.store.write('radioRecent', []);
+      FM.store.touch('radioRecent');
+    } catch (e) {}
+  }
 
   /* ── 关注电台：本地记住（和最近收听同一层级，不依赖账号体系） ── */
   function follows() {
@@ -657,6 +675,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, removeRecent, clearRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();

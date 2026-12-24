@@ -352,13 +352,13 @@
 
   function syncDownloadFlags() {
     const map = dlMap();
-    U.$$('.track[data-id]', refs.view).forEach(function (li) {
+    U.$$('.track[data-id], .hist-row[data-id]', refs.view).forEach(function (li) {
+      if (li.dataset.lib) return;     /* 跨库条目按 id 查活动库会串，不补标记 */
       const t = L.track(li.dataset.id);
-      const main = li.querySelector('.tk-main');
-      if (!main) return;
-      const host = main.querySelector('.tk-title-row') || main;
+      const host = li.querySelector('.tk-title-row') || li.querySelector('.hr-title-row');
+      if (!t || !host) return;
       const cur = host.querySelector('.tk-dl');
-      const on = !!(t && map[t.rel]);
+      const on = !!(map[t.rel]);
       if (on && !cur) host.insertAdjacentHTML('afterbegin', dlFlag(t));
       else if (!on && cur) cur.remove();
     });
@@ -806,7 +806,9 @@
   function openMenu(anchor, items, opts) {
     const o = opts || {};
     closeMenu();
-    const el = U.el('div', { class: 'menu-pop' + (o.cls ? ' ' + o.cls : '') });
+    /* 全屏播放页内的菜单（音质/更多）保持深色：加 menu-sheet，内容页弹窗规则不匹配 */
+    const inSheet = !!(anchor && anchor.closest && anchor.closest('#sheet'));
+    const el = U.el('div', { class: 'menu-pop' + (inSheet ? ' menu-sheet' : '') + (o.cls ? ' ' + o.cls : '') });
     items.forEach(function (it) {
       if (it.sep) { el.appendChild(U.el('div', { class: 'menu-sep' })); return; }
       /* head：一小段分组标题（比如「目录结构」）；sub：主标题下面那行弱化的括号说明；
@@ -1447,6 +1449,11 @@
     /* 广播列表页 + 分类子页（本地台/新闻台/交通台/音乐台/全部地方台）：浅色主题统一铺干净底色，不含全屏播放器 */
     const radioContent = state.view === 'radio' && !state.q && !radioStation;
     document.body.classList.toggle('radio-content-route', radioContent);
+    /* 内容页（有声书 / 影视 / 首页 / 专辑 / 分类 / 收藏 / 下载 / 列表及搜索态）：统一走 --cat-* 设计令牌；
+       我的、电台、收听统计、专辑管理保持各自原有视觉 */
+    const catalogContent = !!state.q ||
+      (state.view !== 'me' && state.view !== 'radio' && state.view !== 'stats' && state.view !== 'albumManage');
+    document.body.classList.toggle('catalog-route', catalogContent);
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
@@ -1687,6 +1694,8 @@
         (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
         (a.fav && !o.hideFav ? '<span class="card-fav" title="已收藏">' + icon('heart-fill') + '</span>' : '') +
         (!o.hideLib && (foreign || browseLib || o.showLib) && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
+        /* 播放中角标：动态均衡器图标（仅 .card.playing 时显示，由 applyPlayingState 切换） */
+        '<span class="badge-playing" role="img" aria-label="播放中" title="播放中"><span class="eq"><i></i><i></i><i></i></span></span>' +
         '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部">' + icon('play') + '</button>' +
       '</div>' +
       '<div class="card-body">' +
@@ -2643,14 +2652,133 @@
     const followsResolved = {};
     let followsList = [];
 
-    function panelHistory() {
-      const list = recentList(80);
-      if (!list.length) return meEmpty('headphones', '还没有播放记录', '播放过的单集会记录在这里。');
-      const cont = continueList(99).length;
-      return '<div class="mp-panel-head"><span>最近播放 · ' + list.length + ' 条</span>' +
-          (cont ? '<button type="button" class="mp-link" data-me-nav="#/continue">继续收听</button>' : '') +
+    function mePad2(n) { return ('0' + n).slice(-2); }
+    function meYmd(d) {
+      return d.getFullYear() + '-' + mePad2(d.getMonth() + 1) + '-' + mePad2(d.getDate());
+    }
+    function meDateTime(ts) {
+      const d = new Date(Number(ts) || 0);
+      if (!(d.getTime() > 0)) return '';
+      return meYmd(d) + ' ' + mePad2(d.getHours()) + ':' + mePad2(d.getMinutes());
+    }
+    function meDayKey(ts) {
+      const d = new Date(Number(ts) || 0);
+      return d.getTime() > 0 ? meYmd(d) : '0000-00-00';
+    }
+    function meDayLabel(key) {
+      if (key === '0000-00-00') return '更早';
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const yday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      if (key === meYmd(today)) return '今天';
+      if (key === meYmd(yday)) return '昨天';
+      const a = key.split('-');
+      const d = new Date(Number(a[0]), Number(a[1]) - 1, Number(a[2]));
+      if (d.getFullYear() === now.getFullYear()) return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+      return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+    }
+    function meRadioProgram(r) {
+      let s = String((r && r.sub) || '').trim();
+      s = s.replace(/^正在直播[：:]\s*/, '').trim();
+      if (!s || s === '直播中' || s === '暂无节目单' || /^暂无节目单/.test(s)) return '暂无节目单';
+      return s;
+    }
+    function meDelBtn(kind, id) {
+      return '<button type="button" class="mh-del" data-mh-del="' + kind + '" data-id="' + esc(String(id || '')) + '"' +
+        ' title="删除播放记录" aria-label="删除播放记录">' + icon('trash') + '</button>';
+    }
+    function mhRadioRow(r) {
+      const id = String(r && r.id || '');
+      const title = (r && r.title) || '电台';
+      const rawImg = String((r && r.image) || '');
+      const src = /^(https?:|data:image\/)/i.test(rawImg) ? rawImg : '';
+      const art = src
+        ? '<img class="mh-img" loading="lazy" decoding="async" src="' + esc(src) + '" alt="">'
+        : '<span class="mh-char' + (title.length > 2 ? ' word' : '') + '">' + esc(meInitial(title)) + '</span>';
+      const time = meDateTime(r && r.t);
+      return '<div class="mh-row" data-mh-radio="' + esc(id) + '" role="button" tabindex="0">' +
+        '<span class="mh-thumb mh-radio-thumb"><span class="mh-badge">广播</span>' + art + '</span>' +
+        '<div class="mh-meta">' +
+          '<div class="mh-title" title="' + esc(title) + '">' + esc(title) + '</div>' +
+          '<div class="mh-sub">收听节目《' + esc(meRadioProgram(r)) + '》</div>' +
+          '<div class="mh-line"><span class="mh-time">收听时间：' + esc(time || '—') + '</span></div>' +
         '</div>' +
-        '<div class="mp-list"><div class="track-list">' + list.map(function (t) { return flatTrack(t); }).join('') + '</div></div>';
+        meDelBtn('radio', id) +
+      '</div>';
+    }
+    /* 有声书 / 影视历史行：专辑名、节目名、时间进度 + 已听百分比 */
+    function mhTrackRow(t, p) {
+      const alb = L.album(t.albumId);
+      const cover = (alb && alb.cover) || '';
+      const seedStyle = (alb && alb.seed != null) ? ' style="' + U.coverVars(alb.seed) + '"' : '';
+      const mainTitle = (alb && alb.title) || t.title || '未知专辑';
+      const subTitle = alb ? (t.title && t.title !== mainTitle ? t.title : '') : (t.kind === 'video' ? '视频' : '');
+      const initial = U.initials(mainTitle, true);
+      const isIco = !cover && t.kind === 'video' && !alb;
+      const art = cover
+        ? '<img class="mh-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+        : (isIco ? icon('video') : '<span class="mh-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>');
+      const dur = t.duration || (p && p.d) || 0;
+      const rawPos = Number(p && p.p) || 0;
+      const pos = dur > 0 ? Math.max(0, Math.min(rawPos, dur)) : Math.max(0, rawPos);
+      const done = !!(p && p.done);
+      const pct = done ? 100 : (dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : 0);
+      const timeTxt = dur > 0 ? fmtT(done ? dur : pos) + '/' + fmtT(dur) : (pos > 0 ? fmtT(pos) : '');
+      const pctTxt = done ? '已听完' : (pct > 0 ? '已听' + pct + '%' : '');
+      return '<div class="mh-row" data-mh-track="' + esc(String(t.id)) + '"' + (alb ? '' : ' data-album="' + esc(String(t.albumId || '')) + '"') +
+          ' role="button" tabindex="0">' +
+        '<span class="mh-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
+        '<div class="mh-meta">' +
+          '<div class="mh-title" title="' + esc(mainTitle) + '">' + esc(mainTitle) + '</div>' +
+          '<div class="mh-sub"' + (subTitle ? ' title="' + esc(subTitle) + '"' : '') + '>' + esc(subTitle) + '</div>' +
+          '<div class="mh-line">' +
+            (timeTxt ? '<span class="mh-time">' + icon('clock') + '<span>' + esc(timeTxt) + '</span></span>' : '') +
+            (pctTxt ? '<span class="mh-pct">' + esc(pctTxt) + '</span>' : '') +
+          '</div>' +
+        '</div>' +
+        meDelBtn('track', t.id) +
+      '</div>';
+    }
+    /* 播放历史：电台最近收听 + 本机播放进度按时间倒序合并，按自然日分组 */
+    function meHistoryGroups() {
+      const items = [];
+      const all = FM.db.progress();
+      Object.keys(all).forEach(function (id) {
+        const p = all[id];
+        const t = L.track(id);
+        if (!t || !p) return;
+        items.push({ kind: 'track', at: Number(p.t) || 0, track: t, prog: p });
+      });
+      (FM.ytradio.recent() || []).forEach(function (r) {
+        if (!r || !r.id) return;
+        items.push({ kind: 'radio', at: Number(r.t) || 0, rec: r });
+      });
+      items.sort(function (a, b) { return b.at - a.at; });
+      const groups = [];
+      const map = {};
+      items.slice(0, 120).forEach(function (it) {
+        const key = meDayKey(it.at);
+        if (!map[key]) { map[key] = { key: key, label: meDayLabel(key), items: [] }; groups.push(map[key]); }
+        map[key].items.push(it);
+      });
+      return groups;
+    }
+
+    function panelHistory() {
+      const groups = meHistoryGroups();
+      if (!groups.length) return meEmpty('headphones', '还没有播放记录', '播放过的电台和单集会记录在这里。');
+      return '<div class="mp-panel-head mh-head">' +
+          '<span class="mh-tab on">播放历史</span>' +
+          '<button type="button" class="mh-clear" data-mh-clear>清空</button>' +
+        '</div>' +
+        '<div class="mh-list">' + groups.map(function (g) {
+          return '<section class="mh-group">' +
+            '<h3 class="mh-date">' + esc(g.label) + '</h3>' +
+            g.items.map(function (it) {
+              return it.kind === 'radio' ? mhRadioRow(it.rec) : mhTrackRow(it.track, it.prog);
+            }).join('') +
+          '</section>';
+        }).join('') + '</div>';
     }
 
     function meStationSkeleton() {
@@ -2741,6 +2869,50 @@
     wrap.addEventListener('click', function (e) {
       if (e.target.closest('[data-me="settings"]')) { openMeSettings(); return; }
       if (e.target.closest('[data-me="stats"]')) { go('#/stats'); return; }
+      const delBtn = e.target.closest('[data-mh-del]');
+      if (delBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const kind = delBtn.dataset.mhDel;
+        const id = String(delBtn.dataset.id || '');
+        if (kind === 'radio') FM.ytradio.removeRecent(id);
+        else if (id) L.removeProgress(id);
+        paintPanel();
+        return;
+      }
+      const clearBtn = e.target.closest('[data-mh-clear]');
+      if (clearBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        confirmModal({
+          title: '清空播放历史？',
+          message: '电台收听记录和有声书 / 影视的播放进度都会一并清除。',
+          note: '此操作不可撤销。',
+          danger: true, okText: '清空'
+        }).then(function (ok) {
+          if (!ok || !wrap.isConnected) return;
+          L.clearProgress();
+          FM.ytradio.clearRecent();
+          paintPanel();
+          toast('已清空播放历史');
+        });
+        return;
+      }
+      const histTrack = e.target.closest('[data-mh-track]');
+      if (histTrack) {
+        const t = L.track(histTrack.dataset.mhTrack);
+        if (!t) return;
+        P.playTrack(t);
+        if (isPhone() && t.kind !== 'video') openSheet();
+        return;
+      }
+      const histRadio = e.target.closest('[data-mh-radio]');
+      if (histRadio) {
+        const id = String(histRadio.dataset.mhRadio || '');
+        const st = (FM.ytradio.recent() || []).filter(function (x) { return String(x && x.id) === id; })[0];
+        if (st && RP) RP.openStation(st, { autoplay: true });
+        return;
+      }
       const tabBtn = e.target.closest('[data-mtab]');
       if (tabBtn) {
         const next = tabBtn.dataset.mtab;
@@ -2799,9 +2971,8 @@
     const name = browseName(B);
     const wrap = U.el('div');
     const head = '<div class="view-head"><div>' +
-        '<div class="page-title">' + (isV ? '影视' : '有声书') + '<span class="accent"> · </span>' +
-          '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
-        '<div class="page-sub"></div>' +
+        '<div class="page-title">' + (isV ? '影视' : '有声书') + '</div>' +
+        '<div class="page-sub">' + esc(name) + '</div>' +
       '</div>' +
       (isV ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
       '</div>';
@@ -2832,11 +3003,11 @@
       ? '当前影视来源库没有视频文件。'
       : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。';
     wrap.innerHTML = head +
-      (list.length ? gridHtml(list, foreign ? { browseLib: B.libId } : null)
+      (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
         : '<div class="empty"><div class="empty-art">' + icon(isV ? 'video' : 'headphones') + '</div>' +
           '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
     const sub = wrap.querySelector('.page-sub');
-    if (sub) sub.textContent = isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑';
+    if (sub) sub.textContent = name + ' · ' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑');
     const pick = wrap.querySelector('.libpick-chip');
     if (pick) pick.onclick = function () { pickTabLib(key); };
     return wrap;
@@ -3815,10 +3986,10 @@
       '<div class="view-head"><div><div class="page-title">我收藏的声音</div>' +
       '<div class="page-sub">' + entries.length + ' 条' +
         (mixed ? ' · 当前库 ' + activeEntries.length + ' 条' : '') + '</div></div></div>' +
-      (entries.length ? '<div class="track-list">' + entries.map(function (e) {
+      (entries.length ? '<div class="hist-list">' + entries.map(function (e) {
         if (!e.foreign) return flatTrack(e.track, { noIdx: true });
         const alb = e.model.album(e.track.albumId);
-        return flatTrack(e.track, { noIdx: true, libId: e.libId, foreign: true, libName: e.libName, albumTitle: alb ? alb.title : '' });
+        return flatTrack(e.track, { noIdx: true, libId: e.libId, foreign: true, libName: e.libName, albumTitle: alb ? alb.title : '', album: alb });
       }).join('') + '</div>'
         : '<div class="empty"><div class="empty-art">' + icon('heart') + '</div><h3>还没有收藏的声音</h3><p>在播放页点心形，收藏的内容会出现在这里。</p></div>');
     return wrap;
@@ -3844,7 +4015,7 @@
     /* 手机端把分类 tab 行带进分类页，点别的 tab 就地换页，不用先退回首页 */
     wrap.innerHTML = (isPhone() ? mobileCatTabs(special ? '' : catId) : '') +
       '<div class="view-head"><div>' +
-      '<div class="page-title"><i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + cat.color + ';box-shadow:0 0 14px ' + cat.color + '"></i>' + esc(cat.name) + '</div>' +
+      '<div class="page-title"><i style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + cat.color + '"></i>' + esc(cat.name) + '</div>' +
       '<div class="page-sub">' + list.length + ' 个专辑</div></div>' +
       (canManageLib() && !special ? '<div class="head-actions"><button class="btn btn-ghost" data-act="edit-cat" data-id="' + cat.id + '">' + icon('edit') + '编辑分类</button></div>' : '') + '</div>' +
       (list.length ? gridHtml(list) : '<div class="empty"><div class="empty-art">' + icon('grid') + '</div>' +
@@ -4171,7 +4342,7 @@
     const wrap = U.el('div');
     wrap.innerHTML = '<div class="view-head"><div><div class="page-title">继续收听</div>' +
       '<div class="page-sub">没听完的内容都在这儿，点一下接着放</div></div></div>' +
-      (list.length ? '<div class="track-list">' + list.map(t => flatTrack(t)).join('') + '</div>'
+      (list.length ? '<div class="hist-list">' + list.map(t => flatTrack(t)).join('') + '</div>'
         : '<div class="empty"><div class="empty-art">' + icon('clock') + '</div><h3>没有未听完的内容</h3><p>去首页挑一个专辑开始吧。</p></div>');
     return wrap;
   }
@@ -4181,7 +4352,7 @@
     const wrap = U.el('div');
     wrap.innerHTML = '<div class="view-head"><div><div class="page-title">最近播放</div>' +
       '<div class="page-sub">按时间倒序</div></div></div>' +
-      (list.length ? '<div class="track-list">' + list.map(t => flatTrack(t)).join('') + '</div>'
+      (list.length ? '<div class="hist-list">' + list.map(t => flatTrack(t)).join('') + '</div>'
         : '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div><h3>还没有播放记录</h3><p>播放过的单集会记录在这里。</p></div>');
     return wrap;
   }
@@ -4301,7 +4472,7 @@
 
   function searchSectionHtml(g, kind, items) {
     if (!items.length) return '';
-    const cls = kind === 'album' ? 'grid' : 'track-list';
+    const cls = kind === 'album' ? 'grid' : 'hist-list';
     return '<div class="search-sec">' + searchSectionHead(g.libName, g.self, g[tabField(kind)].length) +
       '<div class="' + cls + '" data-lib="' + esc(g.libId) + '">' +
       items.map(function (r) { return searchRowHtml(r, kind, g); }).join('') + '</div></div>';
@@ -4390,7 +4561,7 @@
   /* 首屏预算按库均分时，库多的情况下排在后面的库可能一条都没画出来：
      追加时补建这一组的标题与容器，别让条目静默消失 */
   function ensureSearchHost(x, kind) {
-    const cls = kind === 'album' ? 'grid' : 'track-list';
+    const cls = kind === 'album' ? 'grid' : 'hist-list';
     const found = findSearchHost(cls, x.libId);
     if (found) return found;
     const host = refs.view.querySelector('.search-results');
@@ -4447,8 +4618,8 @@
       const gone = B.missing === 'gone';
       const wrap = U.el('div');
       wrap.innerHTML = '<div class="view-head"><div>' +
-          '<div class="page-title">专辑<span class="accent"> · </span>' +
-            '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
+          '<div class="page-title">专辑</div>' +
+          '<div class="page-sub">' + esc(name) + '</div>' +
         '</div></div>' +
         '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
           '<h3>' + (gone ? '「' + esc(name) + '」已不可用' : '「' + esc(name) + '」在本机还没有索引') + '</h3>' +
@@ -4470,8 +4641,8 @@
       const wrap = U.el('div');
       if (B.libId) wrap.dataset.browse = B.libId;
       wrap.innerHTML = '<div class="view-head"><div>' +
-          '<div class="page-title">专辑<span class="accent"> · </span>' +
-            '<span style="font-size:14px;color:var(--dim);font-weight:500">' + esc(name) + '</span></div>' +
+          '<div class="page-title">专辑</div>' +
+          '<div class="page-sub">' + esc(name) + '</div>' +
         '</div></div>' +
         '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
           '<h3>「' + esc(name) + '」里找不到这张专辑</h3>' +
@@ -4503,7 +4674,7 @@
       : '<span>' + a.count + ' 集</span><span class="dot"></span><span>' + fmtS(a.size) + '</span>' +
         (st.dur ? '<span class="dot"></span><span>' + fmtD(st.dur) + '</span>' : '') +
         '<span class="dot"></span><span>已听 ' + st.pct + '%</span>' +
-        (done ? '<span class="dot"></span><span style="color:#7ef7d0">已听完</span>' : '');
+        (done ? '<span class="dot"></span><span class="hero-done">已听完</span>' : '');
 
     const wrap = U.el('div');
     wrap.innerHTML =
@@ -4514,7 +4685,7 @@
         '</div>' +
         '<div class="hero-info">' +
           '<div class="hero-heading">' +
-            '<div class="hero-kicker">ALBUM · ' + albumType(a) + '</div>' +
+            '<div class="hero-kicker">' + albumType(a) + '</div>' +
             '<h1 class="hero-title" title="' + esc(a.title) + '">' + esc(a.title) + '</h1>' +
             heroTags +
           '</div>' +
@@ -4773,33 +4944,45 @@
 
   /* opts.foreign：别的资源库的搜索结果。进度 / 下载标记 / 更多菜单都按 track id 查当前库，
      跨库时 id 可能撞上（rel 相同就同 id），一律不显示这些状态，避免张冠李戴 */
+  /* 最近播放 / 继续收听 / 我收藏的声音 / 搜索结果音频 / 我的-历史 共用的声音行：
+     布局参照广播电台列表（缩略图 + 主副两行 + 尾部操作），类名 .hist-row 与 .q-item 同构 */
   function flatTrack(t, opts) {
     const o = opts || {};
     const foreign = !!o.foreign;
     const a = foreign ? null : L.album(t.albumId);
+    const alb = o.album || a;
     const p = foreign ? null : L.progressOf(t.id);
     const dur = t.duration || (p && p.d) || 0;
     const playing = !foreign && P.current && P.current.id === t.id;
     const pct = p && dur ? Math.min(100, Math.round((p.p || 0) / dur * 100)) : 0;
-    const albumTitle = o.albumTitle || (a ? a.title : '');
+    const albumTitle = o.albumTitle || (alb ? alb.title : '');
+    let cover = o.cover || (alb && alb.cover) || '';
+    if (!cover && alb && foreign && FM.covers && o.libId) cover = FM.covers.forAlbum(alb, o.libId) || '';
+    const seedStyle = (alb && alb.seed != null) ? ' style="' + U.coverVars(alb.seed) + '"' : '';
+    const initial = U.initials(albumTitle || t.title || '', true);
+    const isIco = !cover && t.kind === 'video' && !alb;
+    const art = cover
+      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+      : (isIco ? icon('video') : '<span class="hr-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>');
     const vid = t.kind === 'video' ? '<span class="tk-flag vid">' + icon('video') + '视频</span>' : '';
     const sub = albumTitle +
       (foreign && o.libName ? ' · ' + o.libName : '') +
       (!foreign && p && p.t ? ' · ' + U.fmtAgo(p.t) : '');
     const libAttr = (o.libId && !o.self) ? ' data-lib="' + esc(o.libId) + '"' : '';
-    return '<li class="track' + (playing ? ' playing' : '') + '" data-id="' + t.id + '" data-album="' + t.albumId + '"' + libAttr + '>' +
-      (o.noIdx ? '' : '<span class="tk-idx">' + (t.order + 1) + '</span>') +
-      '<span class="tk-eq"><i></i><i></i><i></i></span>' +
-      '<div class="tk-main" style="flex-direction:column;align-items:flex-start;gap:3px">' +
-        '<span class="tk-title-row">' + (foreign ? '' : dlFlag(t)) + vid + '<span class="tk-name" title="' + esc(t.title) + '">' + esc(t.title) + '</span></span>' +
-        '<span style="font-size:10.5px;color:var(--dim-2)">' + esc(sub) + '</span>' +
+    return '<div class="hist-row' + (playing ? ' playing' : '') + '" data-id="' + t.id + '" data-album="' + t.albumId + '"' + libAttr + '>' +
+      '<span class="hr-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
+      '<div class="hr-meta">' +
+        '<span class="hr-title-row">' + (foreign ? '' : dlFlag(t)) + vid + '<span class="hr-name" title="' + esc(t.title) + '">' + esc(t.title) + '</span></span>' +
+        '<span class="hr-sub">' + esc(sub) + '</span>' +
       '</div>' +
-      (pct ? '<span class="tk-prog">' + pct + '%</span>' : '') +
-      '<button class="tk-play" data-act="row-play" data-id="' + t.id + '"' + libAttr + ' title="' + (playing && P.playing ? '暂停' : '播放这一集') + '">' +
-        icon(playing && P.playing ? 'pause' : 'play') + '</button>' +
-      '<span class="tk-dur">' + (dur ? fmtT(dur) : '—') + '</span>' +
-      (foreign ? '' : '<button class="tk-more" data-act="more-track" data-id="' + t.id + '">' + icon('more') + '</button>') +
-    '</li>';
+      '<div class="hr-tail">' +
+        (pct ? '<span class="hr-pct">' + pct + '%</span>' : '') +
+        (dur ? '<span class="hr-dur">' + fmtT(dur) + '</span>' : '') +
+        '<button class="hr-play" data-act="row-play" data-id="' + t.id + '"' + libAttr + ' title="' + (playing && P.playing ? '暂停' : '播放这一集') + '">' +
+          icon(playing && P.playing ? 'pause' : 'play') + '</button>' +
+        (foreign ? '' : '<button class="hr-more" data-act="more-track" data-id="' + t.id + '" title="更多">' + icon('more') + '</button>') +
+      '</div>' +
+    '</div>';
   }
 
 
@@ -6050,7 +6233,7 @@
       go((state.view === 'downloads' ? '#/downloads/' : '#/album/') + card.dataset.id);
       return;
     }
-    const tr = e.target.closest('.track');
+    const tr = e.target.closest('.track, .hist-row');
     if (tr) {
       if (state.q) FM.search.history.push(state.q);
       if (tr.dataset.lib) {
@@ -6068,12 +6251,12 @@
 
   function applyPlayingState(root) {
     const cur = P.current;
-    U.$$('.track', root || document).forEach(function (row) {
+    U.$$('.track, .hist-row', root || document).forEach(function (row) {
       /* 跨库结果按 id 判断会撞车（同 rel 同 id），那些行的状态一律不标 */
       const on = !row.dataset.lib && cur && row.dataset.id === cur.id;
       row.classList.toggle('playing', !!on);
       row.classList.toggle('paused', !!on && !P.playing);
-      const btn = row.querySelector('.tk-play');
+      const btn = row.querySelector('.tk-play, .hr-play');
       if (btn) {
         btn.innerHTML = icon(on && P.playing ? 'pause' : 'play');
         btn.title = on && P.playing ? '暂停' : '播放这一集';
@@ -8177,11 +8360,34 @@
     if (head) head.textContent = P.kind === 'video' ? '选集' : '播放队列';
     refs.queueCount.textContent = q.length ? (P.index + 1) + ' / ' + q.length : '空';
     refs.sheetQueue.innerHTML = q.map(function (t, i) {
-      return '<div class="q-item' + (i === P.index ? ' on' : '') + '" data-qi="' + i + '">' +
-        '<span class="q-idx"><i class="num">' + (i + 1) + '</i><svg class="i q-pico"><use href="#i-play"/></svg></span>' +
-        (t.kind === 'video' ? '<span class="tk-flag vid">' + icon('video') + '视频</span>' : '') +
-        '<span class="q-name">' + esc(t.title) + '</span>' +
-        '<span class="q-dur">' + (t.duration ? fmtT(t.duration) : '') + '</span></div>';
+      const on = i === P.index;
+      const a = t.albumId ? L.album(t.albumId) : null;
+      const cover = a ? a.cover : '';
+      const seedStyle = (a && a.seed != null) ? ' style="' + U.coverVars(a.seed) + '"' : '';
+      const initial = U.initials(a ? a.title : (t.title || ''), true);
+      const art = cover
+        ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+        : (t.radio ? icon('radio')
+          : (t.kind === 'video' ? icon('video')
+            : '<span class="q-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>'));
+      const isIco = !cover && (t.radio || t.kind === 'video');
+      const albumTitle = a ? a.title
+        : (t.radio ? (t.sub ? radioSubText({ sub: t.sub }) : '电台') : (t.kind === 'video' ? '视频' : ''));
+      const durTxt = t.duration ? fmtT(t.duration) : '';
+      const subline = [albumTitle, durTxt].filter(Boolean).join(' · ');
+      const vid = t.kind === 'video' ? '<span class="tk-flag vid">' + icon('video') + '视频</span>' : '';
+      return '<div class="q-item' + (on ? ' on' : '') + '" data-qi="' + i + '">' +
+        '<span class="q-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
+        '<div class="q-meta">' +
+          '<span class="q-line">' + vid + '<span class="q-name" title="' + esc(t.title) + '">' + esc(t.title) + '</span></span>' +
+          (subline ? '<span class="q-subline">' + esc(subline) + '</span>' : '') +
+        '</div>' +
+        '<span class="q-tail">' +
+          (on
+            ? '<span class="q-eq" aria-hidden="true"><i></i><i></i><i></i></span><span class="q-now">正在播放</span>'
+            : (durTxt ? '<span class="q-dur">' + durTxt + '</span>' : '')) +
+        '</span>' +
+      '</div>';
     }).join('') || '<div class="empty" style="padding:40px 10px"><p>队列为空</p></div>';
   }
 

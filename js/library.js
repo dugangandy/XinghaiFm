@@ -1174,6 +1174,32 @@
     /* 上报由 player.saveProgress 按 10 秒 / 强制点触发，这里只落本地缓存 */
   }
 
+  /* 删除历史记录（同步走 null 条目通知数据库删掉这一行，避免刷新后从服务端又回来） */
+  function removeProgress(trackId) {
+    const id = String(trackId || '');
+    if (!id) return false;
+    const all = db.progress();
+    if (!all[id]) return false;
+    delete all[id];
+    db.setProgress(all);
+    db.touch('progress');
+    const one = {};
+    one[id] = null;
+    pushMeta({ progress: one });
+    return true;
+  }
+  function clearProgress() {
+    const all = db.progress();
+    const keys = Object.keys(all);
+    if (!keys.length) return 0;
+    const one = {};
+    keys.forEach(function (id) { delete all[id]; one[id] = null; });
+    db.setProgress(all);
+    db.touch('progress');
+    pushMeta({ progress: one });
+    return keys.length;
+  }
+
   function statOf(list, all) {
     let dur = 0, pos = 0, doneCount = 0, started = 0, lastAt = 0;
     list.forEach(function (t) {
@@ -1451,7 +1477,7 @@
     albumTracks: id => byAlbum.get(id) || [],
     search, searchAll, invalidateSearch,
     stats,
-    progressOf, setProgress, albumStat,
+    progressOf, setProgress, removeProgress, clearProgress, albumStat,
     setMeta, recomputeAlbum, refreshMeta, applyFavs, applyTrackFavs, catCount,
     cats, addCat, updateCat, removeCat, reorderCats, migrateCats, repairCats,
     catsOf: id => db.catsFor(id) || [],

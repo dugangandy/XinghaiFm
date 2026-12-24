@@ -945,3 +945,58 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   html.fm-light .sheet #shScrub .scrub-buf{background:rgba(255,255,255,.22) !important}
   html.fm-light .sheet #shScrub .scrub-fill{background:linear-gradient(90deg,rgba(255,255,255,.72),#fff) !important}
 }
+
+/* ── 内容页（有声书 / 影视 / 分类 / 专辑详情 / 历史与队列列表）手机适配 ──
+   只覆盖 components.css 末尾新块里特异性高于本文件通用规则的桌面值；
+   浅色全屏播放器规则见上方 874–947 行，这里不动 .sheet。 */
+@media (max-width:760px){
+  body.catalog-route #view .view-head{padding:10px 2px 12px;gap:10px}
+  body.catalog-route #view .page-title{font-size:20px;font-weight:700}
+  body.catalog-route #view .page-sub{font-size:12.5px;margin-top:4px}
+
+  /* 专辑网格：手机维持三列（104px 下限，360–430 屏宽正好三列） */
+  body.catalog-route #view .grid:not(.home-sec-grid){
+    grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:14px 10px;
+  }
+  body.catalog-route #view .grid:not(.home-sec-grid) .card-cover{border-radius:10px}
+  body.catalog-route #view .grid:not(.home-sec-grid) .card-body{padding:6px 1px 0}
+  body.catalog-route #view .grid:not(.home-sec-grid) .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
+  .badge-playing{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(6,9,16,.64)}
+
+  /* 专辑详情 */
+  body.catalog-route #view .album-hero{padding:14px;gap:14px;border-radius:16px}
+  body.catalog-route #view .hero-cover{border-radius:16px}
+  body.catalog-route #view .hero-meta,
+  body.catalog-route #view .hero-actions{margin-top:0}
+  /* 播放 / 加入队列 / 收藏 / 更多 四键排成 2×2，不再 3+1 留一个孤键 */
+  body.catalog-route #view .hero-actions{gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+
+  /* 详情工具条 + 曲目行 */
+  body.catalog-route #view .track-toolbar{padding:10px 0;gap:8px;margin:10px 0 2px}
+  body.catalog-route #view .tk-search{height:34px;padding:0 10px;border-radius:11px}
+  body.catalog-route #view .tk-count{font-size:11px}
+  body.catalog-route #view .track-list .track{padding:10px 8px;gap:10px}
+  body.catalog-route #view .tk-idx{width:22px;font-size:11px}
+  body.catalog-route #view .tk-name{font-size:13px}
+
+  /* 历史 / 播放列表行：与电台列表手机几何一致（54px 封面 / 13px 圆角） */
+  .hist-row{padding:10px 8px;gap:12px;border-radius:13px}
+  .hr-thumb{width:54px;height:54px;border-radius:12px}
+  .hr-char{font-size:14px}
+  .hr-char.word{font-size:11px}
+  .hr-name{font-size:15px}
+  .hr-sub{font-size:12px}
+  .hr-dur{display:none}
+  .hr-tail{gap:4px}
+
+  /* 播放队列行：底部抽屉里保持深色，只收紧内边距 */
+  .sheet .queue-panel .q-item{padding:10px 8px;gap:12px;border-radius:13px}
+}
+/* 内容页弹窗在手机上仍按 mx-modal 规则贴底：补回新块里被桌面圆角 / 四边描边盖掉的设置 */
+@media (max-width:640px){
+  body.catalog-route #modalRoot .modal-mask.mx-mask .modal.mx-modal,
+  body.catalog-route #modalRoot .modal-mask.mx-mask .modal.mx-modal.cache-modal,
+  body.catalog-route #modalRoot .modal-mask.mx-mask .modal.mx-modal.cover-edit-modal{
+    border-radius:16px 16px 0 0;border-left:0;border-right:0;border-bottom:0;
+  }
+}

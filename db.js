@@ -726,10 +726,13 @@ function progressWrite(db, key, patch) {
   const up = db.prepare('INSERT INTO progress(lib_root, track_id, p, d, done, t) VALUES(?,?,?,?,?,?) ' +
     'ON CONFLICT(lib_root, track_id) DO UPDATE SET p=excluded.p, d=excluded.d, done=excluded.done, t=excluded.t ' +
     'WHERE excluded.t >= progress.t');
+  const del = db.prepare('DELETE FROM progress WHERE lib_root = ? AND track_id = ?');
   let n = 0;
   Object.keys(patch).slice(0, META_LIMIT.progress).forEach(function (id) {
     const b = patch[id];
-    if (!id || !b) return;
+    if (!id) return;
+    if (b === null) { del.run(key, String(id)); n++; return; }
+    if (!b) return;
     up.run(key, String(id), Number(b.p) || 0, Number(b.d) || 0, b.done ? 1 : 0, Number(b.t) || 0);
     n++;
   });
@@ -762,10 +765,13 @@ function userProgressWrite(db, uid, key, patch) {
   const up = db.prepare('INSERT INTO user_progress(user_id, lib_root, track_id, p, d, done, t) VALUES(?,?,?,?,?,?,?) ' +
     'ON CONFLICT(user_id, lib_root, track_id) DO UPDATE SET p=excluded.p, d=excluded.d, done=excluded.done, t=excluded.t ' +
     'WHERE excluded.t >= user_progress.t');
+  const del = db.prepare('DELETE FROM user_progress WHERE user_id = ? AND lib_root = ? AND track_id = ?');
   let n = 0;
   Object.keys(patch).slice(0, META_LIMIT.progress).forEach(function (id) {
     const b = patch[id];
-    if (!id || !b) return;
+    if (!id) return;
+    if (b === null) { del.run(u, key, String(id)); n++; return; }
+    if (!b) return;
     up.run(u, key, String(id), Number(b.p) || 0, Number(b.d) || 0, b.done ? 1 : 0, Number(b.t) || 0);
     n++;
   });

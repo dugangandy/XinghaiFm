@@ -130,7 +130,7 @@ body.me-route .toast-root{
 /* ── 标签页：白底吸顶栏，文字 + 底部短指示条 ── */
 .mp-tabs{
   position:sticky;top:0;z-index:20;
-  display:flex;align-items:stretch;height:44px;padding:0 8px;
+  display:flex;align-items:stretch;height:50px;padding:0 8px;
   background:var(--mp-surface);
   border-bottom:1px solid var(--mp-line);
   overflow-x:auto;overscroll-behavior-x:contain;
@@ -140,15 +140,20 @@ body.me-route .toast-root{
 .mp-tab{
   position:relative;flex:1 1 0;min-width:56px;
   padding:0 8px;border:0;background:none;
-  font:inherit;font-size:14px;font-weight:500;line-height:44px;
+  font:inherit;font-size:16px;font-weight:500;line-height:50px;
   color:var(--txt-2);white-space:nowrap;cursor:pointer;
   transition:color .16s;
 }
-.mp-tab.is-active{color:var(--mp-accent);font-weight:600}
+.mp-tab.is-active{color:var(--txt);font-weight:700}
 .mp-tab.is-active::after{
   content:"";position:absolute;left:50%;bottom:0;transform:translateX(-50%);
-  width:20px;height:2px;border-radius:2px 2px 0 0;background:var(--mp-accent);
+  width:26px;height:3px;border-radius:2px 2px 0 0;background:var(--mp-accent);
 }
+/* 浅色历史页标签：选中黑字 + 红色短下划线，未选灰字（对齐参考图） */
+.fm-light body.me-route .mp-tabs{background:#fff;border-bottom-color:rgba(15,23,42,.07)}
+.fm-light body.me-route .mp-tab{color:#8d8f96}
+.fm-light body.me-route .mp-tab.is-active{color:#1a1a1a}
+.fm-light body.me-route .mp-tab.is-active::after{width:28px;height:3px;background:#e0242e}
 
 /* ── 内容区 ── */
 .mp-content{margin-top:0}
@@ -500,4 +505,122 @@ body.me-route .toast-root{
   .mp-page .mp-radio::before{left:12px}
   .mp-row + .mp-row::before{left:12px}
   .mp-tab{padding-left:4px;padding-right:4px}
+}
+
+/* ── 历史：播放历史面板（对齐参考图：白底、无卡片、封面 + 三行文字 + 右侧删除） ── */
+.mp-page{
+  --mh-accent:var(--mp-accent);
+  --mh-title:var(--txt);
+  --mh-sub:var(--txt-2);
+  --mh-del:var(--dim);
+}
+.fm-light .mp-page{
+  --mh-accent:#e0242e;
+  --mh-title:#1a1a1a;
+  --mh-sub:#8e8e93;
+  --mh-del:#6b6c70;
+}
+.fm-light body.me-route .mp-panel[data-panel="history"]{flex:1 0 auto;background:#fff}
+.mh-head{
+  display:flex;align-items:center;gap:8px;
+  min-height:0;padding:14px 16px 6px;
+  background:transparent;
+}
+.mh-tab{
+  flex:1;min-width:0;font-size:16px;font-weight:700;line-height:1.35;
+  color:var(--mh-title);white-space:nowrap;
+}
+.mh-clear{
+  flex:none;margin-left:auto;padding:4px 0 4px 8px;
+  border:0;background:none;font:inherit;font-size:15px;font-weight:500;line-height:1.35;
+  color:var(--mh-title);cursor:pointer;transition:opacity .16s;
+}
+.mh-clear:hover,.mh-clear:active{opacity:.65}
+.mh-list{display:flex;flex-direction:column;padding:0 0 8px}
+.mh-group{display:flex;flex-direction:column;min-width:0}
+.mh-date{
+  margin:0;padding:12px 16px 5px;
+  font-size:15px;font-weight:500;line-height:1.35;color:var(--mh-title);
+  background:transparent;
+}
+.mh-date:first-child{padding-top:10px}
+.mh-row{
+  display:flex;align-items:center;gap:12px;width:100%;min-width:0;
+  padding:9px 12px 9px 16px;
+  background:transparent;border:0;color:var(--mh-title);text-align:left;
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background .16s;
+}
+.mh-row:hover{background:var(--panel-2)}
+.mh-row:active{background:var(--panel-3)}
+.mh-row:focus-visible{outline:2px solid var(--mh-accent);outline-offset:-2px}
+.mh-thumb{
+  position:relative;flex:none;width:62px;height:62px;border-radius:6px;overflow:hidden;
+  display:grid;place-items:center;
+  background:linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));color:#f3f7ff;
+  box-shadow:0 1px 2px rgba(15,23,42,.08);
+}
+.mh-thumb.has-photo{background:#f2f3f5}
+.mh-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
+.mh-char{
+  font-size:15px;font-weight:700;line-height:1;letter-spacing:.02em;
+  color:rgba(255,255,255,.94);text-shadow:0 1px 2px rgba(0,0,0,.25);white-space:nowrap;
+}
+.mh-char.word{font-size:12px;padding:0 4px;letter-spacing:.04em}
+.mh-thumb.is-ico{background:var(--cat-accent-soft,rgba(34,211,238,.12));color:var(--mh-accent);box-shadow:none}
+.mh-thumb.is-ico .i{width:24px;height:24px}
+.fm-light .mh-thumb{border:1px solid rgba(15,23,42,.07)}
+.fm-light .mh-radio-thumb{background:#fff}
+.mh-radio-thumb .mh-char{color:#6b7280;text-shadow:none}
+.mh-badge{
+  position:absolute;left:0;top:0;z-index:2;
+  padding:0 5px;border-radius:0 0 4px 0;
+  background:#1e88e5;color:#fff;
+  font-size:10px;font-weight:600;line-height:15px;letter-spacing:.02em;
+  pointer-events:none;
+}
+.mh-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.mh-title{
+  font-size:16px;font-weight:600;line-height:1.35;color:var(--mh-title);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mh-sub{
+  font-size:13.5px;line-height:1.35;color:var(--mh-sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mh-sub:empty{display:none}
+.mh-line{
+  display:flex;align-items:center;gap:10px;min-width:0;
+  font-size:12.5px;line-height:1.35;color:var(--mh-sub);
+  white-space:nowrap;overflow:hidden;
+}
+.mh-time{
+  display:inline-flex;align-items:center;gap:4px;min-width:0;
+  color:var(--mh-sub);font-variant-numeric:tabular-nums;
+}
+.mh-time .i{width:13px;height:13px;flex:none;opacity:.85}
+.mh-pct{
+  flex:none;font-size:13px;font-weight:500;color:var(--mh-accent);
+  font-variant-numeric:tabular-nums;
+}
+.mh-del{
+  flex:none;width:36px;height:36px;border:0;border-radius:50%;
+  display:grid;place-items:center;background:none;color:var(--mh-del);
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background .16s,color .16s;
+}
+.mh-del .i{width:21px;height:21px}
+.mh-del:hover{color:var(--mh-title);background:var(--panel-2)}
+.mh-del:active{background:var(--panel-3)}
+@media (max-width:370px){
+  .mh-row{padding-left:12px;padding-right:8px;gap:10px}
+  .mh-date,.mh-head{padding-left:12px;padding-right:12px}
+  .mh-thumb{width:56px;height:56px}
+  .mh-title{font-size:15px}
+}
+@media (min-width:761px){
+  .fm-light body.me-route .mp-panel[data-panel="history"]{border:1px solid var(--mp-line);border-radius:12px;overflow:hidden}
+  .mh-row{padding-left:18px;padding-right:14px}
+  .mh-head,.mh-date{padding-left:18px;padding-right:18px}
+  .mh-title{font-size:15.5px}
 }
