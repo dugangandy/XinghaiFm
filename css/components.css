@@ -1935,65 +1935,53 @@ body.radio-list-route .search{display:none !important}
   .rs-eq i{animation:none}
 }
 
-/* ── 首页：快捷入口 + 资源库分类区块 ─────────────────────
-   顶部一行四个 3D 图标（参考视觉稿），下面每个资源库分类直接铺在页面底色上
-   （无外层卡片 / 边框），标题 + 换一换 + 更多，网格固定每行 3 个、露两行。
+/* 首页：统一卡片模块 + 紧凑推荐位 ─────────────────────
+   顶部一行四个 3D 图标；人气电台、有声书分类、影视共用同一种卡片容器。
+   手机有声书分类每块露一行 3 张；桌面按主区域宽度自动增加列数（4～8 列），
+   影视露两行；封面不显示来源库角标。
    每块「换一换」只轮换本块内的专辑起始下标，不重做整页。 */
-/* 每行固定 3 个：内容收窄居中，避免宽屏下卡片被拉得过大 */
-.home-page{display:flex;flex-direction:column;gap:14px;max-width:760px;margin:0 auto}
+/* --home-cols 由 js/ui.js 按主内容区可用宽度计算后写到 .home-page 上 */
+.home-page{display:flex;flex-direction:column;gap:12px;max-width:1360px;margin:0 auto}
 
 .home-quick{
-  position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
-  padding:16px 10px 13px;border-radius:22px;overflow:hidden;
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
+  padding:14px;border-radius:18px;
   background:var(--panel);
   border:1px solid var(--line);
   box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
-}
-.home-quick::before{
-  content:"";position:absolute;left:9%;right:9%;top:0;height:1px;pointer-events:none;
-  background:linear-gradient(90deg,transparent,var(--line-2),transparent);
-}
-.home-quick::after{
-  content:"";position:absolute;left:-8%;top:-80%;width:52%;height:180%;pointer-events:none;
-  background:radial-gradient(closest-side,rgba(34,211,238,.14),transparent 72%);
 }
 .home-quick-item{
-  position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:9px;
-  min-width:0;padding:4px 2px 2px;border-radius:16px;color:var(--txt);
-  transition:transform .24s var(--ease),background .24s;
+  display:flex;flex-direction:column;align-items:center;gap:8px;
+  min-width:0;padding:3px 2px 2px;border-radius:14px;color:var(--txt);
+  transition:transform .2s var(--ease),background .2s;
   -webkit-tap-highlight-color:transparent;
 }
-.home-quick-item:hover{background:var(--panel-2);transform:translateY(-2px)}
-.home-quick-item:active{transform:scale(.95)}
+.home-quick-item:hover{background:var(--panel-2);transform:translateY(-1px)}
+.home-quick-item:active{transform:scale(.97)}
 .home-quick-item:focus-visible{outline:2px solid rgba(34,211,238,.65);outline-offset:2px}
-.home-quick-ic{
-  position:relative;isolation:isolate;display:block;flex:none;width:58px;height:58px;border-radius:17px;
-  transition:transform .28s var(--ease);
-}
-.home-quick-ic::after{
-  content:"";position:absolute;left:5px;right:5px;bottom:1px;height:11px;z-index:-1;border-radius:50%;
-  background:var(--qglow,rgba(34,211,238,.4));filter:blur(11px);opacity:.5;
-  transition:opacity .28s var(--ease),transform .28s var(--ease);
-}
-.home-quick-ic img{display:block;width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 10px 14px rgba(0,0,0,.34))}
-.home-quick-item:hover .home-quick-ic{transform:scale(1.06) rotate(-2deg)}
-.home-quick-item:hover .home-quick-ic::after{opacity:.9;transform:scaleX(1.12)}
+.home-quick-ic{display:block;flex:none;width:52px;height:52px;border-radius:14px;transition:transform .2s var(--ease)}
+.home-quick-ic img{display:block;width:100%;height:100%;object-fit:contain}
+.home-quick-item:hover .home-quick-ic{transform:scale(1.04)}
 .home-quick-label{
-  font-size:13.5px;font-weight:600;line-height:1.25;letter-spacing:.02em;
+  font-size:13px;font-weight:600;line-height:1.25;letter-spacing:.02em;
   color:var(--txt);white-space:nowrap;
 }
+@media (min-width:980px){
+  /* 桌面宽卡片里快捷入口横排图标 + 文案，避免四个图标被拉得过散 */
+  .home-quick-item{flex-direction:row;justify-content:center;gap:10px;padding:6px 10px}
+}
 
-/* 人气电台：快捷入口下方的 3×2 卡片，圆形台标 + 台名 + 当前节目名 */
+/* 人气电台：统一卡片容器，3×2；台名/节目名单行，骨架与真实项同高 */
 .home-radio{
-  position:relative;padding:14px 14px 12px;border-radius:22px;
+  position:relative;padding:14px;border-radius:18px;
   background:var(--panel);
   border:1px solid var(--line);
   box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
 }
-.home-radio .home-sec-head{margin-bottom:12px;padding:0;gap:8px}
-.home-radio-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.home-radio .home-sec-head{margin-bottom:10px;padding:0;gap:8px}
+.home-radio-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px}
 .home-radio-item{
-  display:flex;align-items:center;gap:8px;min-width:0;padding:2px;border-radius:12px;
+  display:flex;align-items:center;gap:8px;min-width:0;min-height:46px;padding:1px;border-radius:12px;
   color:var(--txt);text-align:left;cursor:pointer;
   -webkit-tap-highlight-color:transparent;
   transition:background .18s var(--ease),transform .18s var(--ease);
@@ -2003,64 +1991,88 @@ body.radio-list-route .search{display:none !important}
 .home-radio-item:focus-visible{outline:2px solid rgba(34,211,238,.65);outline-offset:1px}
 .home-radio-skel,.home-radio-skel:hover,.home-radio-skel:active{pointer-events:none;background:transparent;transform:none}
 .home-radio-logo{
-  flex:none;width:38px;height:38px;border-radius:50%;overflow:hidden;
+  flex:none;width:36px;height:36px;border-radius:50%;overflow:hidden;
   display:grid;place-items:center;background:#fff;color:#6b7280;
   border:1px solid rgba(15,23,42,.08);
   box-shadow:0 1px 3px rgba(0,0,0,.12);
 }
 .home-radio-logo img{display:block;width:100%;height:100%;object-fit:contain}
-.home-radio-logo .i{width:20px;height:20px}
+.home-radio-logo .i{width:19px;height:19px}
 .home-radio-txt{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
 .home-radio-name{
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
-  font-size:13.5px;font-weight:700;line-height:1.22;letter-spacing:.01em;color:var(--txt);
-}
-.home-radio-sub{
-  font-size:11.5px;line-height:1.3;color:var(--dim);
+  font-size:13px;font-weight:700;line-height:1.25;letter-spacing:.01em;color:var(--txt);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.home-radio-skel .home-radio-txt{gap:6px}
+.home-radio-sub{
+  font-size:11px;line-height:1.3;color:var(--dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.home-radio-skel .home-radio-txt{gap:2px}
 .home-radio-skel .home-radio-logo{background:transparent;border:0;box-shadow:none}
 .home-radio-skel-logo{width:100%;height:100%;border-radius:50%}
 .home-radio-skel-name{width:86%;height:14px}
-.home-radio-skel-sub{width:68%;height:11px}
+.home-radio-skel-sub{width:68%;height:10px}
+@media (min-width:1200px){
+  /* 宽屏人气电台改为 6 列一行，和下方多列专辑区保持一致的密度 */
+  .home-radio-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+}
+@media (min-width:1024px) and (max-width:1199.98px){
+  /* 平板横屏（1024～1199px）：6 台压到一行，台标与字号收紧，避免卡在 3×2 与 6 列之间不统一 */
+  .home-radio-grid{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px 4px}
+  .home-radio-item{gap:5px;padding:1px}
+  .home-radio-logo{width:28px;height:28px}
+  .home-radio-logo .i{width:16px;height:16px}
+  .home-radio-name{font-size:12px}
+  .home-radio-sub{font-size:10.5px}
+}
 
-.home-body{display:flex;flex-direction:column;min-width:0}
-.home-hidden-row{display:flex;justify-content:flex-end;margin-bottom:10px}
+.home-body{display:flex;flex-direction:column;gap:12px;min-width:0}
+.home-hidden-row{display:flex;justify-content:flex-end}
 .home-hidden-chip{flex:none;height:28px;font-size:11px}
 
-.home-sec{position:relative;padding:0 2px;background:none;border:0;border-radius:0;box-shadow:none}
-.home-sec + .home-sec{margin-top:18px}
-.home-sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:0 2px}
+/* 分类 / 影视统一卡片模块 */
+.home-sec{
+  position:relative;padding:14px;border-radius:18px;
+  background:var(--panel);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
+}
+.home-sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;padding:0}
 .home-sec-lead{display:flex;align-items:center;gap:10px;min-width:0}
 .home-sec-title{
   display:flex;align-items:center;min-width:0;
-  font-size:18px;font-weight:800;line-height:1.3;letter-spacing:.01em;color:var(--txt);
+  font-size:17px;font-weight:700;line-height:1.3;letter-spacing:.01em;color:var(--txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.home-sec-sub{
+  flex:0 1 auto;min-width:0;font-size:11.5px;line-height:1.3;color:var(--dim);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .home-sec-refresh{
-  flex:none;display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 8px;border-radius:99px;
+  flex:none;display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 7px;border-radius:99px;
   font-size:11.5px;color:var(--dim);white-space:nowrap;
   transition:color .18s var(--ease),background .18s var(--ease);
 }
-.home-sec-refresh .i{width:13px;height:13px}
+.home-sec-refresh .i{width:12px;height:12px}
 .home-sec-refresh:hover{color:var(--accent-ink);background:rgba(34,211,238,.09)}
 .home-sec-refresh:active{background:rgba(34,211,238,.16)}
 .home-sec-more{
-  flex:none;display:inline-flex;align-items:center;gap:1px;height:28px;padding:0 2px 0 8px;border-radius:99px;
+  flex:none;display:inline-flex;align-items:center;gap:1px;height:26px;padding:0 2px 0 6px;border-radius:99px;
   font-size:12px;color:var(--dim);white-space:nowrap;transition:color .18s var(--ease);
 }
-.home-sec-more .i{width:14px;height:14px;opacity:.75}
+.home-sec-more .i{width:13px;height:13px;opacity:.75}
 .home-sec-more:hover{color:var(--accent-ink)}
 .home-sec-refresh:focus-visible,.home-sec-more:focus-visible{outline:2px solid rgba(34,211,238,.6);outline-offset:1px}
 
-.home-sec-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px;padding-bottom:2px}
-.home-sec-grid .card{padding:0 0 4px;border-radius:14px}
-.home-sec-grid .card-cover{border-radius:13px}
-.home-sec-grid .card-body{padding:8px 2px 0}
+.home-sec-grid{display:grid;grid-template-columns:repeat(var(--home-cols,3),minmax(0,1fr));gap:14px}
+.home-sec-grid .card{--r-lg:12px;padding:0 0 2px;border-radius:12px}
+.home-sec-grid .card:hover{background:transparent;border-color:transparent;box-shadow:none;transform:translateY(-2px)}
+.home-sec-grid .card::before{display:none}
+.home-sec-grid .card-cover{border-radius:12px}
+.home-sec-grid .card-body{padding:6px 1px 0}
 .home-sec-grid .card-title{font-size:13px;line-height:1.38;min-height:2.76em}
-.home-sec-grid .card-play{width:42px;height:42px}
-.home-sec-grid .card-play .i{width:18px;height:18px}
+.home-sec-grid .card-play{width:40px;height:40px}
+.home-sec-grid .card-play .i{width:17px;height:17px}
 .home-sec-grid.home-swap{animation:homeSwap .3s var(--ease) both}
 @keyframes homeSwap{from{opacity:.35;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes homeSpin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
@@ -2069,52 +2081,59 @@ body.radio-list-route .search{display:none !important}
 /* 首页自动补扫期间临时切库，锁住播放条防止中途点播放串库 */
 body.home-scanning .playerbar,body.home-scanning .sheet{pointer-events:none}
 .home-skel{pointer-events:none}
-.home-skel-title{display:block;width:112px;height:19px;border-radius:8px}
-.home-skel-card{display:flex;flex-direction:column;gap:8px;min-width:0}
-.home-skel-cover{display:block;width:100%;aspect-ratio:1/1;border-radius:13px}
+.home-skel-title{display:block;width:104px;height:18px;border-radius:8px}
+.home-skel-sub{display:block;width:88px;height:12px;border-radius:6px}
+.home-skel-btn{display:block;flex:none;width:48px;height:26px;border-radius:99px}
+.home-skel-more{width:40px}
+.home-skel-card{display:flex;flex-direction:column;gap:6px;min-width:0}
+.home-skel-cover{display:block;width:100%;aspect-ratio:1/1;border-radius:12px}
 .home-skel-name{display:block;width:82%;height:12px;border-radius:6px}
-.home-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:16px;background:var(--panel);border:1px solid var(--line);color:var(--dim);font-size:13px}
+.home-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px;border-radius:18px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);color:var(--dim);font-size:13px}
 .home-notice span{min-width:0}
 .home-notice-btn{flex:none;height:28px;font-size:11.5px}
+.home-movie-sec .home-notice{background:none;border:0;box-shadow:none;padding:0;border-radius:0}
 
 @media (max-width:760px){
-  .home-page{gap:12px}
-  .home-quick{padding:12px 2px 10px;border-radius:18px;gap:0}
-  .home-quick-ic{width:50px;height:50px;border-radius:14px}
-  .home-quick-ic::after{bottom:0;height:9px;filter:blur(9px)}
-  .home-quick-item{gap:7px;padding:3px 0 2px;border-radius:13px}
+  .home-quick{padding:12px;border-radius:16px;gap:2px}
+  .home-quick-ic{width:46px;height:46px;border-radius:13px}
+  .home-quick-item{gap:7px;padding:3px 2px 2px;border-radius:12px}
   .home-quick-label{font-size:12.5px}
-  .home-radio{padding:12px 10px 10px;border-radius:18px}
-  .home-radio .home-sec-head{margin-bottom:10px;gap:6px}
-  .home-radio-grid{gap:2px 6px}
-  .home-radio-item{gap:6px;padding:1px;min-height:50px;border-radius:10px}
-  .home-radio-logo{width:32px;height:32px}
-  .home-radio-name{font-size:13px}
-  .home-radio-sub{font-size:11px}
+  .home-radio{padding:12px 6px 8px;border-radius:16px}
+  .home-radio .home-sec-head{margin-bottom:8px;gap:6px}
+  .home-radio-grid{gap:6px 4px}
+  .home-radio-item{gap:6px;min-height:46px;border-radius:10px}
+  .home-radio-logo{width:30px;height:30px}
+  .home-radio-name{font-size:12.5px}
+  .home-radio-sub{font-size:10.5px}
   .home-radio-skel-name{height:13px}
   .home-radio-skel-sub{height:10px}
-  .home-body{gap:0}
-  .home-hidden-row{margin-bottom:8px}
+  .home-body{gap:12px}
   .home-hidden-chip{height:26px;padding:0 9px;font-size:10.5px}
-  .home-sec{padding:0 2px}
-  .home-sec + .home-sec{margin-top:16px}
-  .home-sec-head{margin-bottom:10px;padding:0 2px;gap:6px}
+  .home-sec{padding:12px;border-radius:16px}
+  .home-sec-head{margin-bottom:10px;gap:6px}
   .home-sec-lead{gap:8px}
   .home-sec-title{font-size:16px}
-  .home-sec-refresh{height:26px;padding:0 6px 0 4px;gap:3px;font-size:10.5px}
-  .home-sec-more{height:26px;padding-left:6px;font-size:11px}
-  .home-sec-grid{gap:12px 8px}
-  .home-sec-grid .card{border-radius:12px}
-  .home-sec-grid .card-cover{border-radius:11px}
-  .home-sec-grid .card-body{padding:6px 2px 0}
+  .home-sec-sub{font-size:10.5px}
+  .home-sec-refresh{height:24px;padding:0 6px 0 4px;gap:3px;font-size:10.5px}
+  .home-sec-more{height:24px;padding-left:6px;font-size:11px}
+  .home-sec-grid{gap:14px 12px}
+  .home-sec-grid .card{--r-lg:10px;border-radius:10px}
+  .home-sec-grid .card-cover{border-radius:10px}
+  .home-sec-grid .card-body{padding:6px 1px 0}
   .home-sec-grid .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
-  .home-sec-grid .card-play{width:38px;height:38px}
-  .home-sec-grid .card-play .i{width:16px;height:16px}
-  .home-skel-title{width:96px;height:17px}
-  .home-skel-cover{border-radius:11px}
-  .home-notice{padding:12px 13px;font-size:12.5px}
+  .home-sec-grid .card-play{width:36px;height:36px}
+  .home-sec-grid .card-play .i{width:15px;height:15px}
+  .home-skel-title{width:92px;height:16px}
+  .home-skel-sub{width:72px;height:11px}
+  .home-skel-btn{width:42px;height:24px}
+  .home-skel-more{width:34px}
+  .home-skel-cover{border-radius:10px}
+  .home-notice{padding:12px;border-radius:16px;font-size:12.5px}
+  .home-movie-sec .home-notice{padding:0}
 }
 @media (max-width:380px){
+  .home-radio-logo{width:28px;height:28px}
+  .home-radio-name{font-size:11.5px}
   .home-radio-sub{font-size:10px}
 }
 
