@@ -13,6 +13,8 @@
 const crypto = require('node:crypto');
 
 const BASE = 'https://ytmsout.radio.cn';
+/* 云听 H5/分享页线路接口：高品质主线路 playUrlHigh 只有这里返回（PC 列表接口没有） */
+const H5_API = 'https://ytapi.radio.cn/ytsrv/srv/interactive/program/list';
 /* 云听 api.js 内嵌的 sign key（公开可获取）。轮换时改这一处即可。 */
 const SIGN_KEY = 'f0fc4c668392f9f9a447e48584c214ee';
 
@@ -212,6 +214,89 @@ function stripUrls(it) {
   return out;
 }
 
+/* ── H5 线路（伪接口 lines）：只取四条直播线路，按 PC 字段名归一 ──
+   PC 的 /web/appBroadcast/list 只返回 playUrlLow / mp3PlayUrlLow / mp3PlayUrlHigh / playUrlMulti，
+   高品质主线 playUrlHigh（ytlive/131/2xxxx，.aac 132k）只在 H5 接口里；
+   这里补上它，供前端把高品质主线路排到 PC 高品质备线之前。 */
+const linesInflight = new Map();
+/* H5 接口偶发「系统繁忙」/超时时记一笔短负缓存，避免每次起播都等满超时 */
+const LINES_FAIL_TTL = 20 * 1000;
+const linesFail = new Map();
+function ymdLocal(d) {
+  const x = d || new Date();
+  return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
+}
+async function fetchLines(id) {
+  const today = ymdLocal();
+  const body = 'startdate=' + today + '&enddate=' + today + '&appKey=&broadCastId=' + encodeURIComponent(id) + '&userId=';
+  const res = await fetch(H5_API, {
+    method: 'POST',
+    /* 线路只是增强项：PC 线路随时可兜底，超时压到 3 秒，避免 H5 挂起拖慢起播 */
+    signal: AbortSignal.timeout(3000),
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Origin': 'https://ytweb.radio.cn',
+      'Referer': 'https://ytweb.radio.cn/',
+      'equipmentSource': 'WEB',
+      'providerCode': '25010',
+      'version': '4.0.0',
+    },
+    body: body,
+  });
+  const text = await res.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) {}
+  if (!j || res.ok === false) {
+    const e = new Error('云听线路响应异常 (HTTP ' + (res.status || '?') + ')');
+    e.status = 502; throw e;
+  }
+  if (typeof j.code !== 'undefined' && Number(j.code) !== 0
+      && !j.broadcastPlayUrl && !j.playUrlHigh) {
+    const e = new Error(j.message || ('云听线路接口错误 code=' + j.code));
+    e.status = 502; throw e;
+  }
+  const out = {
+    playUrlLow: String(j.broadcastPlayUrl || ''),
+    playUrlHigh: String(j.playUrlHigh || j.broadcastPlayUrlHigh || ''),
+    mp3PlayUrlLow: String(j.broadcastPlayUrlMp3 || ''),
+    mp3PlayUrlHigh: String(j.broadcastPlayUrlHighMp3 || ''),
+  };
+  if (!out.playUrlLow && !out.playUrlHigh && !out.mp3PlayUrlLow && !out.mp3PlayUrlHigh) {
+    const e = new Error('云听线路接口未返回可用线路');
+    e.status = 502; throw e;
+  }
+  return out;
+}
+function getLines(id, fresh) {
+  const key = 'lines|' + ymdLocal() + '|' + id;
+  if (!fresh) {
+    const hit = cacheGet(key);
+    if (hit !== undefined) return Promise.resolve(hit);
+    const bad = linesFail.get(key);
+    if (bad && bad.t > Date.now()) {
+      const e = new Error(bad.msg || '云听线路接口暂不可用');
+      e.status = 502;
+      return Promise.reject(e);
+    }
+    if (bad) linesFail.delete(key);
+  }
+  const pending = linesInflight.get(key);
+  if (pending) return pending;
+  const p = fetchLines(id).then(function (v) {
+    linesInflight.delete(key);
+    linesFail.delete(key);
+    cacheSet(key, v, TTL_LIST);
+    return v;
+  }, function (e) {
+    linesInflight.delete(key);
+    linesFail.set(key, { t: Date.now() + LINES_FAIL_TTL, msg: (e && e.message) || '' });
+    if (linesFail.size > 100) linesFail.delete(linesFail.keys().next().value);
+    throw e;
+  });
+  linesInflight.set(key, p);
+  return p;
+}
+
 async function ytGet(name, params) {
   /* 伪接口：跨省聚合（详见上方 aggregateProvinces），不是云听真实路径 */
   if (name === 'radioHot') return aggregateProvinces('7', !!splitCtrl(params).ctrl._meta);
@@ -225,6 +310,13 @@ async function ytGet(name, params) {
     const id = params && params.id != null ? String(params.id) : '';
     const pc = params && params.provinceCode ? String(params.provinceCode) : '';
     return await getStation(id, pc);
+  }
+  /* 高品质主线（H5 接口）：失败由前端兜底回退 PC 线路，不影响元数据 */
+  if (name === 'lines') {
+    const sp = splitCtrl(params || {});
+    const id = (sp.upstream && sp.upstream.broadcastId != null) ? String(sp.upstream.broadcastId) : '';
+    if (!id) { const e = new Error('缺少 broadcastId'); e.status = 400; throw e; }
+    return await getLines(id, !!sp.ctrl._fresh);
   }
   const path = ENDPOINTS[name];
   if (!path) { const e = new Error('未知云听接口: ' + name); e.status = 400; throw e; }

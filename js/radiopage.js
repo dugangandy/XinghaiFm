@@ -509,15 +509,24 @@
   function setRadioQuality(q) {
     try { FM.store.write('radioQuality', q === 'high' ? 'high' : 'std'); } catch (e) {}
   }
-  /* 按音质偏好把候选线路排序：偏好的码率子集排前，其余保留原顺序，去重 */
+  /* 按音质偏好把候选线路排序：偏好的码率子集排前，其余保留原顺序，去重。
+     按路径去重（忽略 ?key= 令牌）：同一路线的 H5 / PC 地址可能 key 不同。 */
   function orderUrlsByQuality(st, urls) {
     const list = (urls || []).slice();
     const pref = radioQuality();
     const first = ((pref === 'high' ? (st && st.hiUrls) : (st && st.loUrls)) || []).slice();
     if (!first.length) return list;
-    const out = [];
-    first.forEach(function (u) { if (u && out.indexOf(u) < 0) out.push(u); });
-    list.forEach(function (u) { if (u && out.indexOf(u) < 0) out.push(u); });
+    const out = [], seen = Object.create(null);
+    function base(u) { return String(u || '').split('#')[0].split('?')[0]; }
+    function add(u) {
+      if (!u) return;
+      const b = base(u);
+      if (b && seen[b]) return;
+      if (b) seen[b] = 1;
+      out.push(u);
+    }
+    first.forEach(add);
+    list.forEach(add);
     return out;
   }
 

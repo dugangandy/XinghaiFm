@@ -395,15 +395,24 @@
         el.volume = volume;
         el.muted = muted;
         if (s.hls && FM.hlsLive && !el.isNativeAudio) {
-          /* 直播 m3u8：Chromium/WebView 解不了，交给 hls.js 走 MSE（内部 attachMedia 自己
-             设 blob src）。不能 el.src 直挂，否则 loadedmetadata 永远不来。线路按序回退，
-             全灭由 onFatal 拒掉这次载入；元素 error 不直接拒（hlsLive 自己会换下一条）。
+          /* 直播：m3u8 交给 hls.js 走 MSE，ytcastmp3 的 .mp3 直连由 hlsLive 走元素 src。
+             多线路按序回退（含直连失败/超时），全灭由 onFatal 拒掉这次载入。
+             不能用 once(loadedmetadata)：once 遇 element error 会提前 reject 并拆掉监听，
+             直连 MP3 失败换到下一条 HLS 后即使成功也等不到 metadata，流程会卡死。
              起播后（settled）再遇 fatal：Promise 已 settle，rej 无效，得显式报错误，
              否则流断成静默停播 */
           let settled = false;
           await new Promise(function (res, rej) {
+            const onMeta = function () {
+              if (settled) return;
+              settled = true;
+              el.removeEventListener('loadedmetadata', onMeta);
+              res();
+            };
+            el.addEventListener('loadedmetadata', onMeta);
             FM.hlsLive.attach(el, s.urls && s.urls.length ? s.urls : [objectUrl], function (err) {
               const e = err || new Error('该台暂不可播，请稍后再试');
+              el.removeEventListener('loadedmetadata', onMeta);
               if (!settled) { rej(e); return; }
               if (my !== loadToken) return;
               /* 起播后流断了：先自动换新线路重连，重试用尽才报错停播 */
@@ -414,24 +423,23 @@
               ev.emit('loading', false);
               ev.emit('error', e);
             });
-            once(el, 'loadedmetadata').then(function () { settled = true; res(); }, function () {});
           });
         } else if (s.hls && el.isNativeAudio) {
           /* 安卓壳里 audioEl 是原生 ExoPlayer 垫片（没有 MSE / HTMLMediaElement），
-             hls.js 的 attachMedia 接不上去，永远不会起播。直播 m3u8 直接把地址
-             交给原生 ExoPlayer（壳里带 media3-exoplayer-hls），多线路按顺序试。
-             旧 APK 没有 HLS 模块，直接给明确结论，别把 m3u8 丢进去等到超时。 */
-          if (!(FM.android && FM.android.canRadioHls)) {
-            const err = new Error('当前 App 版本不支持电台直播，请更新 App 后再试');
-            err.code = 'no-hls';
-            throw err;
-          }
+             hls.js 的 attachMedia 接不上去，永远不会起播。直播地址直接交给原生：
+             m3u8 走 HLS（需壳带 media3-exoplayer-hls），ytcastmp3 的 .mp3 走 progressive，
+             多线路按顺序试。旧 APK 没有 HLS 模块：跳过 m3u8 线路，直连 MP3 仍可尝试；
+             只有 HLS 线路时给明确结论，别把 m3u8 丢进去等到超时。 */
           const list = (s.urls && s.urls.length) ? s.urls : [objectUrl];
-          let lastErr = null;
+          const canHls = !!(FM.android && FM.android.canRadioHls);
+          let lastErr = null, tried = 0, skippedHls = false;
           for (let i = 0; i < list.length; i++) {
             if (my !== loadToken) return;
+            const url = list[i];
+            if (!isDirectRadioUrl(url) && !canHls) { skippedHls = true; continue; }
+            tried++;
             try {
-              el.src = list[i];
+              el.src = url;
               el.load();
               /* 直播线路探测给短超时：一条不通尽快换下一条，别让用户干等 */
               await once(el, 'loadedmetadata', 7000);
@@ -442,7 +450,15 @@
               lastErr.code = 'radio';
             } catch (err) { lastErr = err; }
           }
-          if (lastErr) throw lastErr;
+          /* 旧壳跳过过 HLS 线路且最终没播起来：优先给升级提示，别把 no-hls 被直连 MP3 的失败覆盖 */
+          if (lastErr || !tried) {
+            if (skippedHls && !canHls) {
+              const err = new Error('当前 App 版本不支持电台直播，请更新 App 后再试');
+              err.code = 'no-hls';
+              throw err;
+            }
+            if (lastErr) throw lastErr;
+          }
         } else {
           el.src = objectUrl;
           el.load();
@@ -491,6 +507,7 @@
   }
 
   function isRadioLive(t) { return !!(t && t.radio && t.live); }
+  function isDirectRadioUrl(u) { return /\.mp3(\?|$)/i.test(String(u || '')); }
 
   /* 电台直播已建立播放后断流/出错：重新取新线路并重连（指数退避，最多 3 次）。
      返回 false 表示不再重试（已暂停/已切集/次数用尽），由调用方走报错流程。 */

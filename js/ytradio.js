@@ -29,22 +29,34 @@
     return /^http:\/\//i.test(String(u || '')) ? 'https://' + String(u).slice(7) : String(u || '');
   }
 
+  /* 线路数组归一：升 https、去空，按路径（忽略 query 里的时效令牌）去重并保留首次顺序。
+     H5 与 PC 会返回同一路径、不同 key/time 的两条 URL，按整串去重会留成重复线路。 */
+  function urlBase(u) { return String(u || '').split('#')[0].split('?')[0]; }
+  function uniqUrls(arr) {
+    const out = [], seen = Object.create(null);
+    (arr || []).forEach(function (u) {
+      u = httpsUrl(u);
+      if (!u) return;
+      const b = urlBase(u);
+      if (b && !seen[b]) { seen[b] = 1; out.push(u); }
+    });
+    return out;
+  }
+
+  /* 直连 MP3（ytcastmp3.../stream_xxx.mp3）不能交给 hls.js，播放器按后缀走 <audio> */
+  function isDirectUrl(u) { return /\.mp3(\?|$)/i.test(String(u || '')); }
+
   function normStation(it) {
-    const urls = [];
     /* playUrlMulti 实测是单个 URL 字符串（不是数组）；都兼容 */
     const multi = Array.isArray(it.playUrlMulti)
       ? it.playUrlMulti.map(function (m) { return m && (m.url || m.playUrl); })
       : [it.playUrlMulti];
-    [it.playUrlLow, it.mp3PlayUrlLow, it.mp3PlayUrlHigh].concat(multi).forEach(function (u) {
-      u = httpsUrl(u);
-      if (u && urls.indexOf(u) < 0) urls.push(u);
-    });
-    /* 按字段名把线路粗分成高/低码率两组，供播放音质偏好排序（接口不返回显式码率） */
-    function bucket(arr) {
-      const out = [];
-      arr.forEach(function (u) { u = httpsUrl(u); if (u && out.indexOf(u) < 0) out.push(u); });
-      return out;
-    }
+    /* 按云听线路语义分组：标准 = playUrlLow + mp3PlayUrlLow；
+       高品质 = mp3PlayUrlHigh + playUrlMulti（多路作为高品质末位兜底）。
+       H5 接口独有的 playUrlHigh 高品质主线由 mergeH5Lines 补到 hiUrls 最前面。 */
+    const lo = uniqUrls([it.playUrlLow, it.mp3PlayUrlLow]);
+    const hi = uniqUrls([it.mp3PlayUrlHigh].concat(multi));
+    const urls = uniqUrls(lo.concat(hi));
     /* 云听对无排播的台会把 subtitle 返回成「暂无节目单」，不是真实节目名，归一成空 */
     const sub0 = String(it.subtitle || '').trim();
     return {
@@ -56,9 +68,22 @@
       province: (it._provinceCode != null) ? String(it._provinceCode) : '',
       provinceName: String(it._provinceName || ''),
       ytUrls: urls,
-      hiUrls: bucket([it.mp3PlayUrlHigh]),
-      loUrls: bucket([it.playUrlLow, it.mp3PlayUrlLow])
+      hiUrls: hi,
+      loUrls: lo
     };
+  }
+
+  /* 把 H5 接口的线路并入 PC 路线：高品质主线路（playUrlHigh）优先于 PC 高品质备线，
+     标准线同理；H5 缺字段或整段为 null 时保留 PC 线路不动。 */
+  function mergeH5Lines(s, h5) {
+    if (!s || !h5) return s;
+    const h5Lo = uniqUrls([h5.playUrlLow, h5.mp3PlayUrlLow]);
+    const h5Hi = uniqUrls([h5.playUrlHigh, h5.mp3PlayUrlHigh]);
+    if (!h5Lo.length && !h5Hi.length) return s;
+    s.loUrls = uniqUrls(h5Lo.concat(s.loUrls || []));
+    s.hiUrls = uniqUrls(h5Hi.concat(s.hiUrls || []));
+    s.ytUrls = uniqUrls(s.loUrls.concat(s.hiUrls));
+    return s;
   }
 
   /* 中央台（categoryId=0 + 空 provinceCode）或某省地方台。
@@ -78,11 +103,17 @@
 
   /* 单台：起播时按 id 取带直播 URL 的完整数据。
      服务端按 contentId 命中缓存，取不到才回退去拉整省列表 ——
-     比前端拉整省快得多（省列表实测 1.2s，单台命中是毫秒级）。 */
+     比前端拉整省快得多（省列表实测 1.2s，单台命中是毫秒级）。
+     同时并行取 H5 的 playUrlHigh 高品质主线；H5 失败只降级为 PC 线路，不阻断起播。 */
   async function station(id, provinceCode) {
-    const it = await ytFetch('station', { id: String(id || ''), provinceCode: provinceCode || '' });
+    const sid = String(id || '');
+    const [it, h5] = await Promise.all([
+      ytFetch('station', { id: sid, provinceCode: provinceCode || '' }),
+      ytFetch('lines', { broadcastId: sid }).catch(function () { return null; })
+    ]);
     if (!it) return null;
     const s = normStation(it);
+    mergeH5Lines(s, h5);
     return s.id ? s : null;
   }
 
@@ -289,9 +320,9 @@
     return null;
   }
 
-  /* 一个台的候选直播线路：云听各码率在前，央广公开直链兜底（取不到不阻塞） */
+  /* 一个台的候选直播线路：标准/高品质（lo -> hi）在前，央广公开直链兜底（取不到不阻塞） */
   async function resolveStream(st) {
-    const urls = (st.ytUrls || []).slice();
+    const urls = uniqUrls([].concat(st.loUrls || [], st.hiUrls || [], st.ytUrls || []));
     try {
       const alt = matchCnr(await cnrFallback(), st.title);
       if (alt) alt.forEach(function (u) { if (u && urls.indexOf(u) < 0) urls.push(u); });
@@ -418,18 +449,27 @@
     return next;
   }
 
-  /* ── HLS 直播：Chromium/WebView 解不了 m3u8，用 hls.js 走 MSE；
-        Safari 系原生能播就直接喂 src。多线路按顺序试，fatal 错误换下一条 ── */
+  /* ── 直播线路：m3u8 走 hls.js / Safari 原生；ytcastmp3 的 .mp3 直连走元素 src。
+       多线路按顺序试，单条起播失败（含 8 秒超时）换下一条，全灭由 onFatal 报错。
+       直连 MP3 起播成功后不再由本模块接管 error：断流交给播放器自动恢复（刷新令牌重连），
+       避免和播放器的全局 error 监听双重触发。 ── */
   const hlsLive = (function () {
     let inst = null;
     let boundEl = null;   // 当前实例绑在哪个元素上（stopEl 按元素拆，别误拆另一个）
     let nativeOff = null; // 原生（Safari）路径挂在元素上的 error 监听清理
+    let directOff = null; // 直连 MP3 初始探测（loadedmetadata / error / 超时）清理
+    let hlsGuardOff = null; // HLS 线路起播超时守卫（挂起不报错时兜底换线）
     let token = 0;        // 每次 attach/detach 自增：旧闭包的 fail/事件一律作废
+    function clearLineGuards() {
+      if (directOff) { try { directOff(); } catch (e) {} directOff = null; }
+      if (hlsGuardOff) { try { hlsGuardOff(); } catch (e) {} hlsGuardOff = null; }
+      if (nativeOff) { try { nativeOff(); } catch (e) {} nativeOff = null; }
+    }
     function detach(el) {
       /* 传了 el 就只在它正是绑定元素时拆 */
       if (el && boundEl && boundEl !== el) return;
       token++;
-      if (nativeOff) { try { nativeOff(); } catch (e) {} nativeOff = null; }
+      clearLineGuards();
       if (inst) { try { inst.destroy(); } catch (e) {} inst = null; }
       boundEl = null;
     }
@@ -448,15 +488,76 @@
         if (my !== token) return;
         idx++;
         if (idx >= list.length) {
+          clearLineGuards();
           boundEl = null;
           if (onFatal) onFatal(err || new Error('直播线路全部不可用'));
           return;
         }
         start();
       }
+      /* HLS 线路的起播守卫：列表/分片请求挂起且不触发 fatal 时，12 秒后主动换下一条，
+         避免播放器外层等待 loadedmetadata 的 Promise 永远不结算。 */
+      function armHlsGuard() {
+        let done = false, timer = 0;
+        const cleanup = function () {
+          if (timer) { clearTimeout(timer); timer = 0; }
+          el.removeEventListener('loadedmetadata', onMeta);
+          if (hlsGuardOff === cleanup) hlsGuardOff = null;
+        };
+        const onMeta = function () {
+          if (done) return;
+          done = true;
+          cleanup();
+        };
+        const onTimeout = function () {
+          if (done) return;
+          done = true;
+          cleanup();
+          if (inst) { try { inst.destroy(); } catch (e) {} inst = null; }
+          if (nativeOff) { try { nativeOff(); } catch (e) {} nativeOff = null; }
+          fail(new Error('直播线路加载超时'));
+        };
+        hlsGuardOff = cleanup;
+        el.addEventListener('loadedmetadata', onMeta);
+        timer = setTimeout(onTimeout, 12000);
+      }
       function start() {
         if (my !== token) return;
+        clearLineGuards();
         const url = list[idx];
+        if (isDirectUrl(url)) {
+          let done = false, timer = 0;
+          const cleanup = function () {
+            if (timer) { clearTimeout(timer); timer = 0; }
+            el.removeEventListener('loadedmetadata', onMeta);
+            el.removeEventListener('error', onErr);
+            if (directOff === cleanup) directOff = null;
+          };
+          const onMeta = function () {
+            if (done) return;
+            done = true;
+            cleanup();
+          };
+          const onErr = function () {
+            if (done) return;
+            done = true;
+            cleanup();
+            fail(el.error || new Error('直播线路加载失败'));
+          };
+          directOff = cleanup;
+          el.addEventListener('loadedmetadata', onMeta);
+          el.addEventListener('error', onErr);
+          timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            cleanup();
+            fail(new Error('直播线路加载超时'));
+          }, 8000);
+          el.src = url;
+          el.load();
+          return;
+        }
+        armHlsGuard();
         const Hls = window.Hls;
         if (Hls && Hls.isSupported()) {
           const hls = new Hls({
@@ -501,6 +602,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();
