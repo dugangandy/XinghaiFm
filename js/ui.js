@@ -2033,7 +2033,7 @@
       RP.openStation(st, { autoplay: true, fresh: true });
     };
   }
-  function homeSkelHtml() {
+  function homeSkelHtml(title) {
     let cards = '';
     for (let i = 0; i < 6; i++) {
       cards += '<div class="home-skel-card" aria-hidden="true">' +
@@ -2042,14 +2042,9 @@
     }
     return '<section class="home-sec home-skel" aria-hidden="true">' +
       '<header class="home-sec-head"><div class="home-sec-lead">' +
-        '<span class="radio-skel-block home-skel-title"></span></div></header>' +
+        (title ? '<h2 class="home-sec-title">' + esc(title) + '</h2>' : '<span class="radio-skel-block home-skel-title"></span>') +
+      '</div></header>' +
       '<div class="home-sec-grid">' + cards + '</div></section>';
-  }
-  function homeMovieSkelHtml() {
-    return '<section class="home-sec home-movie-sec home-skel" aria-hidden="true">' +
-      '<header class="home-sec-head"><div class="home-sec-lead">' +
-        '<h2 class="home-sec-title">影视</h2></div></header>' +
-      '<div class="radio-skel-block home-movie-skel"></div></section>';
   }
   function homeNoticeHtml(text, libId, act, label) {
     return '<div class="home-notice"><span>' + esc(text) + '</span>' +
@@ -2059,9 +2054,13 @@
   function homeMovieSection(inner) {
     return '<section class="home-sec home-movie-sec">' +
       '<header class="home-sec-head"><div class="home-sec-lead">' +
-        '<h2 class="home-sec-title">影视</h2></div>' +
-        '<button type="button" class="home-sec-more" data-act="home-movie-pick" aria-label="更换影视库">更换' + icon('chevron') + '</button>' +
-      '</header>' + inner + '</section>';
+        '<h2 class="home-sec-title">影视</h2></div></header>' + inner + '</section>';
+  }
+  function homeVideoSec(src) {
+    if (!src || !src.model) return null;
+    const vids = src.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
+    if (!vids.length) return null;
+    return { id: '__video', name: '影视', albums: vids };
   }
   function homeAudioHtml(src) {
     if (!src.libId) return homeNoticeHtml('还没有可用的有声书库');
@@ -2080,34 +2079,16 @@
     }
     return info.secs.map(function (sec) { return homeSecHtml(sec, src); }).join('');
   }
-  function homeMovieCardHtml(src) {
+  function homeMovieHtml(src) {
     if (!src.libId) return homeMovieSection(homeNoticeHtml('还没有可用的影视库'));
     if (src.missing) return homeMovieSection(homeNoticeHtml('「' + src.libName + '」当前不可用'));
     if (homeScanFailedNow(src)) return homeMovieSection(homeNoticeHtml('「' + src.libName + '」扫描失败', src.libId, 'home-retry', '重试'));
-    if (homeScanPendingNow(src)) return homeMovieSkelHtml();
+    if (homeScanPendingNow(src)) return homeSkelHtml('影视');
     if (homeNeedsScan(src) && !homeScanTried[src.libId]) return homeMovieSection(homeNoticeHtml('「' + src.libName + '」在本机还没有索引', src.libId, 'home-scan', '切换并扫描'));
     if (!src.model) return homeMovieSection(homeNoticeHtml('「' + src.libName + '」里还没有影视'));
-    const vids = src.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
-    const covers = [];
-    for (let i = 0; i < vids.length && covers.length < 3; i++) {
-      const a = vids[i];
-      const c = src.foreign
-        ? (FM.covers && FM.covers.forAlbum ? FM.covers.forAlbum(a, src.libId) : null)
-        : a.cover;
-      if (c) covers.push(c);
-    }
-    const art = covers.length
-      ? covers.map(function (c) { return '<span class="home-movie-poster"><img loading="lazy" decoding="async" src="' + esc(c) + '" alt=""></span>'; }).join('')
-      : '<span class="home-movie-poster home-movie-poster-empty">' + icon('video') + '</span>';
-    const disabled = !vids.length;
-    const card = '<button type="button" class="home-movie-card' + (disabled ? ' is-empty' : '') + '"' +
-      (disabled ? ' disabled' : ' data-act="home-movie" data-lib="' + esc(src.libId) + '"') + '>' +
-      '<span class="home-movie-art">' + art + '</span>' +
-      '<span class="home-movie-info"><b>' + esc(src.libName) + '</b>' +
-        '<small>' + (disabled ? '暂无影视' : vids.length + ' 部影视') + '</small></span>' +
-      (disabled ? '' : '<span class="home-movie-go">查看全部' + icon('chevron') + '</span>') +
-      '</button>';
-    return homeMovieSection(card);
+    const sec = homeVideoSec(src);
+    if (!sec) return homeMovieSection(homeNoticeHtml('「' + src.libName + '」里还没有影视'));
+    return homeSecHtml(sec, src);
   }
   function homeSecHtml(sec, src) {
     return '<section class="home-sec" data-sec="' + esc(sec.id) + '" data-src-lib="' + esc(src.libId) + '">' +
@@ -2127,9 +2108,11 @@
   function shuffleHomeSection(btn) {
     const secId = btn.dataset.sec;
     const libId = btn.dataset.lib || '';
-    const src = homeSource('audiobook');
+    const src = homeSource(secId === '__video' ? 'video' : 'audiobook');
     if (!src.model || (libId && src.libId !== libId)) return;
-    const sec = homeSections(src.model, src.libId).secs.filter(function (s) { return s.id === secId; })[0];
+    const sec = secId === '__video'
+      ? homeVideoSec(src)
+      : homeSections(src.model, src.libId).secs.filter(function (s) { return s.id === secId; })[0];
     if (!sec) return;
     const len = sec.albums.length;
     if (!len) return;
@@ -2164,7 +2147,7 @@
       '<div class="home-body">' +
         (hiddenChip ? '<div class="home-hidden-row">' + hiddenChip + '</div>' : '') +
         homeAudioHtml(audio) +
-        homeMovieCardHtml(video) +
+        homeMovieHtml(video) +
       '</div>';
     loadHomeRadio(wrap);
     if ((homeShouldAutoScan(audio) || homeShouldAutoScan(video)) && homeCanAutoScan()) {
@@ -5822,11 +5805,9 @@
           else if (q === 'movie') switchToTab('video');
           break;
         }
-        case 'home-more': if (id) openLibRoute(actEl.dataset.lib, '#/cat/' + id + '/audio'); break;
-        case 'home-movie': openLibRoute(actEl.dataset.lib, '#/video'); break;
-        case 'home-movie-pick':
-          if (navLocked()) { toast(NAV_LOCK_TIP); break; }
-          pickTabLib('video');
+        case 'home-more':
+          if (id === '__video') openLibRoute(actEl.dataset.lib, '#/video');
+          else if (id) openLibRoute(actEl.dataset.lib, '#/cat/' + id + '/audio');
           break;
         case 'home-retry': {
           const lid = actEl.dataset.lib || '';
