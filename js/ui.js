@@ -999,7 +999,7 @@
         const on = state.view === t.key;
         /* 描边 + 填充两枚图标都画出来，激活时换成填充：
            只靠颜色区分选中态，低亮度或色弱用户分不出来（见评审报告的图标一节） */
-        return '<button class="tb-item' + (on ? ' on' : '') + '" data-tab="' + t.key + '">' +
+        return '<button class="tb-item' + (on ? ' on' : '') + '"' + (on ? ' aria-current="page"' : '') + ' data-tab="' + t.key + '">' +
           icon(t.icon, 'tb-ic') + icon(t.icon + '-fill', 'tb-ic tb-ic-fill') +
           '<span>' + t.label + '</span></button>';
       }).join('');
