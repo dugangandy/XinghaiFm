@@ -843,6 +843,7 @@ body.app-fs .vstage{
   .radio-list-head{font-size:15px;padding:4px 6px 8px}
   .radio-row{padding:10px 8px;gap:12px;border-radius:13px}
   .radio-row-img{width:54px;height:54px;border-radius:12px}
+  .radio-skel-img{width:54px;height:54px;border-radius:12px}
   .radio-row-name{font-size:15px}
   .radio-row-sub{font-size:12px}
   .radio-row-live{font-size:10.5px}

@@ -2776,4 +2776,8 @@ server.listen(port, host, function () {
   setTimeout(function () {
     TC.sweep(tcDir(), TC.DEFAULT_MAX).catch(function () {});
   }, 8000);
+  /* 云听目录/榜单后台预热：服务重启后首次打开电台列表不用现算 31 省聚合 */
+  setTimeout(function () {
+    try { YT.warmup().catch(function () {}); } catch (e) {}
+  }, 1500);
 });

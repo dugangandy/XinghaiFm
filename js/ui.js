@@ -2721,15 +2721,21 @@
 
   /* 定位到的省：内存缓存 → 本地落盘 → 调定位接口 */
   let radioGeoCache = null;
+  /* 同步读已保存的定位结果（不触发网络请求），给列表页先用已知省份立即请求 */
+  function radioSavedGeo() {
+    try {
+      const g = FM.store.read('radio.geoProv', null);
+      if (g && g.code && g.name) return { code: String(g.code), name: String(g.name) };
+    } catch (e) {}
+    return null;
+  }
   async function radioGeoProv() {
     if (radioGeoCache) return radioGeoCache;
-    try {
-      const saved = FM.store.read('radio.geoProv', null);
-      if (saved && saved.code && saved.name) {
-        radioGeoCache = saved;
-        return saved;
-      }
-    } catch (e) {}
+    const saved = radioSavedGeo();
+    if (saved) {
+      radioGeoCache = saved;
+      return saved;
+    }
     const at = await FM.ytradio.locateProvince();
     const out = {
       code: at.code || RADIO_LOCAL_FALLBACK.code,
@@ -2784,6 +2790,20 @@
     return radioProvCache;
   }
 
+  /* 电台列表加载占位：骨架行，和真实行同结构同高度，数据回来直接替换，不显示加载文字 */
+  function radioSkeletonHtml(n) {
+    let html = '';
+    for (let i = 0; i < (n || 8); i++) {
+      html += '<div class="radio-row radio-skel-row" aria-hidden="true">' +
+        '<span class="radio-skel-block radio-skel-img"></span>' +
+        '<span class="radio-row-meta">' +
+          '<span class="radio-skel-block radio-skel-name"></span>' +
+          '<span class="radio-skel-block radio-skel-sub"></span>' +
+        '</span>' +
+      '</div>';
+    }
+    return html;
+  }
   function radioRowHtml(st, i, playingId) {
     return '<button type="button" class="radio-row' + (String(playingId) === String(st.id) ? ' playing' : '') + '"' +
       ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '" data-rsid="' + esc(st.id) + '">' +
@@ -2836,7 +2856,7 @@
         '<button type="button" class="radio-back" aria-label="返回">' + icon('chevron') + '</button>' +
         '<h2 class="radio-subtitle">' + esc(title) + '</h2>' +
       '</div>' +
-      '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
+      '<div class="radio-list">' + radioSkeletonHtml() + '</div>';
     const back = wrap.querySelector('.radio-back');
     if (back) back.onclick = function () { goBack(); };
     return wrap;
@@ -2873,7 +2893,7 @@
       const seq = ++loadSeq;
       if (scope === 'national') {
         panelEl.innerHTML = '<div class="radio-list-head">全部电台</div>' +
-          '<div class="radio-list"><div class="radio-loading">正在加载电台…</div></div>';
+          '<div class="radio-list">' + radioSkeletonHtml() + '</div>';
         const listEl = panelEl.querySelector('.radio-list');
         let list;
         try { list = await FM.ytradio.stations({ meta: true }); }
@@ -2891,7 +2911,7 @@
       /* 地方台首页：分类图标行 + 热播电台榜 */
       panelEl.innerHTML = catsHtml() +
         '<div class="radio-hot-head">热播电台榜</div>' +
-        '<div class="radio-list"><div class="radio-loading">正在加载热播电台…</div></div>';
+        '<div class="radio-list">' + radioSkeletonHtml() + '</div>';
       panelEl.querySelectorAll('.radio-cat-item').forEach(function (b) {
         b.onclick = function () { go('#/radio/' + b.dataset.cat); };
       });
@@ -2945,12 +2965,14 @@
   function viewRadioLocal() {
     const wrap = radioSubWrap('本地台');
     const listEl = wrap.querySelector('.radio-list');
-    (async function () {
-      /* 先定省：用户选过用用户的，否则用定位结果（定位不到 → 湖北） */
-      const at = await radioResolveLocal();
-      if (!wrap.isConnected) return;
+    let seq = 0;
+    let loadedProv = '';
+
+    async function load(at) {
+      const my = ++seq;
       const prov = at.code;
       const pname = at.name;
+      loadedProv = prov;
       const head = wrap.querySelector('.radio-subtitle');
       if (head) head.textContent = '本地台' + (pname ? ' · ' + pname : '');
       let list;
@@ -2958,27 +2980,56 @@
          起播时再单独取一次带 URL 的完整数据。 */
       try { list = await FM.ytradio.stations({ provinceCode: prov, meta: true }); }
       catch (e) {
-        if (!wrap.isConnected) return;
+        if (!wrap.isConnected || my !== seq) return;
         listEl.innerHTML = radioErrHtml('本地台加载失败：' + (e.message || ''), '重试');
         wireRetry(listEl, function () { route(); });
         return;
       }
-      if (!wrap.isConnected) return;
+      if (!wrap.isConnected || my !== seq) return;
       list.forEach(function (st) { st.province = prov; });
       if (!list.length) {
         listEl.innerHTML = '<div class="radio-loading">' + esc(pname || '本地') + '暂时没有电台，可去「全部电台」切换省份</div>';
         return;
       }
       bindRadioRows(listEl, list, true);
-      /* 后台直连定位校准出更准的省份时，重画这一页 */
-      FM.ytradio.setGeoCalibratedHandler(function (d) {
-        if (!wrap.isConnected) return;
-        if (radioLocalOverride()) return;        /* 用户手动选过就别改了 */
-        if (d.code === prov) return;
+    }
+
+    (async function () {
+      /* 先定省：用户选过用用户的，其次已存定位；
+         都没有时最多等定位 1.5s，超时先用默认省把列表画出来，定位回来再校正，
+         不再让外部 IP 定位接口（最坏 2×6s 超时）卡住整个列表。 */
+      const ov = radioLocalOverride();
+      if (ov) { await load(ov); return; }
+      const saved = radioSavedGeo();
+      if (saved) { await load(saved); return; }
+      const geoP = radioResolveLocal();
+      let geoTimer = 0;
+      const at = await Promise.race([
+        geoP,
+        new Promise(function (resolve) {
+          geoTimer = setTimeout(function () { resolve(null); }, 1500);
+        })
+      ]);
+      if (geoTimer) clearTimeout(geoTimer);
+      if (!wrap.isConnected) return;
+      if (at) { await load(at); return; }
+      await load(RADIO_LOCAL_FALLBACK);
+      geoP.then(function (d) {
+        if (!wrap.isConnected || radioLocalOverride()) return;
+        if (!d || !d.code || d.code === loadedProv) return;
         radioGeoCache = null;
         route();
-      });
+      }, function () {});
     })();
+
+    /* 后台直连定位校准出更准的省份时，重画这一页 */
+    FM.ytradio.setGeoCalibratedHandler(function (d) {
+      if (!wrap.isConnected) return;
+      if (radioLocalOverride()) return;        /* 用户手动选过就别改了 */
+      if (!d || d.code === loadedProv) return;
+      radioGeoCache = null;
+      route();
+    });
     return wrap;
   }
 
@@ -3007,6 +3058,17 @@
     let activeCode = radioLocalProv();
     let filter = '';
     let listSeq = 0;
+    let pickedByUser = false;
+    /* 「跟随定位」入口：本地台默认按所在省加载，手动选过别的省后可以一键改回来。
+       按钮先按已知/默认省画出来，定位结果回来再更新文案，不阻塞右侧电台列表。 */
+    const autoBtn = U.el('button', { class: 'radio-prov-auto', type: 'button' });
+    autoBtn.onclick = function () {
+      radioClearLocal();
+      pickedByUser = false;
+      if (!wrap.isConnected) return;
+      const geo = radioSavedGeo() || RADIO_LOCAL_FALLBACK;
+      loadProv(geo.code, geo.name, false);
+    };
 
     function renderProvList() {
       const list = provs.filter(function (p) { return !filter || p.name.indexOf(filter) >= 0; });
@@ -3038,7 +3100,8 @@
       if (byUser) radioSetLocal(code, name);
       markActive(code);
       const s = ++listSeq;
-      panelEl.innerHTML = '<div class="radio-loading">正在加载电台…</div>';
+      panelEl.innerHTML = '<div class="radio-group-head">' + esc(name) + '</div>' +
+        '<div class="radio-list">' + radioSkeletonHtml(6) + '</div>';
       let list;
       try { list = await FM.ytradio.stations({ provinceCode: code, meta: true }); }
       catch (e) {
@@ -3059,6 +3122,7 @@
     provListEl.onclick = function (e) {
       const b = e.target.closest('.radio-prov-item');
       if (!b) return;
+      pickedByUser = true;
       loadProv(b.dataset.code, b.dataset.name, true);
     };
     if (searchEl) searchEl.oninput = function () { filter = searchEl.value.trim(); renderProvList(); };
@@ -3073,19 +3137,20 @@
       }
       if (!wrap.isConnected) return;
       renderProvList();
-      /* 「跟随定位」入口：本地台默认按所在省加载，手动选过别的省后可以一键改回来 */
-      const geo = await radioGeoProv();
-      if (!wrap.isConnected) return;
-      const autoBtn = U.el('button', { class: 'radio-prov-auto', type: 'button' });
-      autoBtn.textContent = '跟随定位 · ' + geo.name;
-      autoBtn.onclick = function () {
-        radioClearLocal();
-        if (!wrap.isConnected) return;
-        loadProv(geo.code, geo.name, false);
-      };
+      const geoNow = radioSavedGeo() || RADIO_LOCAL_FALLBACK;
+      autoBtn.textContent = '跟随定位 · ' + geoNow.name;
       provListEl.insertBefore(autoBtn, provListEl.firstChild);
       const hit = provs.filter(function (p) { return p.code === activeCode; })[0] || provs[0];
       if (hit) loadProv(hit.code, hit.name, false);
+      /* 定位放后台：回来后再更新按钮文案；用户没手动点过省份且当前不是定位省时切过去 */
+      radioGeoProv().then(function (geo) {
+        if (!wrap.isConnected || !geo) return;
+        autoBtn.textContent = '跟随定位 · ' + geo.name;
+        if (pickedByUser || radioLocalOverride()) return;
+        if (geo.code === activeCode) return;
+        const h = provs.filter(function (p) { return p.code === geo.code; })[0];
+        if (h) loadProv(h.code, h.name, false);
+      }, function () {});
     })();
     return wrap;
   }

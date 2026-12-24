@@ -48,19 +48,45 @@ const TTL = 60 * 1000;
 const TTL_CATALOG = 60 * 60 * 1000;
 const TTL_LIST = 5 * 60 * 1000;
 const TTL_BY_NAME = { provinces: TTL_CATALOG, categories: TTL_CATALOG };
+/* stale-while-revalidate：缓存过期后一段时间内先返回旧值、后台静默刷新，避免首次请求卡在上游 */
+const STALE_MIN = 5 * 60 * 1000;
 function cacheGet(k) { const e = cache.get(k); if (e && e.t > Date.now()) return e.v; cache.delete(k); return undefined; }
+/* 过期也能拿到（用于 SWR）：返回 { v, fresh } 或 null。
+   allowStale=false 时过期即丢弃，带时效 key 的接口（节目单/回听/带 URL 的列表）不走 SWR。 */
+function cachePeek(k, allowStale) {
+  const e = cache.get(k);
+  if (!e) return null;
+  const now = Date.now();
+  if (e.t > now) return { v: e.v, fresh: true };
+  if (allowStale && e.staleT && e.staleT > now) return { v: e.v, fresh: false };
+  cache.delete(k);
+  return null;
+}
 function cacheSet(k, v, ttl) {
-  cache.set(k, { v: v, t: Date.now() + (ttl || TTL) });
+  const ms = ttl || TTL;
+  const now = Date.now();
+  cache.set(k, { v: v, t: now + ms, staleT: now + ms + Math.max(ms * 4, STALE_MIN) });
   if (cache.size > 500) cache.delete(cache.keys().next().value);
 }
 
 /* ── 跨省聚合（热播榜 / 分类榜）：云听明文接口只能按省取列表，没有现成的跨省/榜单接口。
    这里把「热门(7)」「新闻(9)」「交通(15)」「音乐(5)」按省逐个取回、合并去重，结果缓存 1h。 */
 const AGG_TTL = 60 * 60 * 1000;
+const AGG_STALE = 24 * 60 * 60 * 1000;
+const AGG_BATCH = 12;   /* 每批并发省份数：31 省从 6 批降到 3 批 */
 const aggCache = new Map();
-function aggGet(k) { const e = aggCache.get(k); if (e && e.t > Date.now()) return e.v; aggCache.delete(k); return undefined; }
+function aggPeek(k, allowStale) {
+  const e = aggCache.get(k);
+  if (!e) return null;
+  const now = Date.now();
+  if (e.t > now) return { v: e.v, fresh: true };
+  if (allowStale && e.staleT && e.staleT > now) return { v: e.v, fresh: false };
+  aggCache.delete(k);
+  return null;
+}
 function aggSet(k, v) {
-  aggCache.set(k, { v: v, t: Date.now() + AGG_TTL });
+  const now = Date.now();
+  aggCache.set(k, { v: v, t: now + AGG_TTL, staleT: now + AGG_TTL + AGG_STALE });
   if (aggCache.size > 50) aggCache.delete(aggCache.keys().next().value);
 }
 
@@ -82,17 +108,29 @@ function mergeStations(lists) {
 
 const aggInflight = new Map();
 
-/* 命中 1h 缓存直接返回；冷启动并发只跑一次聚合（in-flight 去重），避免同时打 31×N 次上游 */
+/* 命中 1h 缓存直接返回；过期但在 stale 窗口内先返回旧榜、后台静默刷新；
+   冷启动并发只跑一次聚合（in-flight 去重），避免同时打 31×N 次上游 */
 function aggregateProvinces(categoryId, metaOnly) {
   const key = 'agg' + (metaOnly ? '|meta' : '') + '|' + categoryId;
-  const hit = aggGet(key);
-  if (hit !== undefined) return Promise.resolve(hit);
+  /* 只有 meta 榜走 SWR：非 meta 榜带时效直播 URL，过期必须同步重取 */
+  const hit = aggPeek(key, metaOnly);
+  if (hit && hit.fresh) return Promise.resolve(hit.v);
+  if (hit) {
+    if (!aggInflight.has(key)) refreshAggregate(key, categoryId, metaOnly, true, true).catch(function () {});
+    return Promise.resolve(hit.v);
+  }
+  return refreshAggregate(key, categoryId, metaOnly, false, false);
+}
+
+function refreshAggregate(key, categoryId, metaOnly, force, keepOnPartial) {
   const pending = aggInflight.get(key);
   if (pending) return pending;
-  const p = doAggregateProvinces(categoryId, metaOnly).then(function (merged) {
+  const p = doAggregateProvinces(categoryId, metaOnly, force).then(function (res) {
     aggInflight.delete(key);
-    /* 一条都没取到（多为上游临时不可用）时不要缓存空结果，避免把空榜钉死 1h */
-    if (merged.length) aggSet(key, merged);
+    const merged = res.merged;
+    /* 一条都没取到（多为上游临时不可用）时不要缓存空结果，避免把空榜钉死 1h；
+       已有旧榜时，只要有省份失败也不覆盖（残缺榜别把完整榜顶掉） */
+    if (merged.length && !(keepOnPartial && res.failed > 0)) aggSet(key, merged);
     return merged;
   }, function (e) {
     aggInflight.delete(key);
@@ -102,7 +140,7 @@ function aggregateProvinces(categoryId, metaOnly) {
   return p;
 }
 
-async function doAggregateProvinces(categoryId, metaOnly) {
+async function doAggregateProvinces(categoryId, metaOnly, force) {
   const provs = await ytGet('provinces', { provinceCode: '' });
   const provList = (Array.isArray(provs) ? provs : []).filter(function (p) {
     if (!p) return false;
@@ -115,21 +153,23 @@ async function doAggregateProvinces(categoryId, metaOnly) {
     };
   });
   const lists = [];
-  /* 并发受限（每批 6 省），失败省忽略、返回部分结果 */
-  for (let i = 0; i < provList.length; i += 6) {
-    const batch = provList.slice(i, i + 6);
+  let failed = 0;
+  /* 并发受限（每批 AGG_BATCH 省），失败省忽略、返回部分结果并记录失败数 */
+  for (let i = 0; i < provList.length; i += AGG_BATCH) {
+    const batch = provList.slice(i, i + AGG_BATCH);
     const res = await Promise.all(batch.map(function (p) {
       const sp = { categoryId: String(categoryId), provinceCode: p.code };
       if (metaOnly) sp._meta = '1';
+      if (force) sp._fresh = '1';
       return ytGet('stations', sp).then(function (arr) {
         return (Array.isArray(arr) ? arr : []).map(function (s) {
           return Object.assign({}, s, { _provinceCode: p.code, _provinceName: p.name });
         });
-      }, function () { return []; });
+      }, function () { failed++; return []; });
     }));
     res.forEach(function (r) { lists.push(r); });
   }
-  return mergeStations(lists);
+  return { merged: mergeStations(lists), failed: failed };
 }
 
 /* ── 单台线路缓存 ──
@@ -327,9 +367,61 @@ async function ytGet(name, params) {
   /* 元数据缓存单独一层：键里带 meta 标记，不会和带 URL 的列表互相污染 */
   const cacheKey = name + (metaOnly ? '|meta' : '') + '|' + JSON.stringify(up);
   if (!fresh) {
-    const hit = cacheGet(cacheKey);
-    if (hit !== undefined) return hit;
+    /* 只有不带时效 key 的元数据/目录接口走 SWR；节目单/回听/带 URL 列表过期同步重取 */
+    const allowStale = metaOnly || name === 'provinces' || name === 'categories';
+    const peek = cachePeek(cacheKey, allowStale);
+    if (peek) {
+      /* 过期但还在 stale 窗口：先返回旧数据，后台静默刷新 */
+      if (!peek.fresh) loadUpstream(name, up, metaOnly).catch(function () {});
+      return processUpstream(peek.v, metaOnly);
+    }
   }
+  const data = await loadUpstream(name, up, metaOnly);
+  return processUpstream(data, metaOnly);
+}
+
+function processUpstream(data, metaOnly) {
+  return (metaOnly && Array.isArray(data)) ? data.map(stripUrls) : data;
+}
+
+function storeUpstream(name, up, data, metaOnly) {
+  const fullKey = name + '|' + JSON.stringify(up);
+  if (metaOnly && Array.isArray(data)) {
+    /* 顺手把带 URL 的那份也缓存上（键不同，互不污染）：
+       用户点开某个台要起播时，正好命中这份缓存，不用再打一次上游。 */
+    cacheSet(name + '|meta|' + JSON.stringify(up), data, TTL_CATALOG);
+    cacheSet(fullKey, data, TTL_LIST);
+    return;
+  }
+  cacheSet(name + (metaOnly ? '|meta' : '') + '|' + JSON.stringify(up), data,
+    metaOnly ? TTL_LIST : (TTL_BY_NAME[name] || TTL_LIST));
+}
+
+/* 同一组上游参数并发只发一次（含后台刷新与前台请求共用）。
+   加入的请求若带了 meta 需求，记进 entry，回包时两套缓存键一起写。 */
+const regInflight = new Map();
+function loadUpstream(name, up, metaOnly) {
+  const key = name + '|' + JSON.stringify(up);
+  const pending = regInflight.get(key);
+  if (pending) {
+    if (metaOnly) pending.metaOnly = true;
+    return pending.promise;
+  }
+  const entry = { metaOnly: !!metaOnly, promise: null };
+  entry.promise = fetchUpstream(name, up).then(function (data) {
+    regInflight.delete(key);
+    storeUpstream(name, up, data, entry.metaOnly);
+    return data;
+  }, function (e) {
+    regInflight.delete(key);
+    throw e;
+  });
+  regInflight.set(key, entry);
+  return entry.promise;
+}
+
+async function fetchUpstream(name, up) {
+  const path = ENDPOINTS[name];
   const ts = Date.now();
   const q = Object.keys(up).length
     ? Object.keys(up).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(up[k]); }).join('&')
@@ -354,20 +446,29 @@ async function ytGet(name, params) {
     const e = new Error(j.message || ('云听接口错误 code=' + j.code));
     e.status = 502; throw e;
   }
-  let data = (typeof j.data !== 'undefined') ? j.data : j;
+  const data = (typeof j.data !== 'undefined') ? j.data : j;
   if (name === 'stations' && Array.isArray(data)) fillStationCache(data);
-  if (metaOnly && Array.isArray(data)) {
-    /* 顺手把带 URL 的那份也缓存上（键不同，互不污染）：
-       用户点开某个台要起播时，正好命中这份缓存，不用再打一次上游。 */
-    cacheSet(cacheKey, data, TTL_CATALOG);
-    cacheSet(name + '|' + JSON.stringify(up), data, TTL_LIST);
-    return data.map(stripUrls);
-  }
-  cacheSet(cacheKey, data, TTL_BY_NAME[name] || TTL_LIST);
   return data;
+}
+
+/* 服务启动后后台预热：全国目录 + 热播榜 + 三个分类榜。
+   顺序执行避免瞬间打爆上游；结果进缓存，首屏 / 首次切 tab 不用现算。 */
+let warmed = false;
+async function warmup() {
+  if (warmed) return;
+  warmed = true;
+  let ok = 0;
+  try { await ytGet('stations', { categoryId: '0', provinceCode: '', _meta: '1' }); ok++; } catch (e) {}
+  try { await ytGet('radioHot', { _meta: '1' }); ok++; } catch (e) {}
+  const cats = ['9', '15', '5'];
+  for (let i = 0; i < cats.length; i++) {
+    try { await ytGet('radioCat', { categoryId: cats[i], _meta: '1' }); ok++; } catch (e) {}
+  }
+  /* 全部失败（多为启动时网络瞬断）：允许下次调用重试 */
+  if (!ok) warmed = false;
 }
 
 module.exports = {
   ytGet, sign, mergeStations, ENDPOINTS, BASE, SIGN_KEY,
-  stripUrls, stationUrlsOf, fillStationCache
+  stripUrls, stationUrlsOf, fillStationCache, warmup
 };

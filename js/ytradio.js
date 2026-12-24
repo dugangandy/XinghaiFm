@@ -86,6 +86,42 @@
     return s;
   }
 
+  /* ── 列表会话缓存 ──
+     列表页只取元数据（meta）：内存里留 5 分钟，来回切「中央台 / 地方台」和子页
+     不用每次重新请求；返回克隆，调用方改写 province 等字段不会污染缓存。 */
+  const META_TTL = 5 * 60 * 1000;
+  const metaCache = new Map();
+  const metaInflight = new Map();
+  function cloneStations(list) {
+    return (list || []).map(function (s) {
+      return Object.assign({}, s, {
+        ytUrls: (s.ytUrls || []).slice(),
+        hiUrls: (s.hiUrls || []).slice(),
+        loUrls: (s.loUrls || []).slice()
+      });
+    });
+  }
+  function metaPut(key, v) {
+    metaCache.set(key, { v: v, t: Date.now() + META_TTL });
+    if (metaCache.size > 200) metaCache.delete(metaCache.keys().next().value);
+  }
+  function metaMemo(key, load, clone) {
+    const hit = metaCache.get(key);
+    if (hit && hit.t > Date.now()) return Promise.resolve(clone(hit.v));
+    const pending = metaInflight.get(key);
+    if (pending) return pending.then(clone);
+    const p = load().then(function (v) {
+      metaInflight.delete(key);
+      metaPut(key, v);
+      return v;
+    }, function (e) {
+      metaInflight.delete(key);
+      throw e;
+    });
+    metaInflight.set(key, p);
+    return p.then(clone);
+  }
+
   /* 中央台（categoryId=0 + 空 provinceCode）或某省地方台。
      meta=true 时只取元数据（不带直播 URL）：列表页用，服务端可缓存 1 小时，
      列表打开快得多；起播时再用 fresh 取带 URL 的完整数据。 */
@@ -96,9 +132,20 @@
       provinceCode: o.provinceCode || ''
     };
     if (o.meta) params._meta = '1';
+    /* 缓存键不带 _fresh：强刷结果要写回同一份 meta 缓存 */
+    const key = 'stations|' + JSON.stringify(params);
     if (o.fresh) params._fresh = '1';
-    const list = await ytFetch('stations', params);
-    return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    const load = async function () {
+      const list = await ytFetch('stations', params);
+      return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    };
+    if (!o.meta) return load();
+    if (o.fresh) {
+      /* 强制刷新：用最新结果覆盖缓存，避免后续读到旧 meta */
+      metaInflight.delete(key);
+      return load().then(function (v) { metaPut(key, v); return cloneStations(v); });
+    }
+    return metaMemo(key, load, cloneStations);
   }
 
   /* 单台：起播时按 id 取带直播 URL 的完整数据。
@@ -122,14 +169,22 @@
   async function radioHot(opts) {
     const p = {};
     if (opts && opts.meta) p._meta = '1';
-    const list = await ytFetch('radioHot', p);
-    return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    const load = async function () {
+      const list = await ytFetch('radioHot', p);
+      return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    };
+    if (!(opts && opts.meta)) return load();
+    return metaMemo('radioHot|meta', load, cloneStations);
   }
   async function radioCat(categoryId, opts) {
     const p = { categoryId: categoryId };
     if (opts && opts.meta) p._meta = '1';
-    const list = await ytFetch('radioCat', p);
-    return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    const load = async function () {
+      const list = await ytFetch('radioCat', p);
+      return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+    };
+    if (!(opts && opts.meta)) return load();
+    return metaMemo('radioCat|meta|' + String(categoryId), load, cloneStations);
   }
 
   function normProgram(it) {

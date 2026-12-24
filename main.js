@@ -1051,6 +1051,10 @@ if (!gotLock) {
     setTimeout(function () {
       TC.sweep(tcDir(), TC.DEFAULT_MAX).catch(function () {});
     }, 8000);
+    /* 云听目录/榜单后台预热：重启后首次打开电台列表不用现等聚合 */
+    setTimeout(function () {
+      try { YT.warmup().catch(function () {}); } catch (e) {}
+    }, 1500);
 
     app.on('activate', function () {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

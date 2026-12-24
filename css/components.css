@@ -1714,6 +1714,15 @@ body.radio-list-route .search{display:none !important}
 .radio-loading{grid-column:1/-1;padding:42px 0;text-align:center;color:var(--dim);font-size:13px}
 .radio-loading .chip{margin-left:6px}
 
+/* 电台列表骨架屏：加载过渡占位，和真实行同结构同高度 */
+.radio-skel-row{pointer-events:none;cursor:default}
+.radio-skel-row:hover,.radio-skel-row:active{background:transparent}
+.radio-skel-block{position:relative;display:block;overflow:hidden;background:rgba(255,255,255,.07);border-radius:8px}
+.radio-skel-block::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.1),transparent);animation:shimmer 1.5s infinite;transform:translateX(-100%)}
+.radio-skel-img{width:58px;height:58px;flex:none;border-radius:13px}
+.radio-skel-name{width:46%;height:16px}
+.radio-skel-sub{width:68%;height:12px}
+
 /* ── 地方台重构：分类图标行 / 热播榜标题 / 子页头部 / 全部地方台浏览 ── */
 .radio-cats{display:flex;gap:6px;padding:6px 2px 14px}
 .radio-cat-item{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 2px;border:0;background:none;color:var(--txt-2);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:color .18s var(--ease),transform .18s var(--ease)}
@@ -1793,6 +1802,9 @@ body.radio-list-route .search{display:none !important}
 .fm-light .radio-loading{color:#6b7280}
 .fm-light .radio-loading .chip{color:#d81e2a;border-color:rgba(216,30,42,.3);background:rgba(216,30,42,.06)}
 .fm-light .radio-loading .chip:hover{color:#b91c28;border-color:rgba(216,30,42,.45);background:rgba(216,30,42,.1)}
+.fm-light .radio-skel-block{background:rgba(15,23,42,.06)}
+.fm-light .radio-skel-block::after{background:linear-gradient(90deg,transparent,rgba(15,23,42,.08),transparent)}
+.fm-light .radio-skel-row:hover,.fm-light .radio-skel-row:active{background:#fff}
 .fm-light .radio-cat-item{color:#526078}
 .fm-light .radio-cat-label{color:#526078}
 .fm-light .radio-cat-item:hover .radio-cat-label{color:#1a1a1a}
