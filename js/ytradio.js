@@ -45,10 +45,12 @@
       arr.forEach(function (u) { u = httpsUrl(u); if (u && out.indexOf(u) < 0) out.push(u); });
       return out;
     }
+    /* 云听对无排播的台会把 subtitle 返回成「暂无节目单」，不是真实节目名，归一成空 */
+    const sub0 = String(it.subtitle || '').trim();
     return {
       id: String(it.contentId),
       title: String(it.title || ''),
-      sub: String(it.subtitle || '').trim(),
+      sub: /^暂无节目单/.test(sub0) ? '' : sub0,
       image: it.image || '',
       /* 聚合结果的来源省（单省列表接口不回带，只有 radioHot/radioCat 会补） */
       province: (it._provinceCode != null) ? String(it._provinceCode) : '',

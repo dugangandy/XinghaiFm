@@ -66,7 +66,7 @@
   }
   function rangeText(p) {
     if (!p || !(p.start > 0) || !(p.end > p.start)) return '';
-    return fmtHM(p.start) + '–' + fmtHM(p.end);
+    return fmtHM(p.start) + '-' + fmtHM(p.end);
   }
   function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : ''; }
   function initialOf(st) {
@@ -325,7 +325,7 @@
           '<header class="rpp-topbar">' +
             '<button type="button" class="rpp-collapse" data-rpp="collapse" title="收起" aria-label="收起播放页">' + icon('chevron') + '</button>' +
             '<span class="rpp-onair"><span class="rpp-onair-ico" aria-hidden="true">' + icon('headphones') + '</span><span id="rppOnairText">在线电台</span></span>' +
-            '<button type="button" class="rpp-share" data-rpp="share" title="分享电台" aria-label="分享电台">' + icon('share') + '</button>' +
+            '<button type="button" class="rpp-share" data-rpp="share" title="分享电台" aria-label="分享电台">' + icon('share-box') + '</button>' +
           '</header>' +
           '<div class="rpp-stage">' +
             '<div class="rpp-cover-wrap">' +
@@ -361,10 +361,10 @@
           '</div>' +
           '<div class="rpp-controls">' +
             '<button type="button" class="rpp-ctl" id="rppFav" data-rpp="follow" aria-pressed="false" title="关注这个电台" aria-label="关注这个电台">' + icon('star') + '</button>' +
-            '<button type="button" class="rpp-ctl lg" id="rppPrev" title="上一档节目" aria-label="上一档节目">' + icon('prev') + '</button>' +
+            '<button type="button" class="rpp-ctl lg" id="rppPrev" title="上一档节目" aria-label="上一档节目">' + icon('rprev') + '</button>' +
             '<button type="button" class="rpp-play" id="rppPlay" title="播放 / 暂停" aria-label="播放">' + icon('play') + '</button>' +
-            '<button type="button" class="rpp-ctl lg" id="rppNext" title="下一档节目" aria-label="下一档节目">' + icon('next') + '</button>' +
-            '<button type="button" class="rpp-ctl" id="rppMore" title="播放设置" aria-label="播放设置">' + icon('settings') + '</button>' +
+            '<button type="button" class="rpp-ctl lg" id="rppNext" title="下一档节目" aria-label="下一档节目">' + icon('rnext') + '</button>' +
+            '<button type="button" class="rpp-ctl" id="rppMore" title="播放设置" aria-label="播放设置">' + icon('gear-fill') + '</button>' +
           '</div>' +
           '<div class="rpp-actionbar">' +
             '<button type="button" class="rpp-act" data-rpp="programs">' + icon('calendar') + '<span>节目单</span></button>' +
@@ -455,10 +455,13 @@
     /* 控制行最左的星标与底部关注是同一个动作，两处状态必须同步 */
     const fav = $('#rppFav');
     if (fav) {
+      const was = fav.classList.contains('on');
       fav.classList.toggle('on', on);
       fav.setAttribute('aria-pressed', on ? 'true' : 'false');
       fav.title = on ? '已关注，点击取消' : '关注这个电台';
       fav.setAttribute('aria-label', fav.title);
+      /* 已关注用实心星（对齐云听），未关注用描边星；仅在状态变化时重建图标 */
+      if (was !== on) fav.innerHTML = icon(on ? 'star-fill' : 'star');
     }
   }
 
@@ -705,7 +708,15 @@
         pct = clamp((now - onAir.start) / (onAir.end - onAir.start) * 100, 0, 100);
         sTxt = fmtHMS(onAir.start);
         eTxt = fmtHMS(onAir.end);
+      } else if (!c.today || !c.today.length) {
+        /* 无排播台：按合成全天 00:00-24:00 推进（进度随当天时刻，照云听） */
+        const d0 = new Date(now);
+        d0.setHours(0, 0, 0, 0);
+        pct = clamp((now - d0.getTime()) / 86400000 * 100, 0, 100);
+        sTxt = '00:00:00';
+        eTxt = '24:00:00';
       } else {
+        /* 有节目单但当前不在任何节目区间（空档）：保持原逻辑 */
         pct = 100;
         sTxt = '直播中';
         eTxt = '直播中';
@@ -757,8 +768,9 @@
       shown = nearest;
       mode = 'idle';
     } else {
-      shown = { id: '', name: st.sub || st.title || '电台', start: 0, end: 0, image: '', des: '' };
-      mode = 'idle';
+      /* 无排播台：仍按「正在直播」处理（时段 00:00-24:00，进度按全天时刻推进） */
+      shown = { id: '', name: String(st.sub || '').replace(/^正在直播[：:]\s*/, '').trim(), start: 0, end: 0, image: '', des: '' };
+      mode = 'live';
     }
 
     /* 电台名称 / 主播信息 */
@@ -783,15 +795,19 @@
     /* 节目名 / 时间 / 标签 */
     const progEl = $('#rppProgram');
     if (progEl) {
-      progEl.textContent = shown.name || '暂无节目';
-      progEl.title = shown.name || '';
+      const rawName = String(shown.name || '').trim();
+      /* 接口对无排播的台会把 subtitle 返回成「暂无节目单」，回退文案「直播中」也不是节目名 */
+      const nameMissing = !rawName || rawName === '直播中' || rawName === '正在直播' || /^暂无节目单/.test(rawName);
+      const titleText = (mode === 'live' && nameMissing) ? '正在直播' : (rawName || '暂无节目');
+      progEl.textContent = titleText;
+      progEl.title = titleText === '正在直播' ? '' : rawName;
     }
     const timeEl = $('#rppTime');
     if (timeEl) {
       const range = rangeText(shown);
       /* 设计稿只显示播出时段（如 19:00-20:00），不带时长后缀；无节目时段才退回状态文案 */
       if (range) timeEl.textContent = range;
-      else if (mode === 'live') timeEl.textContent = '正在直播 · 24 小时不间断';
+      else if (mode === 'live') timeEl.textContent = '00:00-24:00';
       else if (mode === 'back' && t && t.duration) timeEl.textContent = '节目回听 · ' + durText(t.duration * 1000);
       else timeEl.textContent = st.sub || '暂无节目单信息';
     }
@@ -799,7 +815,7 @@
     if (tags) {
       /* 回听时第一枚标签就是「回到直播」的入口——原来那块直播卡片删掉后，
          这是页面上唯一不用进「更多」菜单就能切回直播的地方 */
-      const first = mode === 'live' ? '<span class="rpp-tag live">直播</span>'
+      const first = mode === 'live' ? '<span class="rpp-tag">直播</span>'
         : mode === 'back' ? '<button type="button" class="rpp-tag back rpp-tag-btn" data-rpp="back-live" title="回到直播">回到直播</button>'
           : mode === 'upcoming' ? '<span class="rpp-tag">即将播出</span>'
             : '<span class="rpp-tag">电台</span>';
@@ -838,6 +854,9 @@
       playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
       playBtn.title = playing ? '暂停' : '播放';
     }
+    /* 进度条波浪跟随播放态：暂停 / 未在播本台时静态 */
+    const scrub = $('#rppScrub');
+    if (scrub) scrub.classList.toggle('playing', playing);
     const prev = $('#rppPrev'), next = $('#rppNext');
     const canNav = active && t && t.radio;
     const hasPrev = !!(canNav && P.index > 0);
@@ -1325,7 +1344,7 @@
     return '<div class="rpp-pl-item' + (onAir ? ' on-air' : '') + (past ? ' past' : '') + (future ? ' future' : '') + '">' +
       '<span class="rpp-pl-dot" aria-hidden="true"></span>' +
       '<div class="rpp-pl-time"><span class="rpp-pl-ico" aria-hidden="true">' + icon(timeSlotIcon(h)) + '</span>' +
-        '<span>' + esc(fmtHM(p.start) + '至' + fmtHM(p.end)) + '</span></div>' +
+        '<span>' + esc(fmtHM(p.start) + '-' + fmtHM(p.end)) + '</span></div>' +
       '<button type="button" class="rpp-pl-card' + (playable ? '' : ' off') + '" data-pl-i="' + i + '">' +
         '<span class="rpp-pl-cardmain">' +
           (onAir ? '<span class="rpp-pl-eq" aria-hidden="true"><i></i><i></i><i></i></span>' : '') +
