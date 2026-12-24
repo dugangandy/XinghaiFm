@@ -233,6 +233,9 @@
 .rpp-controls #rppPlay{grid-column:3}
 .rpp-controls #rppNext{grid-column:4}
 .rpp-controls #rppMore{grid-column:5}
+/* 星标更多按钮：复刻云听 —— 图标自带圆角深蓝底，按钮不再叠加圆形悬停底 */
+#rppItemMenu .i{width:30px;height:30px}
+#rppItemMenu:hover,#rppItemMenu:active{background:transparent}
 .rpp-play{
   position:relative;width:62px;height:62px;border-radius:50%;display:grid;place-items:center;border:0;
   background:#fff;color:#041a36;cursor:pointer;-webkit-tap-highlight-color:transparent;
@@ -498,6 +501,7 @@
   }
   .rpp-ctl{width:clamp(40px,11vw,48px);height:clamp(40px,11vw,48px)}
   .rpp-ctl .i{width:clamp(22px,5.8vw,27px);height:clamp(22px,5.8vw,27px)}
+  #rppItemMenu .i{width:clamp(30px,8vw,36px);height:clamp(30px,8vw,36px)}
   .rpp-ctl.lg .i{width:clamp(26px,7vw,30px);height:clamp(26px,7vw,30px)}
   .rpp-play{width:clamp(58px,15.6vw,74px);height:clamp(58px,15.6vw,74px)}
   .rpp-play .i{width:clamp(24px,6.6vw,30px);height:clamp(24px,6.6vw,30px)}
