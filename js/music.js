@@ -22,9 +22,11 @@
     }
     const qs = new URLSearchParams(params || {}).toString();
     const r = await FM.fs.apiFetch('/api/music/' + name + (qs ? '?' + qs : ''));
-    if (!r.ok) throw new Error('音乐接口失败（HTTP ' + r.status + '）');
-    const j = await r.json();
-    if (!j || !j.ok) throw new Error((j && j.error) || '音乐接口失败');
+    let j = null;
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok || !j || !j.ok) {
+      throw new Error((j && j.error) || ('音乐接口失败（HTTP ' + r.status + '）'));
+    }
     return j.data;
   }
 

@@ -409,6 +409,7 @@ npm run dist:mac       # macOS：dmg + zip（arm64 / x64），需在 Mac 上跑
 - 取直链：`GET /api/music/url?source=netease&id=<id>&br=320`
 - 网页 / 安卓壳走 `/api/music/*`，桌面端走 `fm:music` IPC；音频直链由播放器直连播放。
 - 音源：网易云 / 酷我 / joox（免费接口约 5 分钟 50~60 次限流）。
+- 上游异常（如 Cloudflare 521）会自动切换备用节点；可用环境变量 `FM_MUSIC_API_BASE`（逗号分隔）覆盖节点列表。
 - 详细方案见 `doc/音乐频道接入方案.md`。
 
 ## 常见问题

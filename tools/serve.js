@@ -2662,7 +2662,9 @@ const server = http.createServer(async function (req, res) {
       return json(res, { ok: true, data: data });
     } catch (e) {
       console.warn('[music] ' + name + ' 失败：' + (e && e.message));
-      return send(res, 502, '音乐接口失败：' + (e && e.message));
+      const code = (e && e.status) || 502;
+      return send(res, code, JSON.stringify({ ok: false, error: (e && e.message) || '音乐接口失败' }),
+        { 'content-type': 'application/json; charset=utf-8' });
     }
   }
 
