@@ -60,8 +60,6 @@ const ALIST = require('./alist');
 const ASSUBS = require('./subs');
 /* 云听广播：中央台/地方台目录、节目单、回听（明文 JSON + 公开 sign） */
 const YT = require('./yt');
-/* 音乐点播：GD音乐台（明文 GET、无签名），搜索/直链/封面/歌词 */
-const MUSIC = require('./music');
 
 const GEO = require('./geo');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
@@ -2647,24 +2645,6 @@ const server = http.createServer(async function (req, res) {
       /* 日志只记 name，不打印 sign/timestamp */
       console.warn('[yt] ' + name + ' 失败：' + (e && e.message));
       return send(res, 502, '云听接口失败：' + (e && e.message));
-    }
-  }
-
-  /* ── 音乐点播（/api/music/<name>）：GD音乐台，搜索/直链/封面/歌词 ──
-     name：search / url / pic / lyric。明文转发 + 短缓存，响应原样回 JSON；
-     音频直链由前端直连播放（player.js 的 track.music 分支）。 */
-  if (p.indexOf('/api/music/') === 0) {
-    const name = p.slice('/api/music/'.length);
-    const params = {};
-    u.searchParams.forEach(function (v, k) { params[k] = v; });
-    try {
-      const data = await MUSIC.musicGet(name, params);
-      return json(res, { ok: true, data: data });
-    } catch (e) {
-      console.warn('[music] ' + name + ' 失败：' + (e && e.message));
-      const code = (e && e.status) || 502;
-      return send(res, code, JSON.stringify({ ok: false, error: (e && e.message) || '音乐接口失败' }),
-        { 'content-type': 'application/json; charset=utf-8' });
     }
   }
 

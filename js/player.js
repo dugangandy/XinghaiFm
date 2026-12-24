@@ -202,14 +202,12 @@
     if (!('mediaSession' in navigator)) return;
     const album = track ? FM.lib.album(track.albumId) : null;
     const isRadio = !!(track && track.radio);
-    const isMusic = !!(track && track.music);
-    const hasArt = isRadio || isMusic;
     try {
-      /* 广播/音乐没有专辑封面：直接用自带图片当 artwork；artist 用台名/歌手 */
-      const art = hasArt ? (track.image || null) : await artworkFor(album);
+      /* 广播没有专辑封面：直接用台标图当 artwork；artist 用台名/当前节目 */
+      const art = isRadio ? (track.image || null) : await artworkFor(album);
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track ? track.title : '星海 FM',
-        artist: isRadio ? (track.sub || '广播') : (isMusic ? (track.sub || '音乐') : (album ? album.title : '')),
+        artist: isRadio ? (track.sub || '广播') : (album ? album.title : ''),
         album: FM.lib.rootName || '本地资源库',
         artwork: art ? [{ src: art, sizes: '512x512', type: /\.png$/i.test(art) ? 'image/png' : 'image/jpeg' }] : []
       });
@@ -311,7 +309,7 @@
       /* flv 交给后端先重封装成 mp4：首次要等一会儿，之后同一文件走缓存；
          传 { prepare:true } 是因为时长探测也会调 src()，
          不能让它顺手把整张专辑都转一遍。 */
-      const needTc = !track.radio && !track.music && FM.media.needsTranscode(track.ext);
+      const needTc = !track.radio && FM.media.needsTranscode(track.ext);
       let s;
       if (needTc) {
         if (!sameTc) { prepareCtrl = new AbortController(); prepareRel = track.rel; }
@@ -340,26 +338,6 @@
             url: track.directUrl || urls[0] || '',
             revoke: null, cors: true, hls: !!track.live, urls: urls
           };
-        } else if (track.music) {
-          /* 在线音乐：直链可能已在 track 上，也可能只有曲目号（队列里预生成的曲目）；
-             缺直链时现取一次（直链有时效），再免 CORS 直连（跨域 CDN）。
-             noCors 让播放器不声明 crossorigin（否则无 ACAO 头的直链会加载失败），代价是频谱降级 */
-          let murl = track.directUrl || (track.urls && track.urls[0]) || '';
-          /* 直链有时效：取过超过 10 分钟的旧地址重新取一次；refresh（重载/重连）也强制刷新 */
-          const murlFresh = !!murl && track.urlAt && (Date.now() - track.urlAt < 10 * 60 * 1000);
-          if ((!murl || o.refresh || !murlFresh) && FM.music && FM.music.songUrl && track.mid && track.source) {
-            try {
-              const r = await FM.music.songUrl(track.mid, track.source, track.br || '320');
-              if (my !== loadToken) return;
-              if (r && r.url) { murl = r.url; track.directUrl = r.url; track.urls = [r.url]; track.urlAt = Date.now(); }
-            } catch (e) {}
-          }
-          if (my !== loadToken) return;
-          if (!murl) throw new Error('这首歌暂无可用音源');
-          s = {
-            url: murl,
-            revoke: null, cors: false, noCors: true, urls: [murl]
-          };
         } else {
           s = await FM.fs.src(track.rel, {
             prepare: true,
@@ -384,10 +362,10 @@
          上面 emit('track') 之后界面可能自动展开播放页、把 audioOnly 改回来，所以这里再确认。 */
       const asAudio = audioOnly && track.kind === 'video';
       let want = (track.kind === 'video' && !asAudio) ? videoEl : audioEl;
-      /* 无 CORS 头、又是跨源的源：网盘直链、本机 127.0.0.1 的已下载文件（APK），
-         以及在线音乐的跨域直链。这些源播放时声明 crossorigin 会被浏览器按 CORS
-         校验拦掉（Chrome 报 MEDIA_ERR_SRC_NOT_SUPPORTED），表现就是转圈几秒后「播放失败」。 */
-      const noCors = !!s && (s.alist || s.local || s.noCors);
+      /* 无 CORS 头、又是跨源的源：网盘直链，以及本机 127.0.0.1 的已下载文件（APK）。
+         这两种源播放时声明 crossorigin 会被浏览器按 CORS 校验拦掉（Chrome 报
+         MEDIA_ERR_SRC_NOT_SUPPORTED），表现就是转圈几秒后「播放失败」。 */
+      const noCors = !!s && (s.alist || s.local);
       /* 音频元素一旦被 viz 接进 WebAudio 就退不出来，播这类源只会静音：
          这种情况改用 <video> 播同一个文件，保留原生输出（频谱这部分降级）。 */
       if (noCors && want === audioEl && FM.viz && FM.viz.taken && FM.viz.taken(audioEl)) want = videoEl;
@@ -496,8 +474,8 @@
          asAudio 时用的一定是 <audio>，videoWidth 恒为 0，别拿它把 kind 改掉。 */
       if (!asAudio) setKind(el.videoWidth > 0 ? 'video' : 'audio');
       const dur = isFinite(el.duration) ? el.duration : (track.duration || 0);
-      if (dur > 0 && !track.music) FM.lib.setDuration(track.id, dur);
-      const p = track.music ? null : FM.lib.progressOf(track.id);
+      if (dur > 0) FM.lib.setDuration(track.id, dur);
+      const p = FM.lib.progressOf(track.id);
       let start = o.seek;
       if (start == null && p && p.p > 3 && (!p.d || p.p < p.d - 8)) start = p.p;
       /* 安卓原生已经在放这一集（页面重载/Activity 重建后接管）：原生位置才是活的，
@@ -659,7 +637,7 @@
      电台直播要顺手刷新线路（旧 URL 的签名可能已经过期）。 */
   function reloadAt(pos) {
     if (!cur) return;
-    load(cur, { seek: pos, autoplay: true, restored: true, refresh: isRadioLive(cur) || !!(cur && cur.music) });
+    load(cur, { seek: pos, autoplay: true, restored: true, refresh: isRadioLive(cur) });
   }
 
   /* 播放服务被系统/省电策略掐掉后再恢复：<audio> 里的 src 还在，但元素已经
@@ -788,9 +766,6 @@
     clearTimeout(queueSaveTimer);
     queueSaveTimer = setTimeout(function () {
       if (!queue.length) return;
-      /* 在线音乐队列不在资源库里：别把它的曲目号写进活动库的持久化队列（重启后也恢复不了，
-         还会把原来的有声书队列顶掉） */
-      if (queue.some(function (t) { return t && t.music; })) return;
       try {
         if (FM.fs && FM.fs.pushMeta) {
           FM.fs.pushMeta({ queue: { tracks: queue.map(function (t) { return t.id; }), position: index } });
@@ -939,8 +914,8 @@
      push=false 只写本地、远程仍走 10 秒节流（拖动用）。 */
   function saveProgress(force, push) {
     if (!cur || !media.src || mediaTrackId !== cur.id) return;
-    /* 直播没有进度概念：duration 是 Infinity，落盘没意义；在线音乐不在资源库里，也不写进度 */
-    if (cur.live || cur.music) return;
+    /* 直播没有进度概念：duration 是 Infinity，落盘没意义 */
+    if (cur.live) return;
     const now = Date.now();
     if (!force && now - saveAt < 4000) return;
     const d = isFinite(media.duration) ? media.duration : (cur.duration || 0);
@@ -1273,7 +1248,7 @@
     el.addEventListener('ended', function () {
       if (el !== media) return;
       saveProgress(true);
-      if (cur && !cur.music) FM.lib.setProgress(cur.id, el.duration || cur.duration || 0, el.duration || cur.duration || 0, true);
+      if (cur) FM.lib.setProgress(cur.id, el.duration || cur.duration || 0, el.duration || cur.duration || 0, true);
       if (sleepMode === 'chapter') { endSleep(); return; }
       next(true);
     });

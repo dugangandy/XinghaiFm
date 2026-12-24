@@ -18,7 +18,6 @@ const covers = require('./cover-fetch');
 const TC = require('./transcode');
 const { createWatcher } = require('./watch');
 const YT = require('./tools/yt');
-const MUSIC = require('./tools/music');
 const GEO = require('./tools/geo');
 
 const ROOT = __dirname;
@@ -943,15 +942,6 @@ function bindIpc() {
       return { ok: true, data: await YT.ytGet(String(name), params || {}) };
     } catch (err) {
       return { ok: false, error: (err && err.message) || '云听接口失败' };
-    }
-  });
-
-  /* 音乐点播代理：GD音乐台（网页端走 tools/serve.js 的 /api/music/*） */
-  ipcMain.handle('fm:music', async function (e, name, params) {
-    try {
-      return { ok: true, data: await MUSIC.musicGet(String(name), params || {}) };
-    } catch (err) {
-      return { ok: false, error: (err && err.message) || '音乐接口失败' };
     }
   });
 
