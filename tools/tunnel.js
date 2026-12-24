@@ -108,16 +108,13 @@ const sshBase = [
 if (keyFile) sshBase.push('-i', keyFile, '-o', 'IdentitiesOnly=yes');
 const target = SSH_USER + '@' + ssh.host;
 
-/* 1. 清掉远端僵死监听 */
+/* 1. 清掉远端僵死监听；连不上不算致命——后面的隧道循环会一直重试，别在这里退出 */
 console.log('清理服务器上残留的 ' + remotePort + ' 监听…');
-const clean = spawnSync('ssh', sshBase.concat([
-  target,
-  'fuser -k ' + remotePort + '/tcp 2>/dev/null; echo cleaned'
-]), { encoding: 'utf8' });
-if (clean.status !== 0) {
-  console.error('连不上服务器（ssh 退出码 ' + clean.status + '）：' + String(clean.stderr || '').trim());
+const clean = cleanRemote();
+if (!clean.ok) {
+  console.error('暂时连不上服务器（' + ssh.host + ':' + (ssh.port || 22) + '）：' + (clean.stderr || '无输出'));
   console.error('检查：密钥是否已装到 root 的 authorized_keys、ssh.host / ssh.port 是否正确。');
-  process.exit(1);
+  console.error('先启动本地服务，隧道会自动重试。');
 }
 
 /* 2. 本地服务 */
@@ -141,59 +138,97 @@ function isListening(port) {
   });
 }
 
-/* 是不是星海 FM 自己：认我们加的 CSP 头或登录页跳转，别把别的服务当自家复用 */
+/* serve.js 的事件循环常被长扫描/转码卡住，单次探测容易超时，给足时间并重试几次 */
+const PROBE_TIMEOUT = 8000;
+const PROBE_ATTEMPTS = 3;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* 是不是星海 FM 自己：认我们加的 CSP 头或登录页跳转，别把别的服务当自家复用
+ * 返回：'us' 自家 / 'other' 别的程序（有应答）/ 'silent' 没应答（可能正忙或正在退出） */
 function looksLikeUs(port) {
   return new Promise(function (resolve) {
-    const req = http.request({ host: '127.0.0.1', port: port, path: '/', method: 'GET', timeout: 1500 }, function (res) {
+    const req = http.request({ host: '127.0.0.1', port: port, path: '/', method: 'GET', timeout: PROBE_TIMEOUT }, function (res) {
       const csp = String(res.headers['content-security-policy'] || '');
       const loc = String(res.headers.location || '');
       res.resume();
-      resolve(csp.indexOf("default-src 'self'") >= 0 || loc.indexOf('/__auth') >= 0);
+      resolve(csp.indexOf("default-src 'self'") >= 0 || loc.indexOf('/__auth') >= 0 ? 'us' : 'other');
     });
-    req.on('timeout', () => { req.destroy(); resolve(false); });
-    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve('silent'); });
+    req.on('error', () => resolve('silent'));
     req.end();
   });
 }
 
-/* 复用前确认对方是要登录的：--no-auth 的实例挂到公网等于不设防 */
+/* 复用前确认对方是要登录的：--no-auth 的实例挂到公网等于不设防
+ * 返回：'auth' 要登录 / 'open' 免密 / 'silent' 没应答 */
 function requiresAuth(port) {
   return new Promise(function (resolve) {
-    const req = http.request({ host: '127.0.0.1', port: port, path: '/api/me', method: 'GET', timeout: 1500 }, function (res) {
+    const req = http.request({ host: '127.0.0.1', port: port, path: '/api/me', method: 'GET', timeout: PROBE_TIMEOUT }, function (res) {
       const status = res.statusCode || 0;
       res.resume();
-      resolve(status === 401 || status === 403);
+      resolve(status === 401 || status === 403 ? 'auth' : 'open');
     });
-    req.on('timeout', () => { req.destroy(); resolve(false); });
-    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve('silent'); });
+    req.on('error', () => resolve('silent'));
     req.end();
   });
+}
+
+/* 探测 localPort 上是谁：
+ * 'free' 空闲 / 'ours' 自家要登录 / 'noauth' 自家免密 / 'occupied' 别的程序 / 'silent' 有监听但一直不应答 */
+async function probeServer() {
+  for (let i = 0; i < PROBE_ATTEMPTS; i++) {
+    if (!(await isListening(localPort))) return 'free';
+    const look = await looksLikeUs(localPort);
+    if (look === 'other') return 'occupied';
+    if (look === 'us') {
+      const auth = await requiresAuth(localPort);
+      if (auth === 'auth') return 'ours';
+      if (auth === 'open') return 'noauth';
+    }
+    /* 没应答：可能旧实例还在退出、或被扫描/转码卡住，稍等再试 */
+    if (i < PROBE_ATTEMPTS - 1) {
+      console.log('[tunnel] 127.0.0.1:' + localPort + ' 暂未应答，1.5 秒后重试…');
+      await sleep(1500);
+    }
+  }
+  /* 全程没应答：归属不明，不能断言是别的程序 */
+  return 'silent';
 }
 
 /* 本地服务：端口已被自己占着（多半先开了「启动.bat」）就直接复用，别起第二个 */
 async function ensureLocalServer() {
-  if (await isListening(localPort)) {
-    if (await looksLikeUs(localPort)) {
-      if (await requiresAuth(localPort)) {
-        reused = true;
-        console.log('检测到 127.0.0.1:' + localPort + ' 已有星海 FM 在运行，直接复用这份服务');
-        return;
-      }
-      die([
-        '127.0.0.1:' + localPort + ' 上是「免密」模式的星海 FM（多半是用 启动.bat 起的），',
-        '公网隧道不能复用它——那等于把整个库裸露到公网，谁都能访问。',
-        '',
-        '  1) 先关掉那个窗口，再运行本脚本（隧道会自己起一个要登录的服务）',
-        '  2) 或把 .tunnel.json 里的 localPort 改成一个空闲端口'
-      ].join(String.fromCharCode(10)));
-    }
+  const state = await probeServer();
+  if (state === 'ours') {
+    reused = true;
+    console.log('检测到 127.0.0.1:' + localPort + ' 已有星海 FM 在运行，直接复用这份服务');
+    return;
+  }
+  if (state === 'noauth') {
+    die([
+      '127.0.0.1:' + localPort + ' 上是「免密」模式的星海 FM（多半是用 启动.bat 起的），',
+      '公网隧道不能复用它——那等于把整个库裸露到公网，谁都能访问。',
+      '',
+      '  1) 先关掉那个窗口，再运行本脚本（隧道会自己起一个要登录的服务）',
+      '  2) 或把 .tunnel.json 里的 localPort 改成一个空闲端口'
+    ].join(String.fromCharCode(10)));
+  }
+  if (state === 'occupied') {
     die('端口 ' + localPort + ' 被别的程序占用：先关掉它，或把 .tunnel.json 里的 localPort 改成空闲端口');
   }
+  if (state === 'silent') {
+    die([
+      '端口 ' + localPort + ' 有进程在监听，但一直没响应——多半是本地服务正被长扫描/转码卡住。',
+      '',
+      '  1) 稍等片刻再运行本脚本，或在 .tunnel.json 里把 localPort 换一个空闲端口',
+      '  2) 单独运行 node tools/serve.js ' + localPort + ' 看具体报错'
+    ].join(String.fromCharCode(10)));
+  }
   server = spawn(process.execPath, serveArgs, { stdio: 'inherit' });
-  server.on('exit', function (code) {
+  server.on('exit', function (code, signal) {
     if (stopping) return;
-    if (!code) return;
-    console.error('本地服务启动失败（退出码 ' + code + '）：' + localPort + ' 端口可能刚被占用，或数据库读不了。');
+    if (code === 0 && !signal) return;
+    console.error('本地服务意外退出（' + (signal ? '信号 ' + signal : '退出码 ' + code) + '）：' + localPort + ' 端口可能刚被占用，或数据库读不了。');
     console.error('  1) 关掉占 ' + localPort + ' 的程序，或改 .tunnel.json 的 localPort');
     console.error('  2) 单独跑 node tools\\serve.js ' + localPort + ' 看具体报错');
     stop(1);
@@ -229,10 +264,20 @@ function retryLabel(n) {
 }
 
 function stop(code) {
+  if (stopping) return;
   stopping = true;
+  const exitCode = code || 0;
   try { if (tunnel) tunnel.kill(); } catch (e) {}
-  if (server) { try { server.kill(); } catch (e) {} }
-  process.exit(code || 0);
+  /* 等 serve.js 真正退出、释放端口后再退出，免得紧接着的重启探测到“端口还被占着” */
+  if (server && server.exitCode === null && server.signalCode === null) {
+    let done = false;
+    const finish = function () { if (done) return; done = true; process.exit(exitCode); };
+    server.once('exit', finish);
+    try { server.kill(); } catch (e) { finish(); return; }
+    setTimeout(finish, 5000);
+    return;
+  }
+  process.exit(exitCode);
 }
 
 /* 服务器上残留的 8889 监听会让新隧道静默失败，必要时再清一次 */
@@ -241,7 +286,7 @@ function cleanRemote() {
     target,
     'fuser -k ' + remotePort + '/tcp 2>/dev/null; echo cleaned'
   ]), { encoding: 'utf8' });
-  return r.status === 0;
+  return { ok: r.status === 0, stderr: String((r && r.stderr) || '').trim() };
 }
 
 function printHints() {
@@ -266,17 +311,17 @@ function connect() {
     quickFails = 0;
   }, 20000);
 
-  tunnel.on('exit', function (code) {
+  tunnel.on('exit', function (code, signal) {
     clearTimeout(upTimer);
     if (stopping) return;
-    if (!code) { console.log('[tunnel] ssh 正常退出'); stop(0); return; }
+    if (code === 0) { console.log('[tunnel] ssh 正常退出'); stop(0); return; }
 
     const lived = Date.now() - startedAt;
     fails++;
     quickFails = lived < 10000 ? quickFails + 1 : 0;
 
     console.log('');
-    console.log('[tunnel] 连接断开（ssh 退出码 ' + code + '，存活 ' + Math.round(lived / 1000) + ' 秒）');
+    console.log('[tunnel] 连接断开（' + (signal ? '信号 ' + signal : 'ssh 退出码 ' + code) + '，存活 ' + Math.round(lived / 1000) + ' 秒）');
     if (!hinted) { printHints(); hinted = true; }
 
     if (MAX_RETRIES > 0 && fails > MAX_RETRIES) {
@@ -289,7 +334,8 @@ function connect() {
 
     if (quickFails >= 2) {
       console.log('[tunnel] 连续快速断开，清理服务器上残留的 ' + remotePort + ' 监听…');
-      if (!cleanRemote()) console.log('[tunnel] 清理失败（可能连不上服务器），继续重试');
+      const reclean = cleanRemote();
+      if (!reclean.ok) console.log('[tunnel] 清理失败（可能连不上服务器）：' + (reclean.stderr || '无输出') + '，继续重试');
       quickFails = 0;
     }
 

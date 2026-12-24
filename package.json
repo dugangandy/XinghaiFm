@@ -17,7 +17,7 @@
     "dist": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
     "dist:apk": "node tools/build-apk.js",
-    "pack:mac": "electron-packager . 星海FM --platform=darwin --arch=x64 --asar --icon=build/icon.icns --out=dist/mac --overwrite --app-bundle-id=local.xinghai.fm --ignore=\"^/(dist|tools|\\.tmp-electron)\""
+    "pack:mac": "electron-packager . 星海FM --platform=darwin --arch=x64 --asar --icon=build/icon.icns --out=dist/mac --overwrite --app-bundle-id=local.xinghai.fm --ignore=\"^/(dist|\\.tmp-electron)\""
   },
   "build": {
     "appId": "local.xinghai.fm",
@@ -38,6 +38,8 @@
       "cover-fetch.js",
       "transcode.js",
       "watch.js",
+      "tools/yt.js",
+      "tools/geo.js",
       "build/icon.png",
       "!js/__*"
     ],

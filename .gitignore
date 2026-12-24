@@ -30,3 +30,6 @@ doc/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 本地下载的 JDK/Gradle 工具链（tools/build-apk.js 会从这里找 Gradle）
+android/.tools/
