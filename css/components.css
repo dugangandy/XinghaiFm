@@ -2169,3 +2169,92 @@ body.home-scanning .playerbar,body.home-scanning .sheet{pointer-events:none}
   .hot-title-sub{font-size:12px}
   .hot-board{padding:14px 12px 8px;border-radius:18px}
 }
+
+/* ── mx-modal · 非广播场景的新版标准弹窗 ───────────────────
+   旧 .modal 规则保持原样（广播专用弹层仍走旧弹窗）；这里只用
+   .modal.mx-modal 叠加新外观，由 openModal 在非广播场景加类。 */
+.modal-mask.mx-mask{
+  background:var(--mx-mask);
+  -webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);
+}
+.modal.mx-modal{
+  width:min(440px,100%);
+  max-width:100%;
+  max-height:min(86dvh,760px);
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  border:1px solid var(--mx-line-strong);
+  border-radius:12px;
+  background:linear-gradient(var(--mx-surface),var(--mx-surface)),var(--mx-base);
+  box-shadow:var(--mx-shadow);
+  animation:mxModalIn .2s var(--ease);
+}
+.modal.mx-modal:focus{outline:none}
+@keyframes mxModalIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.modal.mx-modal .modal-head{flex:none;padding:18px 20px 8px;gap:12px}
+.modal.mx-modal .modal-head h3{font-size:16px;font-weight:600;letter-spacing:0;color:var(--txt)}
+.modal.mx-modal .modal-head .icon-btn{
+  width:32px;height:32px;margin-left:auto;border-radius:8px;color:var(--txt-2);
+}
+.modal.mx-modal .modal-head .icon-btn:hover{background:var(--panel-2);color:var(--txt)}
+.modal.mx-modal .modal-body{
+  flex:1 1 auto;min-height:0;max-height:none;
+  padding:8px 20px 18px;gap:16px;
+  overflow-y:auto;overscroll-behavior:contain;
+}
+.modal.mx-modal .modal-body:last-child{padding-bottom:22px}
+.modal.mx-modal .modal-foot{
+  flex:none;padding:12px 20px;gap:8px;
+  border-top:1px solid var(--mx-line);
+}
+/* 没按钮的 footer 仍保留节点（软件更新弹窗会动态填按钮），空的时候不占位 */
+.modal.mx-modal .modal-foot:empty{display:none}
+.modal.mx-modal .modal-foot .btn{
+  height:36px;padding:0 16px;border-radius:8px;
+  font-size:14px;font-weight:500;
+  transition:background .16s,border-color .16s,color .16s,filter .16s;
+}
+.modal.mx-modal .modal-foot .btn:hover{transform:none}
+.modal.mx-modal .modal-foot .btn-primary{
+  background:var(--accent-ink);color:var(--bg);border-color:transparent;box-shadow:none;
+}
+.modal.mx-modal .modal-foot .btn-primary:hover{
+  background:var(--accent-ink);filter:brightness(1.08);box-shadow:none;
+}
+.modal.mx-modal .modal-foot .btn.danger{
+  color:var(--danger-ink);
+  border-color:color-mix(in srgb,var(--danger-ink) 35%,transparent);
+  background:transparent;
+}
+.modal.mx-modal .modal-foot .btn.danger:hover{
+  background:color-mix(in srgb,var(--danger-ink) 10%,transparent);
+}
+.modal.mx-modal .confirm{padding:0 0 2px}
+.modal.mx-modal .confirm-msg{font-size:14px}
+.modal.mx-modal .confirm-note{font-size:12px}
+.modal.mx-modal.cache-modal{width:min(480px,100%)}
+.modal.mx-modal.cover-edit-modal{width:min(560px,100%)}
+.modal.mx-modal.me-settings-modal{width:min(640px,100%)}
+
+/* 手机：mx 弹窗统一成底部弹层（广播专用弹层不加 mx，不受影响） */
+@media (max-width:640px){
+  .modal-mask.mx-mask{
+    padding:0;place-items:end center;
+    -webkit-backdrop-filter:none;backdrop-filter:none;
+  }
+  .modal-mask.mx-mask .modal.mx-modal,
+  .modal-mask.mx-mask .modal.mx-modal.cache-modal,
+  .modal-mask.mx-mask .modal.mx-modal.cover-edit-modal{
+    width:100%;max-width:none;max-height:92dvh;
+    border-radius:16px 16px 0 0;
+    border-left:0;border-right:0;border-bottom:0;
+    animation:mxSheetIn .22s var(--ease);
+  }
+  .modal-mask.mx-mask .modal.mx-modal .modal-head{padding:16px 16px 6px}
+  .modal-mask.mx-mask .modal.mx-modal .modal-body{padding:8px 16px 16px}
+  .modal-mask.mx-mask .modal.mx-modal .modal-foot{
+    padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));
+  }
+  .modal-mask.mx-mask .modal.mx-modal .modal-foot .btn{flex:1;min-width:0}
+}
+@keyframes mxSheetIn{from{opacity:.6;transform:translateY(24px)}to{opacity:1;transform:none}}

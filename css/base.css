@@ -37,6 +37,13 @@
   --font:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
   --pb-h:86px;
   --tabbar-h:0px;
+  /* 新版标准弹窗（.mx-modal）与「我的」页分组表面：浅色跟主题变白，深色保持深灰 */
+  --mx-surface:var(--panel);
+  --mx-base:var(--bg-2);
+  --mx-line:var(--line);
+  --mx-line-strong:var(--line-2);
+  --mx-mask:rgba(5,8,16,.52);
+  --mx-shadow:var(--shadow-2);
 }
 
 *,*::before,*::after{box-sizing:border-box}

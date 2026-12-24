@@ -844,38 +844,81 @@
     return el;
   }
 
+  let mxModalSeq = 0;
   function openModal(opt) {
-    const mask = U.el('div', { class: 'modal-mask' + (opt.maskCls ? ' ' + opt.maskCls : '') });
-    const box = U.el('div', { class: 'modal' + (opt.cls ? ' ' + opt.cls : '') });
+    const cls = String(opt.cls || '');
+    /* 广播页与广播专用弹层保持旧弹窗：不加新类，DOM / 关闭行为也不动 */
+    const legacyModal = opt.legacy === true ||
+      /(^|\s)(rpp-|radio-sheet-)/.test(cls) ||
+      state.view === 'radio' ||
+      /^#\/radio(?:\/|$)/.test(location.hash || '');
+    const modern = !legacyModal;
+    const mask = U.el('div', { class: 'modal-mask' + (modern ? ' mx-mask' : '') + (opt.maskCls ? ' ' + opt.maskCls : '') });
+    const box = U.el('div', { class: 'modal' + (modern ? ' mx-modal' : '') + (opt.cls ? ' ' + opt.cls : '') });
     const head = U.el('div', { class: 'modal-head' });
     head.appendChild(U.el('h3', { text: opt.title || '' }));
     const x = U.el('button', { class: 'icon-btn', html: icon('close') });
+    if (modern) { x.setAttribute('aria-label', '关闭'); x.title = '关闭'; }
     x.onclick = close;
     head.appendChild(x);
     const body = U.el('div', { class: 'modal-body' });
     if (typeof opt.body === 'string') body.innerHTML = opt.body; else if (opt.body) body.appendChild(opt.body);
     const foot = U.el('div', { class: 'modal-foot' });
-    (opt.actions || []).forEach(function (a) {
+    const acts = opt.actions || [];
+    acts.forEach(function (a) {
       const b = U.el('button', { class: 'btn ' + (a.cls || ''), text: a.label });
       b.onclick = function () { if (a.onClick) { if (a.onClick() === false) return; } close(); };
       foot.appendChild(b);
     });
+    if (modern) {
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      box.tabIndex = -1;
+      if (opt.title) {
+        const hid = 'mx-modal-title-' + (++mxModalSeq);
+        head.querySelector('h3').id = hid;
+        box.setAttribute('aria-labelledby', hid);
+      } else {
+        box.setAttribute('aria-label', opt.label || '对话框');
+      }
+    }
     if (opt.head !== false) box.appendChild(head);
     box.appendChild(body);
+    /* footer 始终保留：软件更新等弹窗会先 actions: [] 打开、再动态往里塞按钮；空 footer 由 CSS 隐藏 */
     box.appendChild(foot);
     mask.appendChild(box);
     mask.addEventListener('mousedown', function (e) { if (e.target === mask) close(); });
+    if (modern) {
+      /* 键盘焦点留在弹窗内：Tab / Shift+Tab 在首尾可聚焦元素间循环 */
+      box.addEventListener('keydown', function (e) {
+        if (e.key !== 'Tab') return;
+        const list = Array.prototype.slice.call(box.querySelectorAll(
+          'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+        )).filter(function (el) { return el.getClientRects().length > 0; });
+        if (!list.length) { e.preventDefault(); try { box.focus({ preventScroll: true }); } catch (err) {} return; }
+        const first = list[0], last = list[list.length - 1], active = document.activeElement;
+        if (!box.contains(active)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+        if (e.shiftKey) {
+          if (active === first || active === box) { e.preventDefault(); last.focus(); }
+        } else if (active === last) { e.preventDefault(); first.focus(); }
+      });
+    }
+    const prevFocus = modern ? document.activeElement : null;
     refs.modalRoot.appendChild(mask);
     function close() {
       if (!mask.isConnected) return;
       dropLayer(close);
       mask.remove();
+      if (modern && prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus({ preventScroll: true }); } catch (e) {}
+      }
       if (opt.onClose) opt.onClose();
     }
     pushLayer(close);
     setTimeout(function () {
       const inp = body.querySelector('input');
       if (inp) { inp.focus(); inp.select && inp.select(); }
+      else if (modern) { try { box.focus({ preventScroll: true }); } catch (e) {} }
     }, 60);
     return { close, body, box, mask };
   }
@@ -2357,6 +2400,14 @@
 
   /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
   function settingsGroups() {
+    /* 外观是每个人自己的显示偏好，不跟管理员权限绑定；旧 APK 壳没有原生桥时不显示入口 */
+    const general = [];
+    if (FM.android && FM.android.canAppearance) {
+      general.push({
+        key: 'appearance', label: '外观设置', icon: 'settings',
+        onClick: function () { FM.android.openAppearance(); }
+      });
+    }
     const resource = [];
     if (canManageLib()) {
       resource.push({ key: 'libs', label: '资源库设置', icon: 'library', sub: '添加 / 重命名 / 重新定位 / 移除', onClick: openLibDrawer });
@@ -2387,7 +2438,6 @@
         });
       } else if (FM.android) {
         resource.push({ key: 'server', label: '服务器设置', icon: 'server', onClick: function () { FM.android.openSettings(); } });
-        resource.push({ key: 'appearance', label: '外观设置', icon: 'settings', onClick: function () { FM.android.openAppearance(); } });
       }
     }
     /* 字幕源和 Alist 配置同一道闸门：服务端管理员 + 非免密。手机 / 网页都能配 */
@@ -2411,9 +2461,11 @@
       { key: 'stats', label: '收听统计', icon: 'chart', onClick: function () { go('#/stats'); } },
       { key: 'about', label: '关于', icon: 'headphones', rightText: ver ? 'v' + ver : '', onClick: openAbout }
     ];
-    /* 退出登录：安卓壳走原生桥（清会话回登录页），浏览器直连走服务端登出 */
+    /* 退出登录：安卓壳走原生桥（清会话回登录页），浏览器直连走服务端登出。
+       单独成组，方便「我的」设置页把它渲染成底部红色整行，顶栏菜单仍按普通项展示 */
+    const session = [];
     if (FM.android || (!FM.fs.desktop && FM.fs.serverReached)) {
-      other.push({
+      session.push({
         key: 'logout', label: '退出登录', icon: 'logout', danger: true,
         onClick: function () {
           /* 旧 APK 没有 logout 桥：退回服务端登出，WebView 会显示登录页 */
@@ -2425,9 +2477,11 @@
     }
 
     return [
+      { id: 'general', title: '通用', items: general },
       { id: 'resource', title: '资源管理', items: resource },
       { id: 'maintenance', title: '维护', items: maintenance },
-      { id: 'other', title: '关于', items: other }
+      { id: 'other', title: '关于', items: other },
+      { id: 'session', title: '', items: session }
     ].filter(function (g) { return g.items.length; });
   }
 
@@ -2442,17 +2496,21 @@
       }
       right += '<span class="mp-row-arrow">' + icon('chevron') + '</span>';
     }
-    b.innerHTML = '<span class="mp-row-ic">' + icon(it.icon || 'chevron') + '</span>' +
-      '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>' +
+    b.innerHTML = '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>' +
       right;
     b.addEventListener('click', function () { if (typeof it.onClick === 'function') it.onClick(); });
     return b;
   }
-  function meSection(title, rows) {
+  function meSection(title, rows, extraCls) {
     if (!rows || !rows.length) return null;
-    const sec = U.el('section', { class: 'mp-card mp-sec', 'aria-label': title });
-    sec.appendChild(U.el('h2', { class: 'mp-sec-title', text: title }));
-    rows.forEach(function (r) { sec.appendChild(r); });
+    const sec = U.el('section', { class: 'mp-sec' + (extraCls ? ' ' + extraCls : '') });
+    if (title) {
+      sec.setAttribute('aria-label', title);
+      sec.appendChild(U.el('h2', { class: 'mp-sec-title', text: title }));
+    }
+    const card = U.el('div', { class: 'mp-card' });
+    rows.forEach(function (r) { card.appendChild(r); });
+    sec.appendChild(card);
     return sec;
   }
 
@@ -2460,29 +2518,38 @@
   function openMeSettings() {
     const body = U.el('div', { class: 'mp-settings' });
     let m = null;
+    /* 点具体设置项前先收起设置页，后续弹窗 / 抽屉不再叠在它上面 */
+    const runSetting = function (it) {
+      if (m) { const cur = m; m = null; cur.close(); }
+      if (typeof it.onClick === 'function') it.onClick();
+    };
+    const afterClose = function (it) {
+      return Object.assign({}, it, { onClick: function () { runSetting(it); } });
+    };
     settingsGroups().forEach(function (g) {
+      if (g.id === 'session') {
+        const rows = g.items.map(function (it) {
+          const b = U.el('button', { class: 'mp-logout' + (it.danger ? ' danger' : ''), type: 'button', text: it.label });
+          b.addEventListener('click', function () { runSetting(it); });
+          return b;
+        });
+        const sec = meSection('', rows, 'mp-sec-session');
+        if (sec) body.appendChild(sec);
+        return;
+      }
       const rows = [];
       g.items.forEach(function (it) {
         if (it.head) {
           rows.push(U.el('div', { class: 'mp-subhead', text: it.head }));
           return;
         }
-        /* 点具体设置项前先收起设置面板，后续弹窗 / 抽屉不再叠在它上面 */
-        const row = it.onClick
-          ? Object.assign({}, it, {
-            onClick: function () {
-              if (m) { const cur = m; m = null; cur.close(); }
-              it.onClick();
-            }
-          })
-          : it;
-        rows.push(meRow(row));
+        rows.push(meRow(it.onClick ? afterClose(it) : it));
       });
       const sec = meSection(g.title, rows);
       if (sec) body.appendChild(sec);
     });
     m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', maskCls: 'me-settings-mask', actions: [] });
-    /* 全屏设置页右上角不叫「关闭」：换成左上角的返回箭头（同一颗按钮，点了仍然关闭本页） */
+    /* 设置页左上角返回：换图标但仍是同一颗关闭按钮 */
     const backBtn = m.box.querySelector('.modal-head .icon-btn');
     if (backBtn) {
       backBtn.innerHTML = icon('chevron');
@@ -2541,26 +2608,34 @@
     if (!tabs.some(function (t) { return t.key === meTab; })) meTab = 'history';
 
     wrap.innerHTML =
-      '<header class="mp-header">' +
-        '<div class="mp-top">' +
-          '<button type="button" class="mp-gear" data-me="settings" aria-label="设置" title="设置">' + icon('settings') + '</button>' +
+      '<div class="mp-layout">' +
+        '<aside class="mp-side">' +
+          '<header class="mp-header">' +
+            '<div class="mp-appbar">' +
+              '<h1 class="mp-title">我的</h1>' +
+              '<button type="button" class="mp-icon-btn" data-me="settings" aria-label="设置" title="设置">' + icon('settings') + '</button>' +
+            '</div>' +
+            '<button type="button" class="mp-profile" data-me="stats" title="收听统计">' +
+              '<span class="mp-avatar">' + icon('users') + '</span>' +
+              '<span class="mp-account-txt">' +
+                '<span class="mp-account-name"><b>' + esc(name) + '</b><span class="mp-role" title="' + esc(badge) + '">' + esc(badge) + '</span></span>' +
+                '<small class="mp-listen">' + icon('headphones') + '<span data-me-total>累计收听 --</span></small>' +
+              '</span>' +
+              '<span class="mp-row-arrow">' + icon('chevron') + '</span>' +
+            '</button>' +
+          '</header>' +
+        '</aside>' +
+        '<div class="mp-content">' +
+          '<nav class="mp-tabs" role="tablist" aria-label="我的内容">' +
+            tabs.map(function (t) {
+              const on = t.key === meTab;
+              return '<button type="button" class="mp-tab' + (on ? ' is-active' : '') + '" data-mtab="' + t.key + '"' +
+                ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(t.label) + '</button>';
+            }).join('') +
+          '</nav>' +
+          '<main class="mp-body"><div class="mp-panel" data-mpanel role="tabpanel"></div></main>' +
         '</div>' +
-        '<button type="button" class="mp-profile" data-me="stats" title="收听统计">' +
-          '<span class="mp-avatar">' + icon('users') + '</span>' +
-          '<span class="mp-account-txt">' +
-            '<span class="mp-account-name"><b>' + esc(name) + '</b><span class="mp-role" title="' + esc(badge) + '">' + esc(badge) + '</span></span>' +
-            '<small class="mp-listen">' + icon('headphones') + '<span data-me-total>累计收听 --</span>' + icon('chevron') + '</small>' +
-          '</span>' +
-        '</button>' +
-      '</header>' +
-      '<nav class="mp-tabs" role="tablist" aria-label="我的内容">' +
-        tabs.map(function (t) {
-          const on = t.key === meTab;
-          return '<button type="button" class="mp-tab' + (on ? ' is-active' : '') + '" data-mtab="' + t.key + '"' +
-            ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + esc(t.label) + '</button>';
-        }).join('') +
-      '</nav>' +
-      '<main class="mp-body"><div class="mp-panel" data-mpanel role="tabpanel"></div></main>';
+      '</div>';
 
     const panelEl = wrap.querySelector('[data-mpanel]');
     let followsLoading = false;
@@ -2575,7 +2650,14 @@
       return '<div class="mp-panel-head"><span>最近播放 · ' + list.length + ' 条</span>' +
           (cont ? '<button type="button" class="mp-link" data-me-nav="#/continue">继续收听</button>' : '') +
         '</div>' +
-        '<div class="track-list">' + list.map(function (t) { return flatTrack(t); }).join('') + '</div>';
+        '<div class="mp-list"><div class="track-list">' + list.map(function (t) { return flatTrack(t); }).join('') + '</div></div>';
+    }
+
+    function meStationSkeleton() {
+      return '<div class="mp-radio mp-radio-skel" aria-hidden="true">' +
+        '<span class="mp-radio-thumb"></span>' +
+        '<span class="mp-radio-body"><span class="mp-skel-line"></span><span class="mp-skel-line short"></span></span>' +
+      '</div>';
     }
 
     function panelFollows() {
@@ -2606,8 +2688,9 @@
       }
       followsList = ids.map(function (id) { return map[id] || { id: id, title: '', sub: '', image: '' }; });
       const rows = followsList.map(function (st) {
-        const title = st.title || (followsLoading ? '正在加载电台信息…' : '电台 ' + st.id);
-        const sub = st.title ? radioSubText(st) : (followsLoading ? '' : '台信息暂不可用');
+        if (!st.title && followsLoading) return meStationSkeleton();
+        const title = st.title || ('电台 ' + st.id);
+        const sub = st.title ? radioSubText(st) : '台信息暂不可用';
         const src = /^https?:\/\//i.test(String(st.image || '')) ? String(st.image) : '';
         return '<button type="button" class="mp-radio" data-me-radio="' + esc(String(st.id || '')) + '"' +
             (st.title ? '' : ' disabled') + '>' +
@@ -2623,7 +2706,7 @@
       }).join('');
       return '<div class="mp-panel-head"><span>关注的电台 · ' + ids.length + ' 个</span>' +
           '<button type="button" class="mp-link" data-me-nav="#/radio">去广播</button></div>' +
-        '<div class="mp-radio-list">' + rows + '</div>';
+        '<div class="mp-list"><div class="mp-radio-list">' + rows + '</div></div>';
     }
 
     function panelDownloads() {
@@ -2631,7 +2714,7 @@
       if (!albums.length) return meEmpty('download', '还没有下载', '在专辑菜单点「下载全部」，下完的内容会出现在这里。');
       return '<div class="mp-panel-head"><span>' + esc(dlPageSubText(albums)) + '</span>' +
           '<button type="button" class="mp-link" data-me-nav="#/downloads">下载管理</button></div>' +
-        '<div class="dl-list">' + albums.map(dlAlbumRow).join('') + '</div>';
+        '<div class="mp-list"><div class="dl-list">' + albums.map(dlAlbumRow).join('') + '</div></div>';
     }
 
     function panelFav() {
@@ -2639,7 +2722,7 @@
       const tracks = favTrackEntries();
       if (!albums.length && !tracks.length) return meEmpty('heart', '还没有收藏', '在专辑卡片或播放页点收藏，就会出现在这里。');
       return '<div class="mp-panel-head"><span>' + albums.length + ' 个专辑 · ' + tracks.length + ' 条声音</span></div>' +
-        '<div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + albums.map(favAlbumRow).join('') + '</div>';
+        '<div class="mp-list"><div class="fav-list">' + (tracks.length ? favSoundsRow(tracks) : '') + albums.map(favAlbumRow).join('') + '</div></div>';
     }
 
     function paintPanel() {
