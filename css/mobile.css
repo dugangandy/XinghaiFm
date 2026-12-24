@@ -243,6 +243,86 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .playerbar .pb-queue{display:grid;width:40px;height:40px;margin-left:6px;color:var(--txt-2)}
   .playerbar .pb-queue .i{width:22px;height:22px}
 
+  /* ── 电台播放态：圆形旋转封面 + 直播徽标/节目名/台名时段 + 厚重播放键 ──
+     只作用于 .playerbar.is-radio，有声书/视频的底栏保持原样。 */
+  .playerbar.is-radio .pb-left{gap:11px}
+  .playerbar.is-radio .pb-cover{
+    width:46px;height:46px;border-radius:50%;overflow:hidden;
+    box-shadow:0 0 0 1.5px rgba(255,255,255,.24),0 8px 18px -10px rgba(0,0,0,.9),
+      inset 0 0 0 1px rgba(255,255,255,.12);
+  }
+  /* 高光盖在旋转图片上会变成一道固定月牙，圆形台标上直接去掉 */
+  .playerbar.is-radio .pb-cover::after{display:none}
+  /* 只转图片本身：暂停时停在当前角度，继续时接着转；兜底文字和圆环不动 */
+  .playerbar.is-radio .pb-cover .cover-img{
+    animation:pbDiscSpin 20s linear infinite;animation-play-state:paused;will-change:transform;
+  }
+  .playerbar.is-radio .pb-cover.spin .cover-img{animation-play-state:running}
+  @keyframes pbDiscSpin{to{transform:rotate(360deg)}}
+  /* 电台时收掉原有的标题行/副标题/时长，换成两行信息块 */
+  .playerbar.is-radio .pb-line,
+  .playerbar.is-radio .pb-sub,
+  .playerbar.is-radio .pb-time{display:none}
+  .playerbar.is-radio .pb-meta{flex:1;gap:3px}
+  .playerbar.is-radio .pb-radio:not([hidden]){display:flex;flex-direction:column;gap:3px;min-width:0}
+  .pb-radio-line{display:flex;align-items:center;gap:6px;min-width:0}
+  .pb-radio-badge{
+    flex:none;display:inline-flex;align-items:center;justify-content:center;
+    height:18px;padding:0 5px;border:1px solid rgba(255,107,107,.72);border-radius:4px;
+    color:var(--bad-ink,#ff8095);font-size:10px;font-weight:700;line-height:1;letter-spacing:.02em;
+    background:transparent;white-space:nowrap;
+  }
+  .pb-radio-badge.back{border-color:rgba(255,255,255,.22);color:var(--dim)}
+  .pb-radio-title{
+    flex:1;min-width:0;font-size:15px;font-weight:700;line-height:1.28;color:var(--txt);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .pb-radio-sub{
+    display:flex;align-items:baseline;gap:6px;min-width:0;
+    font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;
+  }
+  .pb-radio-sub [hidden]{display:none}
+  .pb-radio-station{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--txt-2);font-weight:500}
+  .pb-radio-time{flex:none;color:var(--dim);font-variant-numeric:tabular-nums}
+  /* 播放键：外圈亮边 + 实心浅色圆 + 内高光/下沉投影，比原来的细描边圆钮更有分量 */
+  .playerbar.is-radio .play-btn{
+    width:46px;height:46px;
+    background:#f2f6fc;color:#09121f;border:2px solid rgba(255,255,255,.66);
+    box-shadow:0 0 0 2px rgba(255,255,255,.1),0 7px 16px -6px rgba(0,0,0,.9),
+      inset 0 2px 0 rgba(255,255,255,.95),inset 0 -3px 6px rgba(9,18,31,.2);
+  }
+  .playerbar.is-radio .play-btn .i{width:19px;height:19px;transform:none}
+  .playerbar.is-radio .play-btn:hover{
+    transform:none;border-color:#fff;
+    box-shadow:0 0 0 2px rgba(255,255,255,.16),0 8px 20px -6px rgba(0,0,0,.92),
+      inset 0 2px 0 rgba(255,255,255,.95),inset 0 -3px 6px rgba(9,18,31,.2);
+  }
+  .playerbar.is-radio .play-btn:active{transform:scale(.94);background:#e4ebf5}
+  /* 列表键：三横线 + 小三角，热区放大到 44px */
+  .playerbar.is-radio .pb-queue{width:44px;height:44px;margin-left:0;color:var(--txt)}
+  .playerbar.is-radio .pb-queue .i{width:27px;height:27px}
+  @media (prefers-reduced-motion: reduce){
+    .playerbar.is-radio .pb-cover .cover-img{animation:none}
+  }
+  /* 浅色外观：安卓壳会把底栏刷成白底，白按钮/白描边会糊在背景上，这里换成深色描边与深色图标 */
+  html.fm-light .playerbar.is-radio .pb-cover{
+    box-shadow:0 0 0 1.5px rgba(15,23,42,.16),0 8px 18px -10px rgba(31,41,55,.35),
+      inset 0 0 0 1px rgba(255,255,255,.6);
+  }
+  html.fm-light .playerbar.is-radio .pb-radio-badge{border-color:rgba(216,30,42,.55)}
+  html.fm-light .playerbar.is-radio .pb-radio-badge.back{border-color:rgba(15,23,42,.2)}
+  html.fm-light .playerbar.is-radio .play-btn{
+    background:#fff;color:#172033;border-color:rgba(23,32,51,.55);
+    box-shadow:0 0 0 2px rgba(15,23,42,.07),0 6px 14px -6px rgba(31,41,55,.28),
+      inset 0 2px 0 #fff,inset 0 -3px 6px rgba(15,23,42,.08);
+  }
+  html.fm-light .playerbar.is-radio .play-btn:hover{
+    border-color:#172033;
+    box-shadow:0 0 0 2px rgba(15,23,42,.1),0 7px 16px -6px rgba(31,41,55,.32),
+      inset 0 2px 0 #fff,inset 0 -3px 6px rgba(15,23,42,.08);
+  }
+  html.fm-light .playerbar.is-radio .play-btn:active{background:#eef2f8}
+
   /* 顶部细进度线：颜色对齐播放页详情那条（浅色渐变、去掉霓虹光晕） */
   .pb-progress{height:3px;background:rgba(255,255,255,.15)}
   .pb-progress-fill{
@@ -766,10 +846,12 @@ body.app-fs .vstage{
   .radio-row-name{font-size:15px}
   .radio-row-sub{font-size:12px}
   .radio-row-live{font-size:10.5px}
-  .radio-sheet-modal{max-width:none;max-height:76vh}
+  .radio-sheet-modal{max-width:none;height:68vh;max-height:78vh}
   .radio-sheet-mask{padding:0}
-  .r-prog-time{width:88px;font-size:11px}
-  .r-prog-name{font-size:13px}
+  .rs-tabs{gap:20px;padding:12px 18px 0}
+  .rs-body{padding:2px 6px 20px}
+  .rs-row{padding:9px 10px;gap:8px}
+  .rs-empty .i{width:92px;height:86px}
   /* 广播全屏播放页：去掉操作行后，进度条/控制键沉到底部；台标铺顶做模糊底图，避免小图放大发糊 */
   .sheet.is-radio .sheet-art-img{filter:blur(22px) brightness(.58);transform:scale(1.16)}
   .sheet.is-radio .sheet-art-veil{background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 46%,transparent) 0%,color-mix(in srgb,var(--bg) 18%,transparent) 28%,color-mix(in srgb,var(--bg) 84%,transparent) 68%,var(--bg) 100%)}

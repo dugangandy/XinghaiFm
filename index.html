@@ -50,6 +50,8 @@
   <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12s3.1-6 8-6c1.5 0 2.8.4 4 1"/><path d="M20 12s-3.1 6-8 6c-1.5 0-2.8-.4-4-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M4.5 19.5 19.5 4.5"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h11M4 12h11M4 17h7"/><circle cx="18" cy="16.5" r="2.6"/><path d="M20.6 16.5V9.6l-3.4 1"/></symbol>
+  <symbol id="i-playlist" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6.8h11M4 12h16M4 17.2h13"/><path d="M18.6 4.6 22 8.4h-6.8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-empty-box" viewBox="0 0 80 76" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 33h34L42 62H8z"/><path d="M51 33h13L57 62H42z"/><path d="M17 33 29 21h35L51 33z"/><path d="M17 33 6 23l12-10 11 8"/><path d="M64 33l10-10-12-10-11 10"/><g stroke="var(--rs-accent,#e5484d)"><path d="M37 10v15"/><circle cx="33.4" cy="25.6" r="3.6"/><path d="M37 10l8-2.4v6"/></g><path d="M62 15.5v3M60.5 17h3M9 41v3M7.5 42.5h3" opacity=".65"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14.5 6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10m0 0 4.2-4.2M12 14l-4.2-4.2M5 19h14"/></symbol>
@@ -329,6 +331,14 @@
       <div class="pb-sub" id="pbSub">选择一集开始收听</div>
       <!-- 手机端第二行只显示「当前/总时长」，桌面端不出现（桌面用下方完整 scrub） -->
       <div class="pb-time" id="pbTime">0:00/0:00</div>
+      <!-- 手机端电台专用信息块：徽标 + 节目名 / 台名 + 时段；桌面端永远不显示 -->
+      <div class="pb-radio" id="pbRadio" hidden>
+        <div class="pb-radio-line">
+          <span class="pb-radio-badge" id="pbRadioBadge">直播中</span>
+          <span class="pb-radio-title" id="pbRadioTitle"></span>
+        </div>
+        <div class="pb-radio-sub" id="pbRadioSub"><span class="pb-radio-station"></span><span class="pb-radio-time"></span></div>
+      </div>
     </div>
     <button class="icon-btn pb-fav" id="pbFav" title="收藏专辑"><svg class="i"><use href="#i-heart"/></svg></button>
   </div>
