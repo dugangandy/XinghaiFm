@@ -1642,7 +1642,7 @@
         art +
         /* 打开「显示已隐藏」后隐藏专辑是混排在网格里的，靠这个角标区分，否则和普通专辑一模一样 */
         (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
-        (a.fav ? '<span class="card-fav" title="已收藏">' + icon('heart-fill') + '</span>' : '') +
+        (a.fav && !o.hideFav ? '<span class="card-fav" title="已收藏">' + icon('heart-fill') + '</span>' : '') +
         (!o.hideLib && (foreign || browseLib || o.showLib) && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
         '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部">' + icon('play') + '</button>' +
       '</div>' +
@@ -1990,9 +1990,10 @@
     return out;
   }
   function homeCardOpts(src) {
-    /* 首页封面隐藏来源库角标，只保留封面 / 标题 / 收藏 / 播放；libId 仍保留，跨库点击照常切库 */
+    /* 首页封面只保留封面 / 标题 / 播放：不显示来源库角标与收藏标记；libId 仍保留，跨库点击照常切库 */
     return {
       hideLib: true,
+      hideFav: true,
       libName: (src && src.libName) || '',
       libId: (src && src.foreign) ? src.libId : ''
     };
@@ -2104,7 +2105,6 @@
     if (!vids.length) return null;
     return {
       id: '__video', name: '影视',
-      sub: (src.libName || '影视') + ' · ' + vids.length + ' 部',
       moreLabel: '查看全部',
       albums: vids
     };
@@ -7819,7 +7819,7 @@
       card.classList.toggle('fav', on);
       const cover = card.querySelector('.card-cover');
       const badge = card.querySelector('.card-fav');
-      if (on && cover && !badge) {
+      if (on && cover && !badge && !card.closest('.home-page')) {
         const sp = document.createElement('span');
         sp.className = 'card-fav';
         sp.title = '已收藏';
