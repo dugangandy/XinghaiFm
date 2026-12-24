@@ -3044,11 +3044,10 @@
   }
 
   /* ── 有声书 / 影视 / 音乐：按固定来源库渲染（别的库走只读快照，不切活动库、不断播）；
-     影视来源不在本页切换，页头不提供「选择资源库」；音乐默认指向音乐库，可手动换库 ── */
+     影视与音乐的来源不在本页切换，页头不提供「选择资源库」 ── */
   function viewKind(kind) {
     const isV = kind === 'video';
     const isM = kind === 'music';
-    const key = isV ? 'video' : (isM ? 'music' : 'audiobook');
     const title = isV ? '影视' : (isM ? '音乐' : '有声书');
     const artIcon = isV ? 'video' : (isM ? 'music' : 'headphones');
     const B = kindBrowse(kind);
@@ -3058,7 +3057,7 @@
         '<div class="page-title">' + title + '</div>' +
         '<div class="page-sub">' + esc(name) + '</div>' +
       '</div>' +
-      (isV ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
+      (isV || isM ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
       '</div>';
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
@@ -3068,8 +3067,6 @@
           '<p>切到这个资源库扫描一次后，就能在这里浏览它（切换会停止当前播放）。</p>' +
           '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
         '</div>';
-      const pick0 = wrap.querySelector('.libpick-chip');
-      if (pick0) pick0.onclick = function () { pickTabLib(key); };
       const scan0 = wrap.querySelector('.browse-scan');
       if (scan0) scan0.onclick = function () { switchLib(B.libId); };
       if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
@@ -3091,7 +3088,7 @@
     const emptyTip = isV
       ? '当前影视来源库没有视频文件。'
       : (isM
-        ? '点右上「选择资源库」可以换一个音乐库浏览，不会打断当前播放。'
+        ? '当前音乐来源库没有歌曲。'
         : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。');
     wrap.innerHTML = head +
       (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
@@ -3099,8 +3096,6 @@
           '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
     const sub = wrap.querySelector('.page-sub');
     if (sub) sub.textContent = name + ' · ' + (isV ? list.length + ' 部影视' : (isM ? list.length + ' 张专辑' : list.length + ' 个有声书专辑'));
-    const pick = wrap.querySelector('.libpick-chip');
-    if (pick) pick.onclick = function () { pickTabLib(key); };
     return wrap;
   }
 
