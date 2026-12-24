@@ -962,6 +962,7 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   body.catalog-route #view .grid:not(.home-sec-grid) .card-body{padding:6px 1px 0}
   body.catalog-route #view .grid:not(.home-sec-grid) .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
   .badge-playing{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(6,9,16,.64)}
+  .fm-light .badge-playing{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(255,255,255,.96)}
 
   /* 专辑详情 */
   body.catalog-route #view .album-hero{padding:14px;gap:14px;border-radius:16px}

@@ -2520,6 +2520,14 @@ body.catalog-route #view .card-cover:has(.card-hidden) .card-lib{left:36px;max-w
   .badge-playing .eq i{animation:none;transform:scaleY(.7)}
   .badge-playing .eq i:nth-child(2){transform:scaleY(1)}
 }
+/* 浅色主题：深色半透明角标压在浅色卡片上显脏，改成白底 + 强调色声波，
+   和右上角收藏角标（白底红心）保持同一套浅色角标语言 */
+.fm-light .badge-playing{
+  background:rgba(255,255,255,.94);
+  border-color:rgba(15,23,42,.06);
+  box-shadow:0 2px 8px -2px rgba(20,25,40,.24);
+}
+.fm-light .badge-playing .eq i{background:var(--cat-accent,#d81e2a)}
 
 /* 空态 */
 body.catalog-route #view .empty{
