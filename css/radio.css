@@ -234,8 +234,8 @@
 .rpp-controls #rppNext{grid-column:4}
 .rpp-controls #rppMore{grid-column:5}
 /* 星标更多 / 设置：复刻云听圆角深蓝底图标，两键同尺寸；按钮不再叠加圆形悬停底 */
-#rppItemMenu,#rppMore{width:56px;height:56px}
-#rppItemMenu .i,#rppMore .i{width:52px;height:52px}
+#rppItemMenu,#rppMore{width:45px;height:45px}
+#rppItemMenu .i,#rppMore .i{width:42px;height:42px}
 #rppItemMenu:hover,#rppItemMenu:active,
 #rppMore:hover,#rppMore:active{background:transparent}
 .rpp-play{
@@ -503,8 +503,8 @@
   }
   .rpp-ctl{width:clamp(40px,11vw,48px);height:clamp(40px,11vw,48px)}
   .rpp-ctl .i{width:clamp(22px,5.8vw,27px);height:clamp(22px,5.8vw,27px)}
-  #rppItemMenu,#rppMore{width:clamp(50px,13.6vw,58px);height:clamp(50px,13.6vw,58px)}
-  #rppItemMenu .i,#rppMore .i{width:clamp(46px,12.6vw,54px);height:clamp(46px,12.6vw,54px)}
+  #rppItemMenu,#rppMore{width:clamp(40px,10.9vw,46px);height:clamp(40px,10.9vw,46px)}
+  #rppItemMenu .i,#rppMore .i{width:clamp(37px,10.1vw,43px);height:clamp(37px,10.1vw,43px)}
   .rpp-ctl.lg .i{width:clamp(26px,7vw,30px);height:clamp(26px,7vw,30px)}
   .rpp-play{width:clamp(58px,15.6vw,74px);height:clamp(58px,15.6vw,74px)}
   .rpp-play .i{width:clamp(24px,6.6vw,30px);height:clamp(24px,6.6vw,30px)}
@@ -549,8 +549,8 @@
   .rpp-program{font-size:clamp(18px,5.1vw,23px)}
   .rpp-play{width:clamp(46px,12.4vw,54px);height:clamp(46px,12.4vw,54px)}
   .rpp-ctl{width:clamp(34px,9.6vw,42px);height:clamp(34px,9.6vw,42px)}
-  #rppItemMenu,#rppMore{width:clamp(44px,12.4vw,52px);height:clamp(44px,12.4vw,52px)}
-  #rppItemMenu .i,#rppMore .i{width:clamp(40px,11.4vw,48px);height:clamp(40px,11.4vw,48px)}
+  #rppItemMenu,#rppMore{width:clamp(35px,9.9vw,42px);height:clamp(35px,9.9vw,42px)}
+  #rppItemMenu .i,#rppMore .i{width:clamp(32px,9.1vw,38px);height:clamp(32px,9.1vw,38px)}
   .rpp-act{min-height:42px;gap:3px}
   .rpp-act-center{height:40px}
 }
@@ -629,8 +629,8 @@
   .rpp-progress{margin-top:7px}
   .rpp-controls{margin-top:3px}
   .rpp-ctl{width:40px;height:40px}
-  #rppItemMenu,#rppMore{width:48px;height:48px}
-  #rppItemMenu .i,#rppMore .i{width:46px;height:46px}
+  #rppItemMenu,#rppMore{width:38px;height:38px}
+  #rppItemMenu .i,#rppMore .i{width:37px;height:37px}
   .rpp-play{width:54px;height:54px}
   .rpp-play .i{width:24px;height:24px}
   .rpp-utility{margin-top:5px}
