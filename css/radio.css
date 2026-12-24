@@ -65,21 +65,13 @@
 .rpp-player{display:flex;flex-direction:column;min-width:0}
 .rpp-stage{display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0;padding:0 2px}
 
-/* 页内顶栏：收起 + 状态 + 分享（桌面端收起按钮隐藏，状态居左） */
+/* 页内顶栏：收起 + 状态（桌面端收起按钮隐藏，状态居左） */
 .rpp-topbar{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:34px;margin-bottom:2px;flex:none}
 .rpp-collapse{display:none;width:34px;height:34px;place-items:center;border:0;border-radius:50%;background:transparent;color:rgba(232,243,255,.9);cursor:pointer;-webkit-tap-highlight-color:transparent}
 .rpp-collapse .i{width:20px;height:20px;transform:rotate(90deg)}
 .rpp-onair{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;letter-spacing:.05em;color:rgba(208,228,250,.8);white-space:nowrap}
 .rpp-onair-ico{display:grid;place-items:center;flex:none}
 .rpp-onair-ico .i{width:15px;height:15px}
-.rpp-share{
-  width:34px;height:34px;flex:none;display:grid;place-items:center;border:0;border-radius:50%;
-  color:rgba(232,243,255,.9);background:rgba(255,255,255,.055);
-  transition:background .18s var(--ease),transform .18s var(--ease);
-  -webkit-tap-highlight-color:transparent;
-}
-.rpp-share .i{width:18px;height:18px}
-.rpp-share:active{transform:scale(.92);background:rgba(255,255,255,.12)}
 
 /* 台标：白色大圆（设计稿视觉锚点） */
 .rpp-cover-wrap{
@@ -215,10 +207,10 @@
 .rpp-times{grid-area:times;display:flex;align-items:center;justify-content:space-between;margin-top:5px;padding:0 1px;font-size:11.5px;line-height:1.3;color:var(--rpp-mut-2);font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .rpp-progress.is-back .rpp-times{margin-top:1px}
 
-/* ── 主控制行：收藏(关注) · 上一档 · 播放 · 下一档 · 设置 ── */
+/* ── 主控制行：星标菜单 · 上一档 · 播放 · 下一档 · 设置 ── */
 .rpp-controls{
-  display:flex;align-items:center;justify-content:space-between;
-  width:100%;max-width:430px;margin:12px auto 0;padding:0 clamp(14px,5vw,32px);
+  display:grid;grid-template-columns:1fr auto auto auto 1fr;align-items:center;
+  gap:clamp(4px,1.4vw,12px);width:100%;max-width:430px;margin:12px auto 0;padding:0 clamp(14px,5vw,32px);
 }
 .rpp-ctl{
   width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:50%;
@@ -233,8 +225,14 @@
 .rpp-ctl:disabled{opacity:.28;cursor:default;pointer-events:none}
 .rpp-ctl.on{color:#8ceef9}
 .rpp-ctl.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.65))}
-#rppFav.on .i{fill:currentColor}
-#rppMore{color:rgba(219,234,252,.78)}
+#rppMore{justify-self:end;color:rgba(219,234,252,.78)}
+/* 控制行：星标菜单 · 上一档 · 播放 · 下一档 · 设置。
+   显式指定列位，避免自动排位把播放键挤偏心（左右两列 1fr 对称） */
+.rpp-controls #rppItemMenu{grid-column:1;justify-self:start}
+.rpp-controls #rppPrev{grid-column:2}
+.rpp-controls #rppPlay{grid-column:3}
+.rpp-controls #rppNext{grid-column:4}
+.rpp-controls #rppMore{grid-column:5}
 .rpp-play{
   position:relative;width:62px;height:62px;border-radius:50%;display:grid;place-items:center;border:0;
   background:#fff;color:#041a36;cursor:pointer;-webkit-tap-highlight-color:transparent;
@@ -455,17 +453,16 @@
     padding:0 clamp(15px,4.1vw,22px);
   }
 
-  /* 页内顶栏：收起 + 状态 + 分享 */
+  /* 页内顶栏：收起 + 状态（右侧留同宽占位，保持状态居中） */
   .rpp-topbar{
     min-height:46px;margin:0;padding-top:calc(env(safe-area-inset-top,0px) + 4px);
     align-items:center;justify-content:space-between;gap:6px;
   }
+  .rpp-topbar::after{content:"";width:38px;height:38px;flex:none;margin-right:-8px}
   .rpp-collapse{display:grid;width:38px;height:38px;margin-left:-8px}
   .rpp-collapse:active{transform:scale(.9)}
   .rpp-onair{flex:1;justify-content:center;font-size:clamp(12px,3.1vw,14px);letter-spacing:.02em;color:rgba(214,231,252,.82)}
   .rpp-onair-ico .i{width:clamp(15px,4vw,17px);height:clamp(15px,4vw,17px)}
-  .rpp-share{width:38px;height:38px;margin-right:-8px;background:transparent}
-  .rpp-share .i{width:20px;height:20px}
 
   /* 封面 + 节目信息 + 标签：吃掉进度条上方的剩余高度、整体靠上（对齐云听留白） */
   .rpp-stage{flex:1 1 auto;justify-content:flex-start;padding:0}
@@ -493,10 +490,11 @@
   .rpp-times{margin-top:3px;font-size:clamp(10.5px,2.6vw,12px);color:rgba(176,202,236,.62)}
   .rpp-progress.is-back .rpp-times{margin-top:1px}
 
-  /* 控制行：收藏 · 上一档 · 播放 · 下一档 · 设置（两端内缩、均匀分布，对齐截图） */
+  /* 控制行：星标菜单 · 上一档 · 播放 · 下一档 · 设置（显式列位避免偏心） */
   .rpp-controls{
     margin-top:clamp(10px,2.8vh,30px);max-width:none;
     padding:0 clamp(12px,5vw,28px);
+    grid-template-columns:1fr auto auto auto 1fr;gap:clamp(4px,2vw,14px);
   }
   .rpp-ctl{width:clamp(40px,11vw,48px);height:clamp(40px,11vw,48px)}
   .rpp-ctl .i{width:clamp(22px,5.8vw,27px);height:clamp(22px,5.8vw,27px)}
@@ -787,6 +785,77 @@
 .rpp-q-stop.on{background:#fff;color:#0b1c36;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.16)}
 .rpp-q-ticks{flex:1;min-width:6px;height:100%;display:flex;align-items:center;justify-content:space-evenly}
 .rpp-q-ticks i{display:block;width:1.5px;height:11px;border-radius:2px;background:var(--q-tick)}
+
+/* ══ 星标菜单弹层：直播 / 回听两套操作（固定白底，对齐截图） ═════════════ */
+.modal.rpp-item-modal{
+  width:100%;max-width:540px;height:auto;max-height:86dvh;margin:0 auto;
+  border-radius:18px 18px 0 0;border:0;padding:0;
+  background:#fff;color:#18181b;
+  box-shadow:0 -18px 44px -26px rgba(31,41,55,.35);
+  display:flex;flex-direction:column;overflow:hidden;
+  animation:rppSwitchIn .26s var(--ease);
+}
+.modal.rpp-item-modal .modal-head,
+.modal.rpp-item-modal .modal-foot{display:none}
+.modal.rpp-item-modal .modal-body{
+  flex:1;min-height:0;max-height:none;padding:0;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.rpp-im{display:flex;flex-direction:column;flex:1;min-height:0}
+.rpp-im-handle{flex:none;width:38px;height:4px;border-radius:99px;background:rgba(15,23,42,.16);margin:9px auto 0}
+.rpp-im-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:0 0 6px}
+.rpp-im-head{
+  display:flex;align-items:center;gap:12px;
+  padding:clamp(14px,3.8vw,20px) clamp(16px,4.1vw,24px) clamp(12px,3vw,16px);
+}
+.rpp-im-thumb{
+  flex:none;width:40px;height:40px;border-radius:9px;overflow:hidden;
+  display:grid;place-items:center;background:#f2f2f4;border:1px solid #ececef;
+}
+.rpp-im-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.rpp-im-thumb span{font-size:17px;font-weight:700;line-height:1;color:#8c8c8c}
+.rpp-im-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.rpp-im-title{
+  font-size:clamp(15px,3.9vw,17px);font-weight:600;line-height:1.32;color:#18181b;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.rpp-im-sub{
+  font-size:clamp(12px,3.05vw,14px);line-height:1.35;color:#8c8c8c;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.rpp-im-list{display:flex;flex-direction:column;padding:0 0 6px}
+.rpp-im-row{
+  display:flex;align-items:center;gap:14px;width:100%;
+  padding:clamp(13px,3.4vw,16px) clamp(16px,4.1vw,24px);
+  border:0;background:none;text-align:left;font:inherit;
+  font-size:clamp(14.5px,3.75vw,16px);line-height:1.3;color:#1c1c1e;
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+}
+.rpp-im-row:active{background:#f6f6f7}
+.rpp-im-row-static{cursor:default}
+.rpp-im-row-static:active{background:none}
+.rpp-im-ico{flex:none;display:grid;place-items:center;color:#2b2b2f}
+.rpp-im-ico .i{width:22px;height:22px}
+.rpp-im-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rpp-im-row.is-on .rpp-im-ico,
+.rpp-im-row.is-on .rpp-im-label{color:#e0242e}
+.rpp-im-pill{
+  flex:none;height:26px;padding:0 12px;border-radius:7px;border:0;
+  background:#efeff2;color:#8a8a8f;font:inherit;font-size:clamp(12px,3vw,13.5px);
+  font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .18s var(--ease),color .18s var(--ease);
+}
+.rpp-im-pill:active{transform:scale(.96)}
+.rpp-im-pill:not(.on){background:rgba(224,36,46,.08);color:#e0242e}
+.rpp-im-pill.on{background:#efeff2;color:#8a8a8f}
+.rpp-im-close{
+  flex:none;width:100%;height:52px;border:0;border-top:1px solid #f0f0f2;
+  background:#f7f7f8;color:#1c1c1e;font:inherit;
+  font-size:clamp(14.5px,3.75vw,16px);font-weight:500;
+  cursor:pointer;-webkit-tap-highlight-color:transparent;
+}
+.rpp-im-close:active{background:#efeff1}
 
 /* ══ 全屏节目单页（设计稿：时间轴列表 + 日期标签） ═══════════════════════ */
 .rpp-pl{
