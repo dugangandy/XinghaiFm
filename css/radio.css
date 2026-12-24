@@ -214,10 +214,10 @@
 .rpp-times{grid-area:times;display:flex;align-items:center;justify-content:space-between;margin-top:5px;padding:0 1px;font-size:11.5px;line-height:1.3;color:var(--rpp-mut-2);font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .rpp-progress.is-back .rpp-times{margin-top:1px}
 
-/* ── 主控制行：关注 · 上一档 · 播放 · 下一档 · 更多 ── */
+/* ── 主控制行：收藏(关注) · 上一档 · 播放 · 下一档 · 设置 ── */
 .rpp-controls{
-  display:grid;grid-template-columns:1fr auto auto auto 1fr;align-items:center;
-  gap:clamp(4px,1.4vw,12px);width:100%;max-width:430px;margin:12px auto 0;
+  display:flex;align-items:center;justify-content:space-between;
+  width:100%;max-width:430px;margin:12px auto 0;padding:0 clamp(18px,6vw,40px);
 }
 .rpp-ctl{
   width:44px;height:44px;display:grid;place-items:center;border:0;border-radius:50%;
@@ -232,13 +232,8 @@
 .rpp-ctl:disabled{opacity:.28;cursor:default;pointer-events:none}
 .rpp-ctl.on{color:#8ceef9}
 .rpp-ctl.on .i{filter:drop-shadow(0 0 8px rgba(34,211,238,.65))}
-#rppMore{justify-self:end;color:rgba(219,234,252,.78)}
-/* 控制行只剩「上一档 / 播放 / 下一档 / 更多」四个（关注并到底部操作条）：
-   显式指定列位，少一个按钮后自动排位会把「上一档」塞进第一个 1fr 列，播放键也跟着偏心 */
-.rpp-controls #rppPrev{grid-column:2}
-.rpp-controls #rppPlay{grid-column:3}
-.rpp-controls #rppNext{grid-column:4}
-.rpp-controls #rppMore{grid-column:5}
+#rppFav.on .i{fill:currentColor}
+#rppMore{color:rgba(219,234,252,.78)}
 .rpp-play{
   position:relative;width:62px;height:62px;border-radius:50%;display:grid;place-items:center;border:0;
   background:#fff;color:#041a36;cursor:pointer;-webkit-tap-highlight-color:transparent;
@@ -474,7 +469,7 @@
   /* 封面 + 节目信息 + 标签：整块吃掉进度条上方的剩余高度并垂直居中。
      原来这里是一块 flex:1 的弹性留白（.rpp-grow），删掉直播卡后那段高度全变成空洞，
      播放键并没有上移；改成居中后，空档被均分到封面上下，视觉上是有意留白。 */
-  .rpp-stage{flex:1 1 auto;justify-content:center;padding:0}
+  .rpp-stage{flex:1 1 auto;justify-content:flex-start;padding:0}
   .rpp-cover-wrap{width:min(49.5vw,30vh,260px);margin:clamp(6px,1.6vh,18px) auto 0}
   .rpp-cover-halo{inset:-10%;filter:blur(12px)}
   .rpp-cover-fb{font-size:clamp(34px,9.4vw,48px)}
@@ -499,16 +494,16 @@
   .rpp-times{margin-top:3px;font-size:clamp(10.5px,2.6vw,12px);color:rgba(176,202,236,.62)}
   .rpp-progress.is-back .rpp-times{margin-top:1px}
 
-  /* 控制行：上一档 · 播放 · 下一档 · 更多（关注已并到底部操作条） */
+  /* 控制行：收藏 · 上一档 · 播放 · 下一档 · 设置（两端内缩、均匀分布，对齐截图） */
   .rpp-controls{
-    margin-top:clamp(10px,2.6vh,26px);max-width:none;padding:0 clamp(2px,2.6vw,14px);
-    grid-template-columns:1fr auto auto auto 1fr;gap:clamp(4px,2vw,14px);
+    margin-top:clamp(8px,2.4vh,26px);max-width:none;
+    padding:0 clamp(26px,8.5vw,46px);
   }
-  .rpp-ctl{width:clamp(38px,10.6vw,46px);height:clamp(38px,10.6vw,46px)}
-  .rpp-ctl .i{width:clamp(20px,5.4vw,24px);height:clamp(20px,5.4vw,24px)}
-  .rpp-ctl.lg .i{width:clamp(24px,6.4vw,28px);height:clamp(24px,6.4vw,28px)}
-  .rpp-play{width:clamp(50px,13.6vw,62px);height:clamp(50px,13.6vw,62px)}
-  .rpp-play .i{width:clamp(22px,6.1vw,28px);height:clamp(22px,6.1vw,28px)}
+  .rpp-ctl{width:clamp(40px,11vw,48px);height:clamp(40px,11vw,48px)}
+  .rpp-ctl .i{width:clamp(22px,5.8vw,27px);height:clamp(22px,5.8vw,27px)}
+  .rpp-ctl.lg .i{width:clamp(26px,7vw,30px);height:clamp(26px,7vw,30px)}
+  .rpp-play{width:clamp(58px,15.6vw,74px);height:clamp(58px,15.6vw,74px)}
+  .rpp-play .i{width:clamp(24px,6.6vw,30px);height:clamp(24px,6.6vw,30px)}
 
   /* 音量 / 播放模式：浮层，点设置里的「音量与播放模式」展开，不占页面纵向空间 */
   .rpp-utility{
@@ -735,6 +730,63 @@
 .rpp-sw-empty{
   padding:56px 12px;text-align:center;font-size:clamp(12.5px,3.1vw,14px);line-height:1.7;color:var(--sw-mut);
 }
+
+/* ══ 播放设置弹层：播放音质 + 定时关闭（配色跟随主题） ═══════ */
+.modal.rpp-q-modal{
+  --q-bg:#0b1c36;--q-ink:#eef6ff;--q-soft:rgba(190,214,244,.66);--q-red:#ff6b6b;
+  --q-card:rgba(255,255,255,.06);--q-card-ink:rgba(232,243,255,.86);
+  --q-red-bg:rgba(255,107,107,.14);
+  --q-track:rgba(255,255,255,.07);--q-tick:rgba(255,255,255,.24);
+  --q-handle:rgba(255,255,255,.32);
+  width:100%;max-width:540px;height:auto;max-height:84dvh;margin:0 auto;
+  border-radius:18px 18px 0 0;border:0;padding:0;
+  background:var(--q-bg);color:var(--q-ink);
+  box-shadow:0 -24px 60px -28px rgba(0,0,0,.7);
+  display:flex;flex-direction:column;overflow:hidden;
+  animation:rppSwitchIn .26s var(--ease);
+}
+.fm-light .modal.rpp-q-modal{
+  --q-bg:#fff;--q-ink:#18181b;--q-soft:#5c5c63;--q-red:#d81e2a;
+  --q-card:#f4f4f6;--q-card-ink:#3a3a40;
+  --q-red-bg:rgba(224,36,46,.07);
+  --q-track:#f2f2f4;--q-tick:#d2d2d8;
+  --q-handle:rgba(15,23,42,.16);
+  box-shadow:0 -18px 44px -26px rgba(31,41,55,.35);
+}
+.modal.rpp-q-modal .modal-head,
+.modal.rpp-q-modal .modal-foot{display:none}
+.modal.rpp-q-modal .modal-body{flex:1;min-height:0;max-height:none;padding:0;display:flex;flex-direction:column;overflow:hidden}
+.rpp-q{display:flex;flex-direction:column}
+.rpp-q .rpp-sw-handle{margin:9px auto 2px;background:var(--q-handle)}
+.rpp-q-body{padding:10px clamp(16px,4.1vw,24px) calc(env(safe-area-inset-bottom,0px) + 24px);display:flex;flex-direction:column;gap:clamp(18px,4.2vw,26px)}
+.rpp-q-title{margin:0 0 11px;font-size:clamp(15px,4vw,17px);font-weight:600;line-height:1.3;color:var(--q-ink)}
+/* 播放音质：两张大卡，未选中性底，选中浅红底 + 红边红字 */
+.rpp-q-seg{display:flex;gap:10px}
+.rpp-q-opt{
+  flex:1;height:clamp(58px,15vw,70px);border-radius:10px;
+  border:1.5px solid transparent;background:var(--q-card);color:var(--q-card-ink);
+  font:inherit;font-size:clamp(14px,3.7vw,16px);font-weight:500;line-height:1;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:border-color .18s var(--ease),color .18s var(--ease),background .18s var(--ease);
+}
+.rpp-q-opt:active{transform:scale(.99)}
+.rpp-q-opt.on{color:var(--q-red);border-color:var(--q-red);background:var(--q-red-bg);font-weight:600}
+/* 定时关闭：圆角轨道 + 圆形选中滑块 + 细刻度线 */
+.rpp-q-ruler{
+  display:flex;align-items:center;height:clamp(54px,14vw,62px);
+  padding:0 clamp(10px,4.2vw,18px);border-radius:14px;background:var(--q-track);
+}
+.rpp-q-stop{
+  flex:none;width:clamp(44px,12vw,52px);height:clamp(44px,12vw,52px);border-radius:50%;
+  display:grid;place-items:center;border:0;background:transparent;color:var(--q-soft);
+  font:inherit;font-size:clamp(14px,3.8vw,16px);font-weight:500;line-height:1;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .18s var(--ease),color .18s var(--ease),box-shadow .18s var(--ease);
+}
+.rpp-q-stop:active{transform:scale(.96)}
+.rpp-q-stop.on{background:#fff;color:#0b1c36;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.16)}
+.rpp-q-ticks{flex:1;min-width:6px;height:100%;display:flex;align-items:center;justify-content:space-evenly}
+.rpp-q-ticks i{display:block;width:1.5px;height:11px;border-radius:2px;background:var(--q-tick)}
 
 /* ══ 全屏节目单页（设计稿：时间轴列表 + 日期标签） ═══════════════════════ */
 .rpp-pl{

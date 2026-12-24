@@ -7421,6 +7421,8 @@
   function sleepMenu(anchor) {
     const opts = [15, 30, 45, 60, 90];
     const auto = P.autoSleep || {};
+    /* 电台播放（直播/回听）没有「本集播完」语义，不提供该档 */
+    const isRadio = !!(P.current && P.current.radio);
     const items = opts.map(function (m) {
       return {
         label: m + ' 分钟后暂停', icon: 'moon',
@@ -7428,12 +7430,14 @@
       };
     });
     items.push({ sep: true });
-    items.push({
-      label: '本集播完暂停', icon: 'moon',
-      cls: P.sleepMode === 'chapter' ? 'active' : '',
-      right: P.sleepMode === 'chapter' ? 'check' : '',
-      onClick: function () { P.setSleepChapter(); toast('本集播完后暂停'); }
-    });
+    if (!isRadio) {
+      items.push({
+        label: '本集播完暂停', icon: 'moon',
+        cls: P.sleepMode === 'chapter' ? 'active' : '',
+        right: P.sleepMode === 'chapter' ? 'check' : '',
+        onClick: function () { P.setSleepChapter(); toast('本集播完后暂停'); }
+      });
+    }
     items.push({
       label: (auto.on ? '关闭' : '开启') + '每晚 ' + (auto.from || '22:00') + '–' + (auto.to || '07:00') + ' 自动定时',
       icon: 'clock',

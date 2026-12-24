@@ -39,6 +39,12 @@
       u = httpsUrl(u);
       if (u && urls.indexOf(u) < 0) urls.push(u);
     });
+    /* 按字段名把线路粗分成高/低码率两组，供播放音质偏好排序（接口不返回显式码率） */
+    function bucket(arr) {
+      const out = [];
+      arr.forEach(function (u) { u = httpsUrl(u); if (u && out.indexOf(u) < 0) out.push(u); });
+      return out;
+    }
     return {
       id: String(it.contentId),
       title: String(it.title || ''),
@@ -47,7 +53,9 @@
       /* 聚合结果的来源省（单省列表接口不回带，只有 radioHot/radioCat 会补） */
       province: (it._provinceCode != null) ? String(it._provinceCode) : '',
       provinceName: String(it._provinceName || ''),
-      ytUrls: urls
+      ytUrls: urls,
+      hiUrls: bucket([it.mp3PlayUrlHigh]),
+      loUrls: bucket([it.playUrlLow, it.mp3PlayUrlLow])
     };
   }
 

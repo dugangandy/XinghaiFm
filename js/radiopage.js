@@ -337,7 +337,7 @@
               '<div class="rpp-time" id="rppTime"></div>' +
               '<div class="rpp-stationrow">' +
                 '<div class="rpp-stationbox">' +
-                  '<h1 class="rpp-station" id="rppStation"><span id="rppStationName">' + title + '</span>' + icon('chevron') + '</h1>' +
+                  '<h1 class="rpp-station" id="rppStation"><span id="rppStationName">' + title + '</span></h1>' +
                   '<div class="rpp-host" id="rppHost">' + icon('mic') + '<span id="rppHostText"></span></div>' +
                 '</div>' +
               '</div>' +
@@ -360,18 +360,11 @@
             '</div>' +
           '</div>' +
           '<div class="rpp-controls">' +
+            '<button type="button" class="rpp-ctl" id="rppFav" data-rpp="follow" aria-pressed="false" title="关注这个电台" aria-label="关注这个电台">' + icon('star') + '</button>' +
             '<button type="button" class="rpp-ctl lg" id="rppPrev" title="上一档节目" aria-label="上一档节目">' + icon('prev') + '</button>' +
             '<button type="button" class="rpp-play" id="rppPlay" title="播放 / 暂停" aria-label="播放">' + icon('play') + '</button>' +
             '<button type="button" class="rpp-ctl lg" id="rppNext" title="下一档节目" aria-label="下一档节目">' + icon('next') + '</button>' +
-            '<button type="button" class="rpp-ctl" id="rppMore" title="更多设置" aria-label="更多设置">' + icon('settings') + '</button>' +
-          '</div>' +
-          '<div class="rpp-utility">' +
-            '<div class="rpp-vol">' +
-              '<button type="button" id="rppVolBtn" title="静音" aria-label="静音">' + icon('volume') + '</button>' +
-              '<div class="rpp-vol-track" id="rppVol" role="slider" aria-label="音量" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="rpp-vol-fill"></div><div class="rpp-vol-knob"></div></div>' +
-              '<span class="rpp-vol-num" id="rppVolNum">100</span>' +
-            '</div>' +
-            '<button type="button" class="rpp-mode" id="rppMode" title="播放模式"><span id="rppModeIcon"></span><span id="rppModeText">列表循环</span></button>' +
+            '<button type="button" class="rpp-ctl" id="rppMore" title="播放设置" aria-label="播放设置">' + icon('settings') + '</button>' +
           '</div>' +
           '<div class="rpp-actionbar">' +
             '<button type="button" class="rpp-act" data-rpp="programs">' + icon('calendar') + '<span>节目单</span></button>' +
@@ -459,6 +452,14 @@
       main.setAttribute('aria-pressed', on ? 'true' : 'false');
       main.title = on ? '已关注，点击取消' : '关注这个电台';
     }
+    /* 控制行最左的星标与底部关注是同一个动作，两处状态必须同步 */
+    const fav = $('#rppFav');
+    if (fav) {
+      fav.classList.toggle('on', on);
+      fav.setAttribute('aria-pressed', on ? 'true' : 'false');
+      fav.title = on ? '已关注，点击取消' : '关注这个电台';
+      fav.setAttribute('aria-label', fav.title);
+    }
   }
 
   function applyVolume(v, muted) {
@@ -491,10 +492,103 @@
     const tag = $('#rppTagSleep');
     if (!tag) return;
     tag.classList.toggle('on', !!mode);
-    if (!mode) { tag.textContent = '定时关闭'; tag.title = '定时关闭'; return; }
+    if (!mode) { tag.textContent = '定时'; tag.title = '定时关闭'; return; }
     const min = Math.max(1, Math.ceil((left || 0) / 60000));
     tag.textContent = '定时中';
     tag.title = mode === 'chapter' ? '本档播完暂停' : min + ' 分钟后关闭';
+  }
+
+  /* ── 播放音质偏好 / 排序 ── */
+  function radioQuality() {
+    try { return FM.store.read('radioQuality') === 'high' ? 'high' : 'std'; }
+    catch (e) { return 'std'; }
+  }
+  function setRadioQuality(q) {
+    try { FM.store.write('radioQuality', q === 'high' ? 'high' : 'std'); } catch (e) {}
+  }
+  /* 按音质偏好把候选线路排序：偏好的码率子集排前，其余保留原顺序，去重 */
+  function orderUrlsByQuality(st, urls) {
+    const list = (urls || []).slice();
+    const pref = radioQuality();
+    const first = ((pref === 'high' ? (st && st.hiUrls) : (st && st.loUrls)) || []).slice();
+    if (!first.length) return list;
+    const out = [];
+    first.forEach(function (u) { if (u && out.indexOf(u) < 0) out.push(u); });
+    list.forEach(function (u) { if (u && out.indexOf(u) < 0) out.push(u); });
+    return out;
+  }
+
+  /* ── 播放设置弹层：播放音质（高品质/标准）+ 定时关闭（关/30/60/90） ── */
+  function openSettingsSheet() {
+    if (!ui.openModal) return null;
+    const wrap = U.el('div', { class: 'rpp-q' });
+    function sleepSel() {
+      if (P.sleepMode === 'time' && P.sleepTotal) {
+        const m = Math.round(P.sleepTotal / 60000);
+        if (m === 30 || m === 60 || m === 90) return String(m);
+        return ''; /* 15/45 等非三档：不高亮任何档，避免误显示成「关」 */
+      }
+      if (P.sleepMode === 'chapter') return ''; /* 电台不提供「本集播完」，同样不高亮 */
+      return '0';
+    }
+    function ticks() {
+      return '<span class="rpp-q-ticks" aria-hidden="true"><i></i><i></i><i></i></span>';
+    }
+    function render() {
+      const q = radioQuality();
+      const s = sleepSel();
+      const stops = [
+        { v: '0', label: '关' }, { v: '30', label: '30' },
+        { v: '60', label: '60' }, { v: '90', label: '90' }
+      ];
+      wrap.innerHTML =
+        '<div class="rpp-sw-handle" aria-hidden="true"></div>' +
+        '<div class="rpp-q-body">' +
+          '<section class="rpp-q-sec"><h3 class="rpp-q-title">播放音质</h3>' +
+            '<div class="rpp-q-seg q2" role="group" aria-label="播放音质">' +
+              '<button type="button" class="rpp-q-opt' + (q === 'high' ? ' on' : '') + '" data-kind="quality" data-v="high" aria-pressed="' + (q === 'high') + '">高品质</button>' +
+              '<button type="button" class="rpp-q-opt' + (q !== 'high' ? ' on' : '') + '" data-kind="quality" data-v="std" aria-pressed="' + (q !== 'high') + '">标准</button>' +
+            '</div>' +
+          '</section>' +
+          '<section class="rpp-q-sec"><h3 class="rpp-q-title">定时关闭</h3>' +
+            '<div class="rpp-q-ruler" role="group" aria-label="定时关闭">' +
+              stops.map(function (it, i) {
+                const on = s === it.v;
+                return (i ? ticks() : '') +
+                  '<button type="button" class="rpp-q-stop' + (on ? ' on' : '') + '" data-kind="sleep" data-v="' + it.v + '" aria-pressed="' + on + '">' + it.label + '</button>';
+              }).join('') +
+            '</div>' +
+          '</section>' +
+        '</div>';
+    }
+    render();
+    const m = ui.openModal({ title: '', body: wrap, cls: 'rpp-q-modal', maskCls: 'rpp-switch-mask', actions: [] });
+    wrap.addEventListener('click', function (e) {
+      const qbtn = e.target.closest('.rpp-q-opt');
+      if (qbtn) {
+        const v = qbtn.dataset.v === 'high' ? 'high' : 'std';
+        if (v !== radioQuality()) {
+          setRadioQuality(v);
+          /* 正在听本台直播：以新码率顺序重连（回听态不动） */
+          const t = P.current;
+          if (ctx && !ctx.dead && isActive(ctx) && t && t.radio && t.live) {
+            playLive(ctx.station, { force: true, fresh: true });
+          }
+          const qt = $('#rppQualTag');
+          if (qt) qt.textContent = v === 'high' ? '高品质' : '标准';
+        }
+        render();
+        return;
+      }
+      const sbtn = e.target.closest('.rpp-q-stop');
+      if (sbtn) {
+        const n = Number(sbtn.dataset.v) || 0;
+        P.setSleep(n);
+        ui.toast(n ? '将在 ' + n + ' 分钟后暂停' : '已关闭定时');
+        render();
+      }
+    });
+    return m;
   }
 
   /* ── 节目单渲染 ── */
@@ -705,12 +799,13 @@
     if (tags) {
       /* 回听时第一枚标签就是「回到直播」的入口——原来那块直播卡片删掉后，
          这是页面上唯一不用进「更多」菜单就能切回直播的地方 */
-      const first = mode === 'live' ? '<span class="rpp-tag live">直播中</span>'
+      const first = mode === 'live' ? '<span class="rpp-tag live">直播</span>'
         : mode === 'back' ? '<button type="button" class="rpp-tag back rpp-tag-btn" data-rpp="back-live" title="回到直播">回到直播</button>'
           : mode === 'upcoming' ? '<span class="rpp-tag">即将播出</span>'
             : '<span class="rpp-tag">电台</span>';
-      tags.innerHTML = first + '<span class="rpp-tag">标准音质</span>' +
-        '<button type="button" class="rpp-tag rpp-tag-btn" id="rppTagSleep" data-rpp="sleep" title="定时关闭">定时关闭</button>';
+      const qual = radioQuality() === 'high' ? '高品质' : '标准';
+      tags.innerHTML = first + '<span class="rpp-tag" id="rppQualTag">' + qual + '</span>' +
+        '<button type="button" class="rpp-tag rpp-tag-btn" id="rppTagSleep" data-rpp="sleep" title="定时关闭">定时</button>';
       applySleepTag(P.sleepLeft, P.sleepMode);
     }
 
@@ -809,6 +904,8 @@
     let allUrls = urls && urls.length ? urls.slice() : (live.ytUrls || []).slice();
     /* 刷新线路拿不到时用刚拿到的原线路兜底（refresh 失败不把可用线路丢掉） */
     if (!allUrls.length && st.ytUrls && st.ytUrls.length) allUrls = st.ytUrls.slice();
+    /* 按「播放音质」偏好把首选码率排到前面（HLS/顺序试线路时优先命中） */
+    allUrls = orderUrlsByQuality(live, allUrls);
     if (!allUrls.length) { ui.toast('该台暂不可播，请稍后再试', 'warn'); return false; }
     live.ytUrls = allUrls;
     remember(live);
@@ -1560,7 +1657,7 @@
           return;
         }
         if (kind === 'sleep') {
-          if (ui.sleepMenu) ui.sleepMenu(act);
+          openSettingsSheet();
           return;
         }
         if (kind === 'programs') {
@@ -1606,24 +1703,7 @@
         return;
       }
       if (e.target.closest('#rppMore')) {
-        const anchor = e.target.closest('#rppMore');
-        if (!ui.openMenu) return;
-        const narrow = !!(window.matchMedia && window.matchMedia('(max-width:760px)').matches);
-        /* 打开菜单先收起音量浮层，避免浮层与菜单叠在一起；桌面端没有浮层，不提供该入口 */
-        if (c.el) c.el.classList.remove('show-utility');
-        const closeUtil = function () { if (c.el) c.el.classList.remove('show-utility'); };
-        const items = [];
-        if (narrow) {
-          items.push({ label: '音量与播放模式', icon: 'volume', onClick: function () { if (c.el) c.el.classList.toggle('show-utility'); } });
-        }
-        items.push(
-          { label: '定时关闭', icon: 'moon', onClick: function () { closeUtil(); if (ui.sleepMenu) ui.sleepMenu(anchor); } },
-          { label: '分享电台', icon: 'share', onClick: function () { closeUtil(); shareStation(); } },
-          { label: '回到直播', icon: 'radio', onClick: function () { closeUtil(); startLiveFromPage({ fresh: true }); } },
-          { sep: true },
-          { label: '换台', icon: 'swap', onClick: function () { closeUtil(); openSwitchSheet(); } }
-        );
-        ui.openMenu(anchor, items);
+        openSettingsSheet();
         return;
       }
     });
@@ -1680,7 +1760,7 @@
       preview(ratioAt(e.clientX));
     });
 
-    /* 音量条 */
+    /* 音量条（本页已去掉音量控件，节点不存在时整块跳过） */
     const vol = wrap.querySelector('#rppVol');
     let volDragging = false;
     function volAt(clientX) {
@@ -1693,22 +1773,24 @@
       document.removeEventListener('pointerup', volEnd);
       document.removeEventListener('pointercancel', volEnd);
     }
-    vol.addEventListener('pointerdown', function (e) {
-      volDragging = true;
-      try { vol.setPointerCapture && vol.setPointerCapture(e.pointerId); } catch (err) {}
-      document.addEventListener('pointerup', volEnd);
-      document.addEventListener('pointercancel', volEnd);
-      P.setVolume(volAt(e.clientX));
-    });
-    vol.addEventListener('pointermove', function (e) {
-      if (!volDragging) return;
-      P.setVolume(volAt(e.clientX));
-    });
-    vol.addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume - 0.05, 0, 1)); }
-      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume + 0.05, 0, 1)); }
-      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); e.stopPropagation(); P.toggleMute(); }
-    });
+    if (vol) {
+      vol.addEventListener('pointerdown', function (e) {
+        volDragging = true;
+        try { vol.setPointerCapture && vol.setPointerCapture(e.pointerId); } catch (err) {}
+        document.addEventListener('pointerup', volEnd);
+        document.addEventListener('pointercancel', volEnd);
+        P.setVolume(volAt(e.clientX));
+      });
+      vol.addEventListener('pointermove', function (e) {
+        if (!volDragging) return;
+        P.setVolume(volAt(e.clientX));
+      });
+      vol.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume - 0.05, 0, 1)); }
+        else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); P.setVolume(clamp(P.media.volume + 0.05, 0, 1)); }
+        else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); e.stopPropagation(); P.toggleMute(); }
+      });
+    }
     scrub.addEventListener('keydown', function (e) {
       if (!scrub.classList.contains('seekable')) return;
       if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); P.jumpBy(-15); }

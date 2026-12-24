@@ -1321,6 +1321,7 @@
     get sleepEnd() { return sleepEnd; },
     get sleepMode() { return sleepMode; },
     get sleepLeft() { return sleepLeft; },
+    get sleepTotal() { return sleepTotal; },
     get autoSleep() { return sleepAuto; },
     get autoRewind() { return autoRewind; },
     get media() { return media; },
