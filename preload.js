@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('fmNative', {
   reveal: (rel) => ipcRenderer.invoke('fm:reveal', rel),
   /* 云听元数据代理（签名在主进程做），返回 { ok, data } 或 { ok:false, error } */
   yt: (name, params) => ipcRenderer.invoke('fm:yt', name, params),
+  /* 音乐点播代理（GD音乐台），返回 { ok, data } 或 { ok:false, error } */
+  music: (name, params) => ipcRenderer.invoke('fm:music', name, params),
   /* 所在省份（IP 粗定位）：{ ok, data: { code, name, city, located } } */
   geo: () => ipcRenderer.invoke('fm:geo'),
   /* 转码：flv 先重封装成 mp4 再播，返回 { url } 或 { error }。

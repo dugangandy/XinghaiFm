@@ -37,6 +37,7 @@
 - **视频播放**：mp4 / webm 直接看，flv 自动重封装，B 站式画面 + 浮层控件
 - **格式兼容**：flv 由系统 ffmpeg 重封装成 mp4、wma 由 ffmpeg 转成 mp3 后播放（都走缓存）；ape / wv 不做播放支持，点开会明确提示「不支持的文件格式」（见「需要 ffmpeg 的格式」）
 - **系统媒体键**：支持键盘媒体键与锁屏信息
+- **音乐频道**：在线搜索并播放歌曲（GD音乐台 API：网易云 / 酷我 / joox），可切音源、分页加载；点卡片即播，整页结果作为播放队列
 
 ## 资源库
 
@@ -399,6 +400,16 @@ npm run dist:mac       # macOS：dmg + zip（arm64 / x64），需在 Mac 上跑
 | `GET /api/scan/at` | 扫描缓存的时间戳，客户端据此决定要不要同步别人的扫描结果 |
 | `GET /api/media/<rel>` | 音频流（Range），只放行媒体扩展名 |
 | `GET /api/covers` · `/api/cover/<file>` | 封面索引与图片 |
+
+## 音乐频道（在线点播）
+
+「音乐」Tab 提供在线搜索与播放，数据来自 [GD音乐台](https://music.gdstudio.xyz/) 的免费聚合 API（`https://music-api.gdstudio.xyz/api.php`，CC BY-NC 4.0，非商用并注明出处）。
+
+- 搜索：`GET /api/music/search?source=netease&name=关键词&count=24&pages=1`
+- 取直链：`GET /api/music/url?source=netease&id=<id>&br=320`
+- 网页 / 安卓壳走 `/api/music/*`，桌面端走 `fm:music` IPC；音频直链由播放器直连播放。
+- 音源：网易云 / 酷我 / joox（免费接口约 5 分钟 50~60 次限流）。
+- 详细方案见 `doc/音乐频道接入方案.md`。
 
 ## 常见问题
 
