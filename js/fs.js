@@ -774,12 +774,22 @@
        · 分类 / 整理 / 时长是 upsert，重复发不会写坏
        · 删除分类是幂等 delete
        · 进度按时间戳合并，旧记录不会把新进度往回调
+       · 进度删除墓碑同样带时刻（只删不晚于删除时刻的记录），晚到的旧墓碑不会删掉之后新听的进度
      所以补发是安全的，不需要顺序保证。 */
   const PENDING_KEY = 'metaPending';
 
   function pendingAll() {
     const v = FM.store.read(PENDING_KEY, {});
     return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  }
+  /* 本库还没发出去的进度改动（含删除墓碑）：拉回快照时用来挡住旧进度回灌 */
+  function pendingProgressFor(libId) {
+    const out = [];
+    if (!libId) return out;
+    const all = pendingAll();
+    if (all[libId] && all[libId].progress) out.push(all[libId].progress);
+    if (metaQueue && metaQueue.libId === libId && metaQueue.progress) out.push(metaQueue.progress);
+    return out;
   }
   /* 待发 patch 是纯数据（数字 / 字符串 / 数组 / 对象），JSON 往返克隆够用：
      合并时会就地改对象，不能直接动 store 缓存里那一份 */
@@ -891,12 +901,35 @@
       });
       if (ch) { FM.db.setDurations(durs); FM.store.touch('durations'); touched = true; }
     }
+    /* 删除墓碑：别的端删掉的历史，本机缓存里不晚于删除时刻的记录跟着清掉
+       （本机在删除之后重新听过、t 更新的记录保留） */
+    if (data.progressDeleted && typeof data.progressDeleted === 'object') {
+      const prog = FM.db.progress();
+      let ch = 0;
+      Object.keys(data.progressDeleted).forEach(function (k) {
+        const dt = Number(data.progressDeleted[k]) || 0;
+        const a = prog[k];
+        if (a && (Number(a.t) || 0) <= dt) { delete prog[k]; ch++; }
+      });
+      if (ch) {
+        FM.db.setProgress(prog);
+        FM.store.touch('progress');
+        touched = true;
+        try { if (FM.ui && FM.ui.refreshBarTime) FM.ui.refreshBarTime(); } catch (e) {}
+      }
+    }
     if (data.progress && typeof data.progress === 'object') {
       const prog = FM.db.progress();
+      const pend = pendingProgressFor(activeId);
       let ch = 0;
       Object.keys(data.progress).forEach(function (k) {
         const b = data.progress[k];
         if (!b) return;
+        /* 本机还有没发出去的删除墓碑：别把服务端还没处理掉的旧进度灌回来 */
+        for (let i = 0; i < pend.length; i++) {
+          const q = pend[i][k];
+          if (q && q.del && (Number(q.t) || 0) >= (Number(b.t) || 0)) return;
+        }
         const a = prog[k];
         if (!a || (Number(b.t) || 0) > (Number(a.t) || 0)) { prog[k] = b; ch++; }
       });
@@ -1109,29 +1142,44 @@
     return flushMeta();
   }
 
-  /* 数据库每包最多收 500 条 albumMeta（db.js 的 META_LIMIT），超出的会被静默截断：
-     大库第一次落库要拆包，否则只有前 500 个专辑的归类能存下来，重开就丢 */
+  /* 数据库每包最多收 500 条（db.js 的 META_LIMIT），超出的会被静默截断：
+     大库第一次落库要拆包，否则只有前 500 个专辑的归类能存下来，重开就丢。
+     进度 / 时长同理：一次清空历史可能带上千条删除墓碑，不拆包只删前 500 条，
+     剩下的下次拉快照又「复活」。三类 map 各自按批切，合并进同一轮分批发送。 */
   const META_BATCH = 400;
-  function splitPatch(patch) {
-    const meta = patch.albumMeta;
-    const keys = meta ? Object.keys(meta) : [];
-    if (keys.length <= META_BATCH) return [patch];
+  function chunkMap(map, size) {
+    if (!map) return [];
+    const keys = Object.keys(map);
+    if (keys.length <= size) return [map];
     const out = [];
-    for (let i = 0; i < keys.length; i += META_BATCH) {
-      const one = { libId: patch.libId, albumMeta: {} };
-      /* 分类 / 进度 / 时长只在第一批带，后面各批只负责专辑整理 */
+    for (let i = 0; i < keys.length; i += size) {
+      const one = {};
+      keys.slice(i, i + size).forEach(function (k) { one[k] = map[k]; });
+      out.push(one);
+    }
+    return out;
+  }
+  function splitPatch(patch) {
+    const albumChunks = chunkMap(patch.albumMeta, META_BATCH);
+    const progChunks = chunkMap(patch.progress, META_BATCH);
+    const durChunks = chunkMap(patch.durations, META_BATCH);
+    const n = Math.max(albumChunks.length, progChunks.length, durChunks.length, 1);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const one = { libId: patch.libId };
+      /* 分类 / 队列 / 偏好等标量字段只在第一批带，后面各批只负责 map 分片 */
       if (i === 0) {
         if (patch.cats) one.cats = patch.cats;
         if (patch.catsDeleted) one.catsDeleted = patch.catsDeleted;
-        if (patch.progress) one.progress = patch.progress;
-        if (patch.durations) one.durations = patch.durations;
         if (patch.dirCatDropped) one.dirCatDropped = patch.dirCatDropped;
         if (patch.catsManual !== undefined) one.catsManual = patch.catsManual;
         if (patch.lastTrack !== undefined) one.lastTrack = patch.lastTrack;
         if (patch.queue) one.queue = patch.queue;
         if (patch.prefs) one.prefs = patch.prefs;
       }
-      keys.slice(i, i + META_BATCH).forEach(function (k) { one.albumMeta[k] = meta[k]; });
+      if (albumChunks[i]) one.albumMeta = albumChunks[i];
+      if (progChunks[i]) one.progress = progChunks[i];
+      if (durChunks[i]) one.durations = durChunks[i];
       out.push(one);
     }
     return out;

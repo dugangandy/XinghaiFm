@@ -10,7 +10,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const ITERATIONS = 600000;
 const ADMIN_ID = 'u_admin';
 
@@ -137,6 +137,9 @@ function ensureSchema(db) {
     '  d REAL NOT NULL DEFAULT 0,',
     '  done INTEGER NOT NULL DEFAULT 0,',
     '  t INTEGER NOT NULL DEFAULT 0,',
+    /* v10：deleted=1 是删除墓碑（p/d/done 清零，t 记删除时刻）。
+       保留行而不是直接 DELETE，才能把删除同步到别的端，并挡住晚到的旧进度回写 */
+    '  deleted INTEGER NOT NULL DEFAULT 0,',
     '  PRIMARY KEY (user_id, lib_root, track_id)',
     ');',
     'CREATE INDEX IF NOT EXISTS idx_user_progress ON user_progress(user_id, lib_root);',
@@ -204,6 +207,11 @@ function ensureSchema(db) {
   }
   if (!libCols.some(function (c) { return c.name === 'base_path'; })) {
     db.exec("ALTER TABLE libs ADD COLUMN base_path TEXT NOT NULL DEFAULT '/'");
+  }
+  /* 旧库补列：user_progress.deleted（1 = 删除墓碑，t 记删除时刻） */
+  const upCols = db.prepare('PRAGMA table_info(user_progress)').all();
+  if (!upCols.some(function (c) { return c.name === 'deleted'; })) {
+    db.exec('ALTER TABLE user_progress ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
   }
   if (!getSetting(db, 'secret')) setSetting(db, 'secret', crypto.randomBytes(32).toString('base64'));
   /* v4：favs 的主键已经覆盖 (user_id, lib_id)，早期的冗余索引清掉 */
@@ -566,7 +574,7 @@ function clearFavs(db, uid, libId) {
    以前存在库目录的 .fm-meta.json 里，两端各写整份快照、靠 mtime+size 乐观并发避免互相覆盖；
    现在统一进 fm.db，一次事务只写变化的那部分，桌面端 / 网页端 / 手机端看到的是同一份。
    .fm-meta.json 降级为「导出快照」（只写不读），方便排查和回滚。 */
-const META_VERSION = 3;
+const META_VERSION = 4;
 const META_LIMIT = { cats: 200, albumMeta: 500, progress: 500, durations: 500 };
 
 /* 库目录规范化：Windows / macOS 默认都大小写不敏感，反斜杠/正斜杠混用；
@@ -712,6 +720,16 @@ function albumMetaUpsert(db, root, patch) {
 }
 
 /* ── 播放进度：按 t 合并，晚到的旧上报不会把进度往回拨 ── */
+/* 进度删除墓碑：null（旧协议，无条件删）或 { del: true, t: 删除时刻 }。
+   带 t 的墓碑只覆盖不晚于它的进度：别的端在删除之后新听的记录不会被旧补发误删，
+   删除之后才到达的旧进度上报也挡得住（t 小于墓碑时刻）。 */
+const TOMB_FAR = 9007199254740991;
+function isProgressTombstone(v) { return v === null || !!(v && v.del); }
+function tombTime(v) {
+  if (v === null) return TOMB_FAR;
+  const t = Number(v && v.t);
+  return t > 0 ? t : TOMB_FAR;
+}
 function progressMap(db, root) {
   const key = libRootKey(root);
   const out = {};
@@ -726,12 +744,12 @@ function progressWrite(db, key, patch) {
   const up = db.prepare('INSERT INTO progress(lib_root, track_id, p, d, done, t) VALUES(?,?,?,?,?,?) ' +
     'ON CONFLICT(lib_root, track_id) DO UPDATE SET p=excluded.p, d=excluded.d, done=excluded.done, t=excluded.t ' +
     'WHERE excluded.t >= progress.t');
-  const del = db.prepare('DELETE FROM progress WHERE lib_root = ? AND track_id = ?');
+  const del = db.prepare('DELETE FROM progress WHERE lib_root = ? AND track_id = ? AND t <= ?');
   let n = 0;
   Object.keys(patch).slice(0, META_LIMIT.progress).forEach(function (id) {
     const b = patch[id];
     if (!id) return;
-    if (b === null) { del.run(key, String(id)); n++; return; }
+    if (isProgressTombstone(b)) { del.run(key, String(id), tombTime(b)); n++; return; }
     if (!b) return;
     up.run(key, String(id), Number(b.p) || 0, Number(b.d) || 0, b.done ? 1 : 0, Number(b.t) || 0);
     n++;
@@ -753,24 +771,40 @@ function userProgressMap(db, uid, root) {
   const key = libRootKey(root);
   const out = {};
   if (!u || !key) return out;
-  db.prepare('SELECT track_id, p, d, done, t FROM user_progress WHERE user_id = ? AND lib_root = ?').all(u, key)
+  db.prepare('SELECT track_id, p, d, done, t FROM user_progress WHERE user_id = ? AND lib_root = ? AND deleted = 0').all(u, key)
     .forEach(function (r) {
       out[r.track_id] = { p: r.p, d: r.d, done: !!r.done, t: r.t };
     });
   return out;
 }
+/* 删除墓碑单独回传（track_id → 删除时刻）：不混进 progress，老客户端不认识这个字段会直接忽略，
+   不会把墓碑当成一条 0% 的进度显示出来 */
+function userProgressDeleted(db, uid, root) {
+  const u = String(uid || '');
+  const key = libRootKey(root);
+  const out = {};
+  if (!u || !key) return out;
+  db.prepare('SELECT track_id, t FROM user_progress WHERE user_id = ? AND lib_root = ? AND deleted = 1').all(u, key)
+    .forEach(function (r) { if (r.t > 0) out[r.track_id] = r.t; });
+  return out;
+}
 function userProgressWrite(db, uid, key, patch) {
   const u = String(uid || '');
   if (!u || !key || !patch || typeof patch !== 'object') return 0;
-  const up = db.prepare('INSERT INTO user_progress(user_id, lib_root, track_id, p, d, done, t) VALUES(?,?,?,?,?,?,?) ' +
-    'ON CONFLICT(user_id, lib_root, track_id) DO UPDATE SET p=excluded.p, d=excluded.d, done=excluded.done, t=excluded.t ' +
+  const up = db.prepare('INSERT INTO user_progress(user_id, lib_root, track_id, p, d, done, t, deleted) VALUES(?,?,?,?,?,?,?,0) ' +
+    'ON CONFLICT(user_id, lib_root, track_id) DO UPDATE SET p=excluded.p, d=excluded.d, done=excluded.done, deleted=0, t=excluded.t ' +
     'WHERE excluded.t >= user_progress.t');
-  const del = db.prepare('DELETE FROM user_progress WHERE user_id = ? AND lib_root = ? AND track_id = ?');
+  /* 删除不直接删行：留下 deleted=1 的墓碑（t = 删除时刻），
+     - 只覆盖 t 不晚于它的记录：别的端之后新听的进度不会被旧墓碑冲掉
+     - 之后到达的旧进度上报（t 更小）会被 WHERE 挡住，不会把删掉的记录写回来 */
+  const down = db.prepare('INSERT INTO user_progress(user_id, lib_root, track_id, p, d, done, t, deleted) VALUES(?,?,?,0,0,0,?,1) ' +
+    'ON CONFLICT(user_id, lib_root, track_id) DO UPDATE SET p=0, d=0, done=0, deleted=1, t=excluded.t ' +
+    'WHERE excluded.t >= user_progress.t');
   let n = 0;
   Object.keys(patch).slice(0, META_LIMIT.progress).forEach(function (id) {
     const b = patch[id];
     if (!id) return;
-    if (b === null) { del.run(u, key, String(id)); n++; return; }
+    if (isProgressTombstone(b)) { down.run(u, key, String(id), tombTime(b)); n++; return; }
     if (!b) return;
     up.run(u, key, String(id), Number(b.p) || 0, Number(b.d) || 0, b.done ? 1 : 0, Number(b.t) || 0);
     n++;
@@ -945,7 +979,7 @@ function metaSnapshot(db, root, uid) {
   const u = metaUid(db, uid);
   if (!key) {
     return {
-      v: META_VERSION, root: r, cats: [], albumMeta: {}, progress: {}, durations: {},
+      v: META_VERSION, root: r, cats: [], albumMeta: {}, progress: {}, progressDeleted: {}, durations: {},
       dirCatDropped: [], catsManual: false, queue: { tracks: [], position: 0 }, prefs: {}
     };
   }
@@ -955,6 +989,7 @@ function metaSnapshot(db, root, uid) {
     cats: catsList(db, r),
     albumMeta: albumMetaMap(db, r),
     progress: userProgressMap(db, u, r),
+    progressDeleted: userProgressDeleted(db, u, r),
     durations: durationMap(db, r),
     dirCatDropped: droppedDirCats(db, r),
     catsManual: manualCatOrder(db, r),
@@ -1202,7 +1237,7 @@ module.exports = {
   durationMap, durationUpsert,
   droppedDirCats, setDroppedDirCats,
   userLastTrack, setUserLastTrack, clearUserLastTrack,
-  userProgressMap, userProgressWrite,
+  userProgressMap, userProgressDeleted, userProgressWrite,
   userQueueGet, userQueueSet,
   userPrefsGet, userPrefsWrite,
   clearUserData, migrateProgressToAdmin, metaUid,

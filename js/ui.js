@@ -2683,9 +2683,11 @@
       if (!s || s === '直播中' || s === '暂无节目单' || /^暂无节目单/.test(s)) return '暂无节目单';
       return s;
     }
-    function meDelBtn(kind, id) {
-      return '<button type="button" class="mh-del" data-mh-del="' + kind + '" data-id="' + esc(String(id || '')) + '"' +
-        ' title="删除播放记录" aria-label="删除播放记录">' + icon('trash') + '</button>';
+    function meDelBtn(kind, id, off) {
+      const tip = off ? '正在播放，暂不能移除' : '删除播放记录';
+      return '<button type="button" class="mh-del' + (off ? ' is-off' : '') + '" data-mh-del="' + kind + '" data-id="' + esc(String(id || '')) + '"' +
+        (off ? ' disabled aria-disabled="true"' : '') +
+        ' title="' + tip + '" aria-label="' + tip + '">' + icon('trash') + '</button>';
     }
     function mhRadioRow(r) {
       const id = String(r && r.id || '');
@@ -2696,13 +2698,17 @@
         ? '<img class="mh-img" loading="lazy" decoding="async" src="' + esc(src) + '" alt="">'
         : '<span class="mh-char' + (title.length > 2 ? ' word' : '') + '">' + esc(meInitial(title)) + '</span>';
       const time = meDateTime(r && r.t);
-      return '<div class="mh-row" data-mh-radio="' + esc(id) + '" role="button" tabindex="0">' +
-        '<span class="mh-thumb mh-radio-thumb"><span class="mh-badge">广播</span>' + art + '</span>' +
-        '<div class="mh-meta">' +
-          '<div class="mh-title" title="' + esc(title) + '">' + esc(title) + '</div>' +
-          '<div class="mh-sub">收听节目《' + esc(meRadioProgram(r)) + '》</div>' +
-          '<div class="mh-line"><span class="mh-time">收听时间：' + esc(time || '—') + '</span></div>' +
-        '</div>' +
+      const prog = meRadioProgram(r);
+      const progLine = prog === '暂无节目单' ? prog : '收听节目《' + prog + '》';
+      return '<div class="mh-row">' +
+        '<button type="button" class="mh-main" data-mh-radio="' + esc(id) + '">' +
+          '<span class="mh-thumb mh-radio-thumb"><span class="mh-badge">广播</span>' + art + '</span>' +
+          '<span class="mh-meta">' +
+            '<span class="mh-title" title="' + esc(title) + '">' + esc(title) + '</span>' +
+            '<span class="mh-sub">' + esc(progLine) + '</span>' +
+            '<span class="mh-line"><span class="mh-time">收听时间：' + esc(time || '—') + '</span></span>' +
+          '</span>' +
+        '</button>' +
         meDelBtn('radio', id) +
       '</div>';
     }
@@ -2725,18 +2731,21 @@
       const pct = done ? 100 : (dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : 0);
       const timeTxt = dur > 0 ? fmtT(done ? dur : pos) + '/' + fmtT(dur) : (pos > 0 ? fmtT(pos) : '');
       const pctTxt = done ? '已听完' : (pct > 0 ? '已听' + pct + '%' : '');
-      return '<div class="mh-row" data-mh-track="' + esc(String(t.id)) + '"' + (alb ? '' : ' data-album="' + esc(String(t.albumId || '')) + '"') +
-          ' role="button" tabindex="0">' +
-        '<span class="mh-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
-        '<div class="mh-meta">' +
-          '<div class="mh-title" title="' + esc(mainTitle) + '">' + esc(mainTitle) + '</div>' +
-          '<div class="mh-sub"' + (subTitle ? ' title="' + esc(subTitle) + '"' : '') + '>' + esc(subTitle) + '</div>' +
-          '<div class="mh-line">' +
-            (timeTxt ? '<span class="mh-time">' + icon('clock') + '<span>' + esc(timeTxt) + '</span></span>' : '') +
-            (pctTxt ? '<span class="mh-pct">' + esc(pctTxt) + '</span>' : '') +
-          '</div>' +
-        '</div>' +
-        meDelBtn('track', t.id) +
+      /* 正在播放的这一集不给删：播放器每几秒会把进度写回来，删了也会马上复活 */
+      const isCur = !!(P.current && P.current.id === t.id);
+      return '<div class="mh-row">' +
+        '<button type="button" class="mh-main" data-mh-track="' + esc(String(t.id)) + '"' + (alb ? '' : ' data-album="' + esc(String(t.albumId || '')) + '"') + '>' +
+          '<span class="mh-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
+          '<span class="mh-meta">' +
+            '<span class="mh-title" title="' + esc(mainTitle) + '">' + esc(mainTitle) + '</span>' +
+            '<span class="mh-sub"' + (subTitle ? ' title="' + esc(subTitle) + '"' : '') + '>' + esc(subTitle) + '</span>' +
+            '<span class="mh-line">' +
+              (timeTxt ? '<span class="mh-time">' + icon('clock') + '<span>' + esc(timeTxt) + '</span></span>' : '') +
+              (pctTxt ? '<span class="mh-pct">' + esc(pctTxt) + '</span>' : '') +
+            '</span>' +
+          '</span>' +
+        '</button>' +
+        meDelBtn('track', t.id, isCur) +
       '</div>';
     }
     /* 播放历史：电台最近收听 + 本机播放进度按时间倒序合并，按自然日分组 */
@@ -2873,6 +2882,7 @@
       if (delBtn) {
         e.preventDefault();
         e.stopPropagation();
+        if (delBtn.disabled) return;
         const kind = delBtn.dataset.mhDel;
         const id = String(delBtn.dataset.id || '');
         if (kind === 'radio') FM.ytradio.removeRecent(id);
@@ -2884,17 +2894,19 @@
       if (clearBtn) {
         e.preventDefault();
         e.stopPropagation();
+        /* 正在播放的那一集保留：播放器每几秒会把进度写回来，清掉也只会马上复活 */
+        const curId = (P.current && P.current.id && L.progressOf(P.current.id)) ? P.current.id : '';
         confirmModal({
           title: '清空播放历史？',
           message: '电台收听记录和有声书 / 影视的播放进度都会一并清除。',
-          note: '此操作不可撤销。',
+          note: curId ? '正在播放的节目会保留在历史里，此操作不可撤销。' : '此操作不可撤销。',
           danger: true, okText: '清空'
         }).then(function (ok) {
           if (!ok || !wrap.isConnected) return;
-          L.clearProgress();
+          L.clearProgress(curId);
           FM.ytradio.clearRecent();
           paintPanel();
-          toast('已清空播放历史');
+          toast(curId ? '已清空播放历史（正在播放的节目保留）' : '已清空播放历史');
         });
         return;
       }
@@ -3987,9 +3999,9 @@
       '<div class="page-sub">' + entries.length + ' 条' +
         (mixed ? ' · 当前库 ' + activeEntries.length + ' 条' : '') + '</div></div></div>' +
       (entries.length ? '<div class="hist-list">' + entries.map(function (e) {
-        if (!e.foreign) return flatTrack(e.track, { noIdx: true });
+        if (!e.foreign) return flatTrack(e.track);
         const alb = e.model.album(e.track.albumId);
-        return flatTrack(e.track, { noIdx: true, libId: e.libId, foreign: true, libName: e.libName, albumTitle: alb ? alb.title : '', album: alb });
+        return flatTrack(e.track, { libId: e.libId, foreign: true, libName: e.libName, albumTitle: alb ? alb.title : '', album: alb });
       }).join('') + '</div>'
         : '<div class="empty"><div class="empty-art">' + icon('heart') + '</div><h3>还没有收藏的声音</h3><p>在播放页点心形，收藏的内容会出现在这里。</p></div>');
     return wrap;
@@ -4956,7 +4968,7 @@
     const playing = !foreign && P.current && P.current.id === t.id;
     const pct = p && dur ? Math.min(100, Math.round((p.p || 0) / dur * 100)) : 0;
     const albumTitle = o.albumTitle || (alb ? alb.title : '');
-    let cover = o.cover || (alb && alb.cover) || '';
+    let cover = (alb && alb.cover) || '';
     if (!cover && alb && foreign && FM.covers && o.libId) cover = FM.covers.forAlbum(alb, o.libId) || '';
     const seedStyle = (alb && alb.seed != null) ? ' style="' + U.coverVars(alb.seed) + '"' : '';
     const initial = U.initials(albumTitle || t.title || '', true);

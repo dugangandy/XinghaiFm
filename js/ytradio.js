@@ -492,14 +492,15 @@
       const next = list.filter(function (r) { return String(r && r.id) !== key; });
       if (next.length === list.length) return false;
       FM.store.write('radioRecent', next);
-      FM.store.touch('radioRecent');
+      /* 立即落盘：删除是用户明确动作，不能等 1.5 秒定时 flush 时进程被杀就白删 */
+      try { FM.store.flush(); } catch (e) {}
       return true;
     } catch (e) { return false; }
   }
   function clearRecent() {
     try {
       FM.store.write('radioRecent', []);
-      FM.store.touch('radioRecent');
+      try { FM.store.flush(); } catch (e) {}
     } catch (e) {}
   }
 

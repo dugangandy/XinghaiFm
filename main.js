@@ -496,18 +496,24 @@ async function statOrNull(file) {
 }
 function stampOf(st) { return st ? st.mtimeMs + ':' + st.size : '0'; }
 
-/* 进度按时间戳逐条合并：谁更新听谁的，不会把手机刚听的记录冲掉 */
+/* 进度按时间戳逐条合并：谁更新听谁的，不会把手机刚听的记录冲掉。
+   删除墓碑 { del: true, t } 只删不晚于删除时刻的记录，别端之后新听的保留；
+   null 是旧协议的墓碑，按无条件删除处理。导出的文件里不保留墓碑本身。 */
 function mergeMeta(cur, incoming) {
   const out = Object.assign({}, incoming || {});
   const a = (cur && cur.progress) || {};
   const b = out.progress || {};
-  const merged = Object.assign({}, a, b);
-  Object.keys(b).forEach(function (k) { if (b[k] === null) delete merged[k]; });
-  Object.keys(a).forEach(function (k) {
-    if (b[k] === null) return;
-    const x = a[k];
+  const merged = Object.assign({}, a);
+  Object.keys(b).forEach(function (k) {
     const y = b[k];
-    if (!y || (Number(y.t) || 0) < (Number(x.t) || 0)) merged[k] = x;
+    const x = a[k];
+    if (y === null || (y && y.del)) {
+      const dt = y === null ? Infinity : (Number(y.t) || 0);
+      if (!x || (Number(x.t) || 0) <= dt) delete merged[k];
+      return;
+    }
+    if (!y) return;
+    if (!x || (Number(y.t) || 0) >= (Number(x.t) || 0)) merged[k] = y;
   });
   out.progress = merged;
   out.updatedAt = Date.now();

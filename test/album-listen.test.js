@@ -16,9 +16,9 @@ function rowsOf(db, uid, libRoot, limit) {
   return DB.albumListenTop(db, uid, libRoot, limit);
 }
 
-test('schema：v9 建出 album_listen 表', () => {
+test('schema：v10 建出 album_listen 表', () => {
   const db = fresh();
-  assert.equal(DB.SCHEMA_VERSION, 9);
+  assert.equal(DB.SCHEMA_VERSION, 10);
   const t = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='album_listen'").get();
   assert.ok(t, 'album_listen 表应存在');
   /* 主键是 (user_id, lib_root, album_id)：按库过滤正好命中前缀 */

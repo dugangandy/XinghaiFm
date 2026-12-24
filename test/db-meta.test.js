@@ -264,7 +264,7 @@ test('metaSnapshot：整份读回带版本号，空库路径返回空结构', ()
 
   /* 没有库路径时给一份合法的空快照，别返回 undefined 让前端炸 */
   assert.deepEqual(DB.metaSnapshot(db, ''), {
-    v: DB.META_VERSION, root: '', cats: [], albumMeta: {}, progress: {}, durations: {},
+    v: DB.META_VERSION, root: '', cats: [], albumMeta: {}, progress: {}, progressDeleted: {}, durations: {},
     dirCatDropped: [], catsManual: false, queue: { tracks: [], position: 0 }, prefs: {}
   });
 });
@@ -438,4 +438,62 @@ test('删用户时清掉他的进度 / 队列 / 偏好', () => {
   assert.deepEqual(DB.userProgressMap(db, u, ROOT), {});
   assert.deepEqual(DB.userQueueGet(db, u, ROOT), { tracks: [], position: 0 });
   assert.deepEqual(DB.userPrefsGet(db, u), {});
+});
+
+test('进度删除墓碑：带时刻只删更旧记录，快照单独回传 progressDeleted', () => {
+  const db = fresh();
+  DB.metaApply(db, ROOT, {
+    progress: { t1: { p: 10, d: 100, t: 100 }, t2: { p: 20, d: 100, t: 100 } }
+  }, 'u_a');
+  /* 删除 t1（删除时刻 150）：t1 消失，墓碑单独进 progressDeleted，不出现在 progress */
+  DB.metaApply(db, ROOT, { progress: { t1: { del: true, t: 150 } } }, 'u_a');
+  assert.deepEqual(DB.userProgressMap(db, 'u_a', ROOT), { t2: { p: 20, d: 100, done: false, t: 100 } });
+  assert.deepEqual(DB.userProgressDeleted(db, 'u_a', ROOT), { t1: 150 });
+  const snap = DB.metaSnapshot(db, ROOT, 'u_a');
+  assert.deepEqual(snap.progressDeleted, { t1: 150 });
+  assert.equal(snap.progress.t1, undefined);
+
+  /* 晚到的旧进度（t < 墓碑时刻）不能把删掉的记录写回来 */
+  DB.metaApply(db, ROOT, { progress: { t1: { p: 90, d: 100, t: 120 } } }, 'u_a');
+  assert.equal(DB.userProgressMap(db, 'u_a', ROOT).t1, undefined);
+  assert.deepEqual(DB.userProgressDeleted(db, 'u_a', ROOT), { t1: 150 });
+
+  /* 删除之后重新听（t > 墓碑时刻）：恢复成正常进度，墓碑随之清掉 */
+  DB.metaApply(db, ROOT, { progress: { t1: { p: 5, d: 100, t: 200 } } }, 'u_a');
+  assert.equal(DB.userProgressMap(db, 'u_a', ROOT).t1.p, 5);
+  assert.equal(DB.userProgressDeleted(db, 'u_a', ROOT).t1, undefined);
+
+  /* 旧墓碑（t=50）删不掉之后新听的 t2（t=100） */
+  DB.metaApply(db, ROOT, { progress: { t2: { del: true, t: 50 } } }, 'u_a');
+  assert.equal(DB.userProgressMap(db, 'u_a', ROOT).t2.p, 20);
+  assert.equal(DB.userProgressDeleted(db, 'u_a', ROOT).t2, undefined);
+
+  /* 旧协议的 null 墓碑仍然无条件删除（兼容旧版客户端） */
+  DB.metaApply(db, ROOT, { progress: { t2: null } }, 'u_a');
+  assert.deepEqual(DB.userProgressMap(db, 'u_a', ROOT), { t1: { p: 5, d: 100, done: false, t: 200 } });
+  assert.equal(DB.userProgressDeleted(db, 'u_a', ROOT).t2 > 0, true);
+});
+
+test('v10 补列：老库 user_progress 自动补 deleted 列，历史进度仍可读', () => {
+  const db = fresh();
+  const key = DB.libRootKey(ROOT);
+  /* 造一个没有 deleted 列的老表结构 */
+  db.exec('DROP TABLE user_progress');
+  db.exec('CREATE TABLE user_progress (user_id TEXT NOT NULL, lib_root TEXT NOT NULL, track_id TEXT NOT NULL, p REAL NOT NULL DEFAULT 0, d REAL NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, lib_root, track_id))');
+  db.prepare('INSERT INTO user_progress(user_id, lib_root, track_id, p, d, done, t) VALUES(?,?,?,?,?,?,?)')
+    .run(DB.ADMIN_ID, key, 't1', 42, 100, 0, 7);
+  DB.ensureSchema(db);
+  const cols = db.prepare('PRAGMA table_info(user_progress)').all().map(function (c) { return c.name; });
+  assert.ok(cols.indexOf('deleted') >= 0, '应补上 deleted 列');
+  assert.equal(DB.userProgressMap(db, DB.ADMIN_ID, ROOT).t1.p, 42);
+  assert.deepEqual(DB.userProgressDeleted(db, DB.ADMIN_ID, ROOT), {});
+});
+
+test('旧 progress 表删除也按时间戳：墓碑不删更新的进度', () => {
+  const db = fresh();
+  DB.progressUpsert(db, ROOT, { t1: { p: 50, d: 100, t: 500 }, t2: { p: 30, d: 100, t: 300 } });
+  DB.progressUpsert(db, ROOT, { t1: { del: true, t: 400 }, t2: { del: true, t: 400 } });
+  const map = DB.progressMap(db, ROOT);
+  assert.equal(map.t1.p, 50, 't=500 比墓碑新，不该被 t=400 的墓碑删掉');
+  assert.equal(map.t2, undefined, 't=300 比墓碑旧，应被删掉');
 });

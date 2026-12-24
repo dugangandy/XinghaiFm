@@ -1174,7 +1174,8 @@
     /* 上报由 player.saveProgress 按 10 秒 / 强制点触发，这里只落本地缓存 */
   }
 
-  /* 删除历史记录（同步走 null 条目通知数据库删掉这一行，避免刷新后从服务端又回来） */
+  /* 删除历史记录（同步推 { del: true, t } 墓碑：带删除时刻，数据库与其他端只删
+     不晚于这个时刻的记录，之后重新听过的进度不会被误删） */
   function removeProgress(trackId) {
     const id = String(trackId || '');
     if (!id) return false;
@@ -1184,16 +1185,19 @@
     db.setProgress(all);
     db.touch('progress');
     const one = {};
-    one[id] = null;
+    one[id] = { del: true, t: Date.now() };
     pushMeta({ progress: one });
     return true;
   }
-  function clearProgress() {
+  /* keepId：正在播放的那一集保留（播放器每几秒就会把它的进度写回来，删了也会马上复活） */
+  function clearProgress(keepId) {
+    const keep = String(keepId || '');
     const all = db.progress();
-    const keys = Object.keys(all);
+    const keys = Object.keys(all).filter(function (id) { return id !== keep; });
     if (!keys.length) return 0;
+    const now = Date.now();
     const one = {};
-    keys.forEach(function (id) { delete all[id]; one[id] = null; });
+    keys.forEach(function (id) { delete all[id]; one[id] = { del: true, t: now }; });
     db.setProgress(all);
     db.touch('progress');
     pushMeta({ progress: one });
