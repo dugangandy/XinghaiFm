@@ -841,7 +841,7 @@
       track: function (tid) { return trackMap2.get(tid) || null; },
       albumTracks: function (aid) { return (byAlbum2.get(aid) || []).slice(); },
       cats: function () { return catsList.slice(); },
-      albumStat: function (album) { return statOf(byAlbum2.get(album.id) || [], db.progress()); },
+      albumStat: function (album) { return statOf(byAlbum2.get(album.id) || [], progressForLib(id)); },
       progressOf: progressOf
     };
   }
@@ -1153,55 +1153,181 @@
   }
 
   /* ── 进度 ── */
-  function progressOf(trackId) {
+  /* trackId 只在库内唯一（由库内相对路径派生，两库同路径会撞名），而进度是跨库共存的。
+     本地进度用「libId\u0001trackId」复合键存：同名两库的曲目各存各的，不再互相覆盖。
+     · 读取 / 写入默认作用于活动库（lib === undefined → 当前 libId），与播放器/界面既有调用一致；
+     · 老数据是裸 trackId（无分隔符），读时兜底、写时顺手迁移到复合键；
+     · 上报走 meta 通道时仍是裸 trackId（服务端按 lib_root 分库），见 fs.pushProgress / syncProgressLib。 */
+  const PROG_SEP = '\u0001';
+  function pkey(lib, trackId) { return lib ? lib + PROG_SEP + trackId : String(trackId); }
+  function parsePKey(k) {
+    const s = String(k || '');
+    const i = s.indexOf(PROG_SEP);
+    return i < 0 ? { libId: '', trackId: s } : { libId: s.slice(0, i), trackId: s.slice(i + 1) };
+  }
+
+  function progressOf(trackId, lib) {
+    const id = String(trackId || '');
+    if (!id) return null;
     const all = db.progress();
-    return all[trackId] || null;
+    const l = lib === undefined ? libId : lib;
+    if (l) { const k = pkey(l, id); if (all[k]) return all[k]; }
+    /* 老数据 / 未迁移：裸键兜底 */
+    return all[id] || null;
   }
 
   /* at：可选的外部时间戳（原生进度回传带过来的落盘时刻）。不传则用当前时间；
-     调用方拿它跟本地已有记录比新旧，旧的原生进度不会盖掉刚写在本地的新进度 */
-  function setProgress(trackId, pos, dur, done, at) {
+     调用方拿它跟本地已有记录比新旧，旧的原生进度不会盖掉刚写在本地的新进度。
+     lib：可选，默认活动库（播放 / 标记都发生在活动库下的曲目上）。 */
+  function setProgress(trackId, pos, dur, done, at, lib) {
+    const id = String(trackId || '');
+    if (!id) return;
+    const l = lib === undefined ? libId : lib;
+    const k = pkey(l, id);
     const all = db.progress();
-    const rec = all[trackId] || {};
+    const rec = all[k] || (all[id] ? Object.assign({}, all[id]) : {});
     rec.p = Math.max(0, pos || 0);
     rec.d = dur || rec.d || 0;
     rec.t = Number(at) || Date.now();
     if (done) rec.done = true;
     if (!done && rec.done) delete rec.done;
-    all[trackId] = rec;
+    all[k] = rec;
+    if (k !== id && all[id]) delete all[id];   /* 迁移掉同名裸键，避免历史出现重复行 */
     db.setProgress(all);
     db.touch('progress');
     /* 上报由 player.saveProgress 按 10 秒 / 强制点触发，这里只落本地缓存 */
   }
 
   /* 删除历史记录（同步推 { del: true, t } 墓碑：带删除时刻，数据库与其他端只删
-     不晚于这个时刻的记录，之后重新听过的进度不会被误删） */
-  function removeProgress(trackId) {
+     不晚于这个时刻的记录，之后重新听过的进度不会被误删）。
+     lib 默认活动库；删除别的库的历史行时显式传入该库，墓碑推到那个库。 */
+  function removeProgress(trackId, lib) {
     const id = String(trackId || '');
     if (!id) return false;
+    const l = lib === undefined ? libId : lib;
     const all = db.progress();
-    if (!all[id]) return false;
-    delete all[id];
+    let had = false;
+    if (l) { const k = pkey(l, id); if (all[k]) { delete all[k]; had = true; } }
+    if (all[id]) { delete all[id]; had = true; }   /* 顺带清掉同名裸键 / 无库归属的老数据 */
+    if (!had) return false;
     db.setProgress(all);
     db.touch('progress');
     const one = {};
     one[id] = { del: true, t: Date.now() };
-    pushMeta({ progress: one });
+    if (l && l !== libId) syncProgressLib(l, one);
+    else pushMeta({ progress: one });
     return true;
   }
   /* keepId：正在播放的那一集保留（播放器每几秒就会把它的进度写回来，删了也会马上复活） */
-  function clearProgress(keepId) {
-    const keep = String(keepId || '');
+  function clearProgress(keepId, keepLib) {
+    const keepIdS = String(keepId || '');
+    const keepK = keepIdS ? pkey(keepLib === undefined ? libId : keepLib, keepIdS) : '';
     const all = db.progress();
-    const keys = Object.keys(all).filter(function (id) { return id !== keep; });
+    const keys = Object.keys(all).filter(function (id) { return all[id] && id !== keepK && id !== keepIdS; });
     if (!keys.length) return 0;
     const now = Date.now();
-    const one = {};
-    keys.forEach(function (id) { delete all[id]; one[id] = { del: true, t: now }; });
+    const byLib = {};             /* libId → { trackId: 墓碑 }，按库分组上报 */
+    keys.forEach(function (k) {
+      const p = parsePKey(k);
+      const l = p.libId || libId;  /* 裸键老数据归到活动库 */
+      delete all[k];
+      (byLib[l] || (byLib[l] = {}))[p.trackId] = { del: true, t: now };
+    });
     db.setProgress(all);
     db.touch('progress');
-    pushMeta({ progress: one });
+    Object.keys(byLib).forEach(function (l) {
+      if (l === libId) pushMeta({ progress: byLib[l] });
+      else syncProgressLib(l, byLib[l]);
+    });
     return keys.length;
+  }
+
+  /* 针对某个库（默认活动库）的裸键进度视图：{ trackId: rec }，给「专辑已听统计 / 继续收听 / 最近播放」
+     这类只关心单库曲目的地方用（把复合键拆回 trackId）。裸键老数据一并带上，逻辑上任何库都可见。 */
+  function progressForLib(lib) {
+    const target = lib === undefined ? libId : lib;
+    const all = db.progress();
+    const out = {};
+    Object.keys(all).forEach(function (k) {
+      const rec = all[k];
+      if (!rec) return;
+      const i = k.indexOf(PROG_SEP);
+      if (i < 0) { out[k] = rec; return; }
+      if (k.slice(0, i) === target) out[k.slice(i + 1)] = rec;
+    });
+    return out;
+  }
+
+  /* 跨库把某库的一批 trackId 解析成曲目对象：活动库优先用内存模型，其它库读 index:<libId> 缓存。
+     返回 Map(trackId → { track, album })，查不到的 id 不在结果里；每个库只扫一遍曲目表。 */
+  function resolveForLib(lib, want) {
+    const res = new Map();
+    if (!want || !want.size) return res;
+    /* 活动库有内存模型就直接用（含封面 / 标题整理）；否则回落到该库索引缓存 */
+    if (lib === libId && trackMap.size) {
+      want.forEach(function (tid) {
+        const t = trackMap.get(tid);
+        if (t) res.set(tid, { track: t, album: albumMap.get(t.albumId) || null });
+      });
+      return res;
+    }
+    const cached = lib ? db.index(lib) : null;
+    if (!cached || !Array.isArray(cached.tracks)) return res;
+    /* 别库专辑名以用户整理过的 albumMeta 为准（与快照 / 跨库搜索同一口径），没整理过才用索引原名 */
+    const metas = db.albumMeta();
+    const root = String(cached.root || cached.rootName || '');
+    const amap = new Map();
+    indexAlbums(cached).forEach(function (a) {
+      const m = root ? metas[root + '|' + a.id] : null;
+      amap.set(a.id, (m && m.title) ? Object.assign({}, a, { title: m.title }) : a);
+    });
+    const rows = cached.tracks;
+    for (let j = 0; j < rows.length && res.size < want.size; j++) {
+      const tid = String(rows[j][0]);
+      if (!want.has(tid) || res.has(tid)) continue;
+      const t = rowTrack(rows[j], cached);
+      res.set(tid, { track: t, album: amap.get(t.albumId) || null });
+    }
+    return res;
+  }
+
+  /* 全部库的播放进度（跨库），供「我的-历史」用。每条：{ key, libId, trackId, rec, track, album }。
+     复合键按 libId 分组、裸键老数据先按活动库再逐个库尝试还原；解析不到曲目的条目丢弃。 */
+  function progressEntries() {
+    const all = db.progress();
+    const keys = Object.keys(all).filter(function (k) { return all[k]; });
+    const groups = new Map();     /* libId（'' 表示裸键老数据）→ Set(trackId) */
+    keys.forEach(function (k) {
+      const p = parsePKey(k);
+      let g = groups.get(p.libId);
+      if (!g) { g = new Set(); groups.set(p.libId, g); }
+      g.add(p.trackId);
+    });
+    const resolved = new Map();   /* 存储键 → { track, album, libId } */
+    groups.forEach(function (want, lib) {
+      if (lib !== '') {
+        resolveForLib(lib, want).forEach(function (v, tid) {
+          resolved.set(pkey(lib, tid), { track: v.track, album: v.album, libId: lib });
+        });
+        return;
+      }
+      /* 裸键老数据：活动库优先，其余库按顺序尝试 */
+      const remain = new Set(want);
+      const order = [libId].concat(((FM.fs && FM.fs.libs) ? (FM.fs.libs() || []) : []).map(function (l) { return l && l.id; }).filter(function (id) { return id && id !== libId; }));
+      for (let i = 0; i < order.length && remain.size; i++) {
+        resolveForLib(order[i], remain).forEach(function (v, tid) {
+          resolved.set(tid, { track: v.track, album: v.album, libId: order[i] });
+          remain.delete(tid);
+        });
+      }
+    });
+    const out = [];
+    keys.forEach(function (k) {
+      const r = resolved.get(k);
+      if (!r) return;
+      out.push({ key: k, libId: r.libId, trackId: parsePKey(k).trackId, rec: all[k], track: r.track, album: r.album });
+    });
+    return out;
   }
 
   function statOf(list, all) {
@@ -1221,7 +1347,7 @@
     return { count: list.length, dur, pos, pct, doneCount, started, lastAt };
   }
   function albumStat(album) {
-    return statOf(byAlbum.get(album.id) || [], db.progress());
+    return statOf(byAlbum.get(album.id) || [], progressForLib(libId));
   }
 
   function recomputeAlbum(albumId) {
@@ -1254,6 +1380,11 @@
      桌面本地库走 IPC、网页和手机走 HTTP，纯网页本地目录没有后端就直接忽略。 */
   function pushMeta(patch) {
     if (FM.fs && FM.fs.pushMeta) FM.fs.pushMeta(patch);
+  }
+  /* 把别的库的进度墓碑推到那个库（本地已改好）。走 fs 的跨库通道；没有就退回活动库通道兜底 */
+  function syncProgressLib(lib, map) {
+    if (FM.fs && FM.fs.syncProgressLib) FM.fs.syncProgressLib(lib, map);
+    else pushMeta({ progress: map });
   }
   function albumPatch(key, meta) {
     const o = {};
@@ -1293,7 +1424,7 @@
 
   function stats() {
     let dur = 0, size = 0, done = 0, posSum = 0;
-    const all = db.progress();
+    const all = progressForLib(libId);
     albums.forEach(function (a) { size += a.size || 0; });
     tracks.forEach(function (t) {
       const p = all[t.id];
@@ -1482,6 +1613,7 @@
     search, searchAll, invalidateSearch,
     stats,
     progressOf, setProgress, removeProgress, clearProgress, albumStat,
+    progressForLib, progressEntries,
     setMeta, recomputeAlbum, refreshMeta, applyFavs, applyTrackFavs, catCount,
     cats, addCat, updateCat, removeCat, reorderCats, migrateCats, repairCats,
     catsOf: id => db.catsFor(id) || [],

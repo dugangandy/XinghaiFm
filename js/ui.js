@@ -2647,6 +2647,7 @@
       '</div>';
 
     const panelEl = wrap.querySelector('[data-mpanel]');
+    let histForeignLibs = [];     /* 本次历史里出现的「别库」id，用于按需加载封面索引后补一次重绘 */
     let followsLoading = false;
     let followsTried = false;
     const followsResolved = {};
@@ -2683,9 +2684,10 @@
       if (!s || s === '直播中' || s === '暂无节目单' || /^暂无节目单/.test(s)) return '暂无节目单';
       return s;
     }
-    function meDelBtn(kind, id, off) {
+    function meDelBtn(kind, id, off, lib) {
       const tip = off ? '正在播放，暂不能移除' : '删除播放记录';
       return '<button type="button" class="mh-del' + (off ? ' is-off' : '') + '" data-mh-del="' + kind + '" data-id="' + esc(String(id || '')) + '"' +
+        (lib ? ' data-lib="' + esc(String(lib)) + '"' : '') +
         (off ? ' disabled aria-disabled="true"' : '') +
         ' title="' + tip + '" aria-label="' + tip + '">' + icon('trash') + '</button>';
     }
@@ -2712,10 +2714,18 @@
         meDelBtn('radio', id) +
       '</div>';
     }
-    /* 有声书 / 影视历史行：专辑名、节目名、时间进度 + 已听百分比 */
-    function mhTrackRow(t, p) {
-      const alb = L.album(t.albumId);
-      const cover = (alb && alb.cover) || '';
+    /* 有声书 / 影视历史行：专辑名、节目名、时间进度 + 已听百分比。
+       it.album / it.libId 由 meHistoryGroups 跨库还原带过来；别的库的曲目拿不到活动库内存专辑，
+       用 libId 现查封面，点播放 / 删除时也靠它定位到那个库。 */
+    function mhTrackRow(it) {
+      const t = it.track, p = it.prog;
+      const alb = it.album || L.album(t.albumId);
+      const libId = it.libId || '';
+      const foreign = !!(libId && libId !== L.libId);
+      let cover = (alb && alb.cover) || '';
+      if (!cover && foreign && alb && FM.covers && FM.covers.forAlbum) {
+        try { cover = FM.covers.forAlbum(alb, libId) || ''; } catch (e) {}
+      }
       const seedStyle = (alb && alb.seed != null) ? ' style="' + U.coverVars(alb.seed) + '"' : '';
       const mainTitle = (alb && alb.title) || t.title || '未知专辑';
       const subTitle = alb ? (t.title && t.title !== mainTitle ? t.title : '') : (t.kind === 'video' ? '视频' : '');
@@ -2734,7 +2744,7 @@
       /* 正在播放的这一集不给删：播放器每几秒会把进度写回来，删了也会马上复活 */
       const isCur = !!(P.current && P.current.id === t.id);
       return '<div class="mh-row">' +
-        '<button type="button" class="mh-main" data-mh-track="' + esc(String(t.id)) + '"' + (alb ? '' : ' data-album="' + esc(String(t.albumId || '')) + '"') + '>' +
+        '<button type="button" class="mh-main" data-mh-track="' + esc(String(t.id)) + '"' + (alb ? '' : ' data-album="' + esc(String(t.albumId || '')) + '"') + (foreign ? ' data-lib="' + esc(String(libId)) + '"' : '') + '>' +
           '<span class="mh-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
           '<span class="mh-meta">' +
             '<span class="mh-title" title="' + esc(mainTitle) + '">' + esc(mainTitle) + '</span>' +
@@ -2745,18 +2755,18 @@
             '</span>' +
           '</span>' +
         '</button>' +
-        meDelBtn('track', t.id, isCur) +
+        meDelBtn('track', t.id, isCur, foreign ? libId : '') +
       '</div>';
     }
     /* 播放历史：电台最近收听 + 本机播放进度按时间倒序合并，按自然日分组 */
     function meHistoryGroups() {
       const items = [];
-      const all = FM.db.progress();
-      Object.keys(all).forEach(function (id) {
-        const p = all[id];
-        const t = L.track(id);
-        if (!t || !p) return;
-        items.push({ kind: 'track', at: Number(p.t) || 0, track: t, prog: p });
+      /* progress 现按「libId\ttrackId」复合键跨库分开存，progressEntries 会把每条还原成所属库的
+         曲目对象；同名两库的曲目各自成条，不再合并 / 丢行。 */
+      (L.progressEntries ? L.progressEntries() : []).forEach(function (e) {
+        const p = e.rec;
+        if (!p || !e.track) return;
+        items.push({ kind: 'track', at: Number(p.t) || 0, track: e.track, album: e.album, libId: e.libId || '', prog: p });
       });
       (FM.ytradio.recent() || []).forEach(function (r) {
         if (!r || !r.id) return;
@@ -2765,11 +2775,14 @@
       items.sort(function (a, b) { return b.at - a.at; });
       const groups = [];
       const map = {};
+      const fLibs = [];
       items.slice(0, 120).forEach(function (it) {
+        if (it.kind === 'track' && it.libId && it.libId !== L.libId && fLibs.indexOf(it.libId) < 0) fLibs.push(it.libId);
         const key = meDayKey(it.at);
         if (!map[key]) { map[key] = { key: key, label: meDayLabel(key), items: [] }; groups.push(map[key]); }
         map[key].items.push(it);
       });
+      histForeignLibs = fLibs;
       return groups;
     }
 
@@ -2784,7 +2797,7 @@
           return '<section class="mh-group">' +
             '<h3 class="mh-date">' + esc(g.label) + '</h3>' +
             g.items.map(function (it) {
-              return it.kind === 'radio' ? mhRadioRow(it.rec) : mhTrackRow(it.track, it.prog);
+              return it.kind === 'radio' ? mhRadioRow(it.rec) : mhTrackRow(it);
             }).join('') +
           '</section>';
         }).join('') + '</div>';
@@ -2873,6 +2886,21 @@
       else if (meTab === 'follows') panelEl.innerHTML = panelFollows();
       else if (meTab === 'downloads') panelEl.innerHTML = panelDownloads();
       else panelEl.innerHTML = panelFav();
+      if (meTab === 'history') ensureHistoryCovers();
+    }
+    /* 别库历史行的封面：封面索引按库按需加载，forAlbum 没加载到会返回 null（行里只剩首字渐变）。
+       渲染后拉一次该库封面索引，刚读到新东西就重绘面板；ensureLib 对已加载 / 在途 / 失败都返回 false，
+       所以重绘后不会再次触发，不会循环。 */
+    function ensureHistoryCovers() {
+      const cov = FM.covers;
+      if (!cov || !cov.ensureLib || !histForeignLibs.length) return;
+      Promise.all(histForeignLibs.map(function (lid) {
+        return cov.ensureLib(lid).catch(function () { return false; });
+      })).then(function (res) {
+        if (!res.some(Boolean)) return;
+        if (!wrap.isConnected || meTab !== 'history') return;
+        paintPanel();
+      });
     }
 
     wrap.addEventListener('click', function (e) {
@@ -2885,8 +2913,9 @@
         if (delBtn.disabled) return;
         const kind = delBtn.dataset.mhDel;
         const id = String(delBtn.dataset.id || '');
+        const lib = delBtn.dataset.lib || '';
         if (kind === 'radio') FM.ytradio.removeRecent(id);
-        else if (id) L.removeProgress(id);
+        else if (id) L.removeProgress(id, lib || undefined);   /* 别库的历史行带 data-lib，删那个库的记录 */
         paintPanel();
         return;
       }
@@ -2912,7 +2941,12 @@
       }
       const histTrack = e.target.closest('[data-mh-track]');
       if (histTrack) {
-        const t = L.track(histTrack.dataset.mhTrack);
+        const id = histTrack.dataset.mhTrack;
+        const libId = histTrack.dataset.lib;
+        /* 别的资源库的条目：先切库再播（file URL 按活动库根解析，不切库会放错文件）。
+           keepRoute 让「我的」页留在原地，切库后历史列表重新跨库解析，列表不散。 */
+        if (libId) { playTrackIn(libId, id, true, { keepRoute: true }); return; }
+        const t = L.track(id);
         if (!t) return;
         P.playTrack(t);
         if (isPhone() && t.kind !== 'video') openSheet();
@@ -5080,7 +5114,7 @@
   /* ── 列表工具 ── */
   /* 专辑的续播点：这张专辑里最近一次没听完的那集；没有就从头开始 */
   function resumeTrackOf(albumId) {
-    const all = FM.db.progress();
+    const all = L.progressForLib();
     let best = null, bestAt = 0;
     L.albumTracks(albumId).forEach(function (t) {
       const p = all[t.id];
@@ -5120,7 +5154,7 @@
   }
 
   function continueList(limit) {
-    const all = FM.db.progress();
+    const all = L.progressForLib();
     const out = [];
     Object.keys(all).forEach(function (id) {
       const p = all[id];
@@ -5137,7 +5171,7 @@
   }
 
   function recentList(limit) {
-    const all = FM.db.progress();
+    const all = L.progressForLib();
     const rows = [];
     Object.keys(all).forEach(function (id) {
       const p = all[id];

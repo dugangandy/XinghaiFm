@@ -55,7 +55,6 @@
     const libs = full ? FM.fs.libs() : [FM.fs.active()].filter(Boolean);
     if (!libs.length) return;
     const metas = FM.db.albumMeta();
-    const prog = FM.db.progress();
     const durs = FM.db.durations();
     for (let i = 0; i < libs.length; i++) {
       const lib = libs[i];
@@ -68,11 +67,14 @@
       if (own !== null) snap.cats = own;
       const prefix = root + '|';
       Object.keys(metas).forEach(function (k) { if (k.indexOf(prefix) === 0) snap.albumMeta[k] = metas[k]; });
-      /* 进度/时长按本库曲目 id 过滤；没缓存就先不传，服务端会保留文件里已有的 */
+      /* 进度按库分开存（复合键），progressForLib 取本库那份（裸键老数据会混进来），
+         再按本库曲目 id 过滤，避免把别的库的进度写进 .fm-meta.json 后被迁移污染；
+         时长不按库分（仍是全局裸 id），同样按本库曲目 id 过滤。没缓存就先不传，服务端保留已有 */
+      const pm = FM.lib.progressForLib(lib.id);
       const idx = FM.db.index(lib.id);
       if (idx && idx.tracks) {
         const set = new Set(idx.tracks.map(function (r) { return r[0]; }));
-        Object.keys(prog).forEach(function (k) { if (set.has(k)) snap.progress[k] = prog[k]; });
+        Object.keys(pm).forEach(function (k) { if (set.has(k)) snap.progress[k] = pm[k]; });
         Object.keys(durs).forEach(function (k) { if (set.has(k)) snap.durations[k] = durs[k]; });
       }
       try { await window.fmNative.saveMeta(root, JSON.stringify(snap)); } catch (e) {}

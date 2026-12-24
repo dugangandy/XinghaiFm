@@ -908,8 +908,12 @@
       let ch = 0;
       Object.keys(data.progressDeleted).forEach(function (k) {
         const dt = Number(data.progressDeleted[k]) || 0;
-        const a = prog[k];
-        if (a && (Number(a.t) || 0) <= dt) { delete prog[k]; ch++; }
+        /* 本地进度按「libId\u0001trackId」复合键存，服务端下发的是裸 trackId，换算到当前库 */
+        const ck = activeId ? activeId + '\u0001' + k : k;
+        const a = prog[ck];
+        if (a && (Number(a.t) || 0) <= dt) { delete prog[ck]; ch++; }
+        /* 顺手清掉同名裸键老数据 */
+        if (prog[k] && (Number(prog[k].t) || 0) <= dt) { delete prog[k]; ch++; }
       });
       if (ch) {
         FM.db.setProgress(prog);
@@ -930,8 +934,13 @@
           const q = pend[i][k];
           if (q && q.del && (Number(q.t) || 0) >= (Number(b.t) || 0)) return;
         }
-        const a = prog[k];
-        if (!a || (Number(b.t) || 0) > (Number(a.t) || 0)) { prog[k] = b; ch++; }
+        /* 服务端下发裸 trackId，落到当前库的复合键；裸键老数据（若有）并进来并迁走 */
+        const ck = activeId ? activeId + '\u0001' + k : k;
+        const legacy = ck !== k ? prog[k] : null;
+        let a = prog[ck];
+        if (legacy && (!a || (Number(legacy.t) || 0) > (Number(a.t) || 0))) { prog[ck] = legacy; a = legacy; ch++; }
+        if (ck !== k && legacy) { delete prog[k]; ch++; }
+        if (!a || (Number(b.t) || 0) > (Number(a.t) || 0)) { prog[ck] = b; ch++; }
       });
       if (ch) {
         FM.db.setProgress(prog);
@@ -1265,6 +1274,16 @@
     const one = {};
     one[rec.id] = { p: rec.p, d: rec.d, t: rec.t, done: !!rec.done };
     return pushMeta({ progress: one });
+  }
+
+  /* 别的库的进度墓碑上报：本地已经改好，这里把它挂到「那个库」的待发队列。
+     进那个库时 switchLib 会先 flushPending 补发；期间该库的 applyMeta 会用 pendingProgressFor
+     挡住旧值回灌，所以删除不会在下次进库时「复活」。活动库 / 未知库走普通 pushMeta。 */
+  function syncProgressLib(libId, progressMap) {
+    if (!libId || !progressMap) return false;
+    if (!activeId || libId === activeId) return pushMeta({ progress: progressMap });
+    pendingSave(libId, { libId: libId, progress: progressMap });
+    return true;
   }
 
   /* ── 收听时长统计的客户端桥接：desktop→IPC、server→HTTP、local→state 降级 ── */
@@ -2019,7 +2038,7 @@
   }
 
   FM.fs = {
-    load, add, activate, remove, rename, relocate, openLib, pullMeta, pushMeta, flushMeta, flushPending, canSyncMeta, pushProgress, refreshLibs,
+    load, add, activate, remove, rename, relocate, openLib, pullMeta, pushMeta, flushMeta, flushPending, canSyncMeta, pushProgress, syncProgressLib, refreshLibs,
     listenAdd, listenQuery, listenAlbumAdd, listenAlbumTop,
     queueCache, prefsCache, applyPrefs, pickPrefs, PREFS_KEYS, clearLastTrack,
     setDirGroup, setDirMode, setWatch, share,
