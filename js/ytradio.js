@@ -299,6 +299,42 @@
     return urls;
   }
 
+  /* 保持原来的线路顺序（音质偏好排序在 radiopage，这里只把新地址按旧地址的
+     路径位置摆回去；旧列表里没有的新线路追加在后面） */
+  function orderLike(fresh, old) {
+    function base(u) { return String(u || '').split('?')[0]; }
+    const pool = (fresh || []).slice();
+    const out = [];
+    (old || []).forEach(function (u) {
+      const b = base(u);
+      for (let i = 0; i < pool.length; i++) {
+        if (base(pool[i]) === b) { out.push(pool.splice(i, 1)[0]); break; }
+      }
+    });
+    return out.concat(pool);
+  }
+
+  /* 直播线路刷新：起播时的 playUrl 带时效 key，播放中会过期（HLS 清单轮询一直用
+     同一个 URL，过期后 CDN 返回 403）。播放器在重连前调这里重新取一次单台线路，
+     新地址写回 track.urls，后续继续复用这组最新线路。 */
+  async function refreshLive(track) {
+    if (!track || !track.radio || !track.live) return [];
+    const st = track.station || {};
+    const sid = String(st.id || String(track.id || '').replace(/^radio:/, '').split(':')[0]);
+    if (!sid) return [];
+    let one = null;
+    try { one = await station(sid, st.province || ''); } catch (e) {}
+    if (!one) return [];
+    let urls = [];
+    try { urls = await resolveStream(one); } catch (e) {}
+    if (!urls || !urls.length) urls = (one.ytUrls || []).slice();
+    const ordered = orderLike(urls, track.urls || []);
+    if (!ordered.length) return [];
+    track.urls = ordered.slice();
+    track.station = Object.assign({}, st, stationMeta(one), { ytUrls: ordered.slice() });
+    return ordered;
+  }
+
   /* ── 播放曲目构造：广播不是库内文件，player 对 track.radio 走专门分支 ── */
   /* 播放页/播放条要从曲目反查台信息（封面/副标题/节目单），把精简台信息挂在 track 上 */
   function stationMeta(st) {
@@ -465,6 +501,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, liveTrack, backTrack, recent, pushRecent, follows, isFollowed, toggleFollow };
   FM.hlsLive = hlsLive;
 })();

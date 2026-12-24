@@ -166,6 +166,10 @@ class AudioPlayer(private val ctx: Context) {
         private set
     var trackRel: String = ""
         private set
+    /* 当前是不是电台曲目：电台断流由网页自动换新线路重连，原生不弹即时错误提示，
+       等网页把重试次数用尽后再统一报错 */
+    private var trackRadio: Boolean = false
+    val isRadio: Boolean get() = trackRadio
 
     /* 上次真正交给 ExoPlayer 的解析后地址：签名地址带过期时间，同一个 id 重试时
        URL 可能已经换新。只比 id 会把「换了源」误判成「同一集」，继续用过期源失败。 */
@@ -280,7 +284,7 @@ class AudioPlayer(private val ctx: Context) {
      * 载入并（可选）起播。
      * 同一集重复调用只做 seek / play，不重建管线 —— 避免恢复时白拉一次源。
      */
-    fun load(id: String, rel: String, startMs: Long, autoplay: Boolean, speed: Float) {
+    fun load(id: String, rel: String, startMs: Long, autoplay: Boolean, speed: Float, radio: Boolean = false) {
         val url = resolveUrl(rel)
         if (url.isEmpty()) {
             onError?.invoke("服务器地址为空")
@@ -302,6 +306,7 @@ class AudioPlayer(private val ctx: Context) {
         }
         trackId = id
         trackRel = rel
+        trackRadio = radio
         p.setPlaybackSpeed(if (speed > 0f) speed else 1f)
         if (!same) {
             /* 每次换源重建数据源：会话 Cookie 可能已经换过（服务端滑动续期），
@@ -383,6 +388,7 @@ class AudioPlayer(private val ctx: Context) {
         }
         trackId = ""
         trackRel = ""
+        trackRadio = false
         lastUrl = ""
         hadError = false
         persistReady = false
@@ -409,6 +415,7 @@ class AudioPlayer(private val ctx: Context) {
         player = null
         trackId = ""
         trackRel = ""
+        trackRadio = false
         lastUrl = ""
         hadError = false
         persistReady = false

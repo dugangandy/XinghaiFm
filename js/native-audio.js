@@ -60,6 +60,7 @@
   let pendingStart = 0;
   let pendingId = '';
   let pendingLive = false;   // 直播（无固定时长）：原生 ready 就算元数据到了，不能等 dur > 0
+  let pendingRadio = false;  // 电台曲目：原生侧据此不在自动重连时误弹「播放失败」
   let srcUrl = '';
 
   /* 原生回推的归属校验：带 id 字段的必须正好是当前这条（空串也算——原生刚 stop 的
@@ -123,8 +124,9 @@
     st.playing = false;
     /* 先派发 pause：此时仍是 loaded 态，currentTime 还是出错前的位置，
        player.js 的 pause 处理会据此把进度落盘（saveProgress）。
-       顺序不能反，否则下面置未加载后 currentTime 归 0，会把进度冲成 0。 */
-    bus.emit('pause');
+       顺序不能反，否则下面置未加载后 currentTime 归 0，会把进度冲成 0。
+       带上 error 标记：这不是用户暂停，播放内核不能据此取消电台直播自动重连 */
+    bus.emit('pause', { error: true });
     /* 再标记「未加载」：让 player.js 的 deadSource() 命中
        （readyState=0 且 duration=NaN），下次点播放会走 reloadAt() 重新签名取源，
        而不是拿过期地址原地 ap.play() 空转。原生恢复后 onNativeState 会重新置 loaded */
@@ -262,6 +264,7 @@
       pendingId = '';
       pendingStart = 0;
       pendingLive = false;
+      pendingRadio = false;
       try { if (NATIVE.audioStop) NATIVE.audioStop(); } catch (e) {}
       bus.emit('emptied');
     },
@@ -283,6 +286,7 @@
           start: Math.round(pendingStart * 1000),
           autoplay: false,
           live: pendingLive,
+          radio: pendingRadio,
           speed: st.rate,
           libId: (FM.lib && FM.lib.libId) || ''
         }));
@@ -303,6 +307,7 @@
             start: 0,
             autoplay: true,
             live: pendingLive,
+            radio: pendingRadio,
             speed: st.rate,
             libId: (FM.lib && FM.lib.libId) || ''
           }));
@@ -331,6 +336,7 @@
       pendingId = String(track.id || '');
       pendingStart = 0;
       pendingLive = !!track.live;
+      pendingRadio = !!track.radio;
     },
     setStart: function (sec) {
       pendingStart = Number(sec) || 0;

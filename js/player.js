@@ -52,6 +52,13 @@
   let mediaMse = false;
   let kind = 'audio';          // 当前这一集是音频还是视频
   let loadToken = 0;
+  /* 电台直播自动恢复：起播用的带 key 地址会过期，出错后重新取线路再重连。
+     radioAutoRecover 只在「用户确实想让它播」时为 true，主动暂停/切换后不再自动拉起。 */
+  let radioAutoRecover = false;
+  let radioRetry = 0;
+  let radioRetryTimer = 0;
+  let radioStableTimer = 0;
+  const RADIO_RETRY_DELAYS = [800, 2000, 4000];
   let saveAt = 0;
   let remoteSaveAt = 0;   // 上次把进度推给远程服务端的时间
   let mediaTrackId = null; // media 里实际装着的集；换集过渡期置空，避免把新集进度写成 0
@@ -225,6 +232,12 @@
   async function load(track, opts) {
     const o = opts || {};
     const my = ++loadToken;
+    if (radioStableTimer) { clearTimeout(radioStableTimer); radioStableTimer = 0; }
+    if (!o.radioRetry) {
+      if (radioRetryTimer) { clearTimeout(radioRetryTimer); radioRetryTimer = 0; }
+      radioRetry = 0;
+      radioAutoRecover = false;
+    }
     if (cur && cur.id !== track.id) saveProgress(true);   // 换集前先把旧集落盘
     mediaTrackId = null;                                   // 过渡期的 pause/emptied 一律不算
     pausedAt = 0; pausedTrackId = null; pausedAway = false; // 换集不触发自动回退
@@ -309,13 +322,24 @@
       }
       try {
         /* 广播曲目：直链已在 track 上（回听 m4a / 直播 m3u8 多线路），
-           不走资源库取址与转码。cors 标记让跨域媒体声明 anonymous，频谱才有数据 */
-        s = track.radio
-          ? {
-            url: track.directUrl || (track.urls && track.urls[0]) || '',
-            revoke: null, cors: true, hls: !!track.live, urls: track.urls || []
+           不走资源库取址与转码。cors 标记让跨域媒体声明 anonymous，频谱才有数据。
+           直播恢复/重挂时先刷新线路：旧 URL 的 key 有有效期，重试旧地址只会继续 403 */
+        if (track.radio) {
+          let urls = (track.urls || []).slice();
+          if (track.live && o.refresh && FM.ytradio && FM.ytradio.refreshLive) {
+            try {
+              const fresh = await FM.ytradio.refreshLive(track);
+              if (my !== loadToken) return;
+              if (fresh && fresh.length) urls = fresh;
+            } catch (e) {}
           }
-          : await FM.fs.src(track.rel, {
+          if (my !== loadToken) return;
+          s = {
+            url: track.directUrl || urls[0] || '',
+            revoke: null, cors: true, hls: !!track.live, urls: urls
+          };
+        } else {
+          s = await FM.fs.src(track.rel, {
             prepare: true,
             signal: prepareCtrl ? prepareCtrl.signal : undefined,
             /* 客户端转码要几十秒：把进度喂给过渡层的百分比文案 */
@@ -324,6 +348,7 @@
               ev.emit('tcProgress', { pct: Math.round((Number(p) || 0) * 100), track: track });
             }
           });
+        }
       } finally {
         /* 切集了就别再关别人的加载态：只有当前这次载入负责收尾 */
         if (needTc && my === loadToken) {
@@ -381,6 +406,11 @@
               const e = err || new Error('该台暂不可播，请稍后再试');
               if (!settled) { rej(e); return; }
               if (my !== loadToken) return;
+              /* 起播后流断了：先自动换新线路重连，重试用尽才报错停播 */
+              if (isRadioLive(track)) {
+                if (scheduleRadioRecover()) return;
+                radioAutoRecover = false;
+              }
               ev.emit('loading', false);
               ev.emit('error', e);
             });
@@ -440,17 +470,64 @@
       }
       mediaTrackId = track.id;   // 位置已就位，从这里开始才允许落盘
       ev.emit('time', el.currentTime, dur);
+      /* 自动重连途中用户按了暂停：别再抢着起播 */
+      if (o.radioRetry && !radioAutoRecover) { ev.emit('loading', false); ev.emit('state', false); return; }
       if (o.autoplay) {
         armRecover(el, my);
         await play();
       } else ev.emit('state', false);
     } catch (e) {
       if (my !== loadToken) return;
-      ev.emit('loading', false);
       /* 取消（切集 / 收起播放页）不是播放失败，不弹提示 */
-      if (e && e.code === 'aborted') return;
+      if (e && e.code === 'aborted') { ev.emit('loading', false); return; }
+      /* 直播自动重连的这一次也失败了：继续退避重试，重试用尽再报错 */
+      if (isRadioLive(track) && o.radioRetry) {
+        if (scheduleRadioRecover()) return;
+        radioAutoRecover = false;
+      }
+      ev.emit('loading', false);
       ev.emit('error', e);
     }
+  }
+
+  function isRadioLive(t) { return !!(t && t.radio && t.live); }
+
+  /* 电台直播已建立播放后断流/出错：重新取新线路并重连（指数退避，最多 3 次）。
+     返回 false 表示不再重试（已暂停/已切集/次数用尽），由调用方走报错流程。 */
+  function scheduleRadioRecover() {
+    if (!isRadioLive(cur) || !radioAutoRecover) return false;
+    if (radioRetryTimer) return true;
+    if (radioRetry >= RADIO_RETRY_DELAYS.length) return false;
+    const my = loadToken, id = cur.id;
+    const delay = RADIO_RETRY_DELAYS[radioRetry++];
+    radioRetryTimer = setTimeout(function () {
+      radioRetryTimer = 0;
+      if (my !== loadToken || !cur || cur.id !== id) return;
+      const at = media.currentTime || 0;
+      load(cur, { seek: at, autoplay: true, restored: true, refresh: true, radioRetry: true });
+    }, delay);
+    return true;
+  }
+
+  /* 稳定播满 5 秒就把重试计数清零：下次过了很久再断（比如 key 过期）仍能重新获得
+     完整的重试机会；连续快速失败则不会无限重试。 */
+  function markRadioStable() {
+    if (radioStableTimer) clearTimeout(radioStableTimer);
+    radioStableTimer = setTimeout(function () {
+      radioStableTimer = 0;
+      if (isRadioLive(cur) && media.src && !media.paused) radioRetry = 0;
+    }, 5000);
+  }
+
+  function cancelRadioRetry() {
+    if (radioRetryTimer) { clearTimeout(radioRetryTimer); radioRetryTimer = 0; }
+    radioRetry = 0;
+  }
+
+  function clearRadioRecover() {
+    cancelRadioRetry();
+    if (radioStableTimer) { clearTimeout(radioStableTimer); radioStableTimer = 0; }
+    radioAutoRecover = false;
   }
 
   /* 安卓 WebView 上偶发「换源后 play() 一直不落地」：进度不动、没有声音也不报错。
@@ -487,6 +564,7 @@
     if (prepareCtrl) { try { prepareCtrl.abort(); } catch (e) {} prepareCtrl = null; prepareRel = ''; }
     mediaTrackId = null;
     pausedAt = 0; pausedTrackId = null; pausedAway = false;
+    clearRadioRecover();
     eachEl(stopEl);
     queue = [];
     index = -1;
@@ -538,10 +616,11 @@
   }
 
   /* 原地重挂失败时的兜底：整条重新载入。会重新走一次 FM.fs.src（拿到新地址），
-     位置沿用重挂前的那一处；restored: true 让界面别把视频播放页又弹开 */
+     位置沿用重挂前的那一处；restored: true 让界面别把视频播放页又弹开。
+     电台直播要顺手刷新线路（旧 URL 的签名可能已经过期）。 */
   function reloadAt(pos) {
     if (!cur) return;
-    load(cur, { seek: pos, autoplay: true, restored: true });
+    load(cur, { seek: pos, autoplay: true, restored: true, refresh: isRadioLive(cur) });
   }
 
   /* 播放服务被系统/省电策略掐掉后再恢复：<audio> 里的 src 还在，但元素已经
@@ -591,6 +670,9 @@
   async function play() {
     if (!cur) return;
     if (nativeVideo) { openNative({ autoplay: true }); return; }
+    /* 自动重连已经放弃后用户再次点播放：重新给一轮重试机会 */
+    if (isRadioLive(cur) && !radioAutoRecover) radioRetry = 0;
+    radioAutoRecover = isRadioLive(cur);
     /* 重挂还没结束又来一次 play：等这一次，别直接放弃（任务栏连点很常见，
        直接 return 会让通知卡片停在 0:00 且再也不会起播） */
     if (rearming) {
@@ -629,6 +711,9 @@
 
   function pause() {
     playIntent++;
+    radioAutoRecover = false;
+    cancelRadioRetry();
+    if (radioStableTimer) { clearTimeout(radioStableTimer); radioStableTimer = 0; }
     if (nativeVideo) return;
     if (media.src) media.pause();
   }
@@ -1117,9 +1202,10 @@
       resumeSleepClock();
       maybeAutoSleep();
       maybeAutoRewind();
+      if (isRadioLive(cur)) { radioAutoRecover = true; markRadioStable(); }
       ev.emit('state', true);
     });
-    el.addEventListener('pause', function () {
+    el.addEventListener('pause', function (e) {
       if (el !== media) return;
       restoreVolume();
       pauseSleepClock();
@@ -1132,6 +1218,13 @@
          用户在界面上按的暂停有焦点，不会命中这条。 */
       pausedAway = document.hidden || !document.hasFocus();
       pausedAt = Date.now(); pausedTrackId = cur ? cur.id : null;
+      /* 壳里从通知栏/耳机/系统打断触发的暂停不走网页 pause()：同样要取消直播自动重连。
+         错误触发的 pause 带 data.error 标记，紧跟其后的 error 会接手重连逻辑 */
+      if (isRadioLive(cur) && el.isNativeAudio && mediaTrackId === cur.id &&
+          !(e && e.data && e.data.error)) {
+        radioAutoRecover = false;
+        cancelRadioRetry();
+      }
       ev.emit('state', false);
       saveProgress(true);
     });
@@ -1144,6 +1237,13 @@
     });
     el.addEventListener('error', function () {
       if (el !== media || !el.src) return;
+      if (isRadioLive(cur)) {
+        /* 载入阶段（含自动重连的探测）由 once()/load 的 catch 统一处理，别重复报错 */
+        if (mediaTrackId !== cur.id) return;
+        /* 已建立播放后断流：自动换新线路重连，重试用尽才报错停播 */
+        if (scheduleRadioRecover()) return;
+        radioAutoRecover = false;
+      }
       ev.emit('error', new Error('音频无法播放'));
     });
     el.addEventListener('ratechange', function () {

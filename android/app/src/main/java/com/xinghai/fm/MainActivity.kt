@@ -936,8 +936,9 @@ class MainActivity : Activity() {
         ap.onError = { msg ->
             runOnUiThread {
                 /* 错误同时走两条路：toast 让用户看见；onAudioError 让 shim 派发 error 事件，
-                   player.js 的 once() 才能立即 reject，走标准错误处理（否则会卡到 15 秒超时） */
-                toast(msg)
+                   player.js 的 once() 才能立即 reject，走标准错误处理（否则会卡到 15 秒超时）。
+                   电台断流由网页自动换新线路重连，这里不抢先弹错误，重试耗尽后由网页提示 */
+                if (!ap.isRadio) toast(msg)
                 val o = JSONObject().put("id", ap.trackId).put("msg", msg).toString()
                 js("window.FM && FM.android && FM.android.onAudioError && FM.android.onAudioError(" +
                     JSONObject.quote(o) + ")")
@@ -1244,7 +1245,8 @@ class MainActivity : Activity() {
                     rel,
                     o.optLong("start", 0L),
                     o.optBoolean("autoplay", true),
-                    o.optDouble("speed", 1.0).toFloat()
+                    o.optDouble("speed", 1.0).toFloat(),
+                    o.optBoolean("radio", false)
                 )
             }
         }
