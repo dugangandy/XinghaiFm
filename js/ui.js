@@ -1806,6 +1806,67 @@
         '<span class="home-quick-label">' + esc(q.label) + '</span></button>';
     }).join('') + '</section>';
   }
+
+  /* 人气电台：固定这 6 个中央台（顺序按截图），台名/台标/当前节目取云听中央台列表。
+     列表是 meta 数据不带线路，点进播放页时传 fresh 重取带时效的直播地址。 */
+  const HOME_RADIO_IDS = ['639', '640', '641', '653', '692', '654'];
+  function homeRadioSkelHtml() {
+    let html = '';
+    for (let i = 0; i < HOME_RADIO_IDS.length; i++) {
+      html += '<div class="home-radio-item home-radio-skel" aria-hidden="true">' +
+        '<span class="home-radio-logo"><span class="radio-skel-block home-radio-skel-logo"></span></span>' +
+        '<span class="home-radio-txt">' +
+          '<span class="radio-skel-block home-radio-skel-name"></span>' +
+          '<span class="radio-skel-block home-radio-skel-sub"></span>' +
+        '</span>' +
+      '</div>';
+    }
+    return html;
+  }
+  function homeRadioItemHtml(st, i) {
+    return '<button type="button" class="home-radio-item" data-i="' + i + '">' +
+      '<span class="home-radio-logo">' +
+        (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) +
+      '</span>' +
+      '<span class="home-radio-txt">' +
+        '<span class="home-radio-name">' + esc(st.title) + '</span>' +
+        '<span class="home-radio-sub">' + esc(radioSubText(st)) + '</span>' +
+      '</span>' +
+    '</button>';
+  }
+  function homeRadioHtml() {
+    return '<section class="home-radio" aria-label="人气电台">' +
+      '<header class="home-sec-head">' +
+        '<h2 class="home-sec-title">人气电台</h2>' +
+        '<button type="button" class="home-sec-more" data-act="home-radio-more" aria-label="查看全部中央台">更多' + icon('chevron') + '</button>' +
+      '</header>' +
+      '<div class="home-radio-grid">' + homeRadioSkelHtml() + '</div>' +
+    '</section>';
+  }
+  async function loadHomeRadio(wrap) {
+    const sec = wrap.querySelector('.home-radio');
+    const grid = sec && sec.querySelector('.home-radio-grid');
+    if (!grid) return;
+    let all;
+    try { all = await FM.ytradio.stations({ meta: true }); }
+    catch (e) {
+      if (wrap.isConnected && sec.isConnected) sec.remove();
+      return;
+    }
+    if (!wrap.isConnected) return;
+    const byId = {};
+    (all || []).forEach(function (st) { if (st && st.id) byId[String(st.id)] = st; });
+    const list = HOME_RADIO_IDS.map(function (id) { return byId[id]; }).filter(function (st) { return !!st; });
+    if (!list.length) { sec.remove(); return; }
+    grid.innerHTML = list.map(homeRadioItemHtml).join('');
+    grid.onclick = function (e) {
+      const item = e.target.closest('.home-radio-item');
+      if (!item) return;
+      const st = list[Number(item.dataset.i)];
+      if (!st) return;
+      RP.openStation(st, { autoplay: true, fresh: true });
+    };
+  }
   function homeSecHtml(sec) {
     return '<section class="home-sec" data-sec="' + esc(sec.id) + '">' +
       '<header class="home-sec-head">' +
@@ -1857,11 +1918,12 @@
       ? '<div class="empty"><div class="empty-art">' + icon('folder') + '</div><h3>这里还没有可显示的专辑</h3>' +
         '<p>' + (hiddenN && !state.showHidden ? '当前库的专辑都被隐藏了，点上方按钮显示已隐藏的专辑。' : '把音频或视频放进资源库目录后重新扫描。') + '</p></div>'
       : '';
-    wrap.innerHTML = homeQuickHtml() +
+    wrap.innerHTML = homeQuickHtml() + homeRadioHtml() +
       '<div class="home-body">' +
         (hiddenChip ? '<div class="home-hidden-row">' + hiddenChip + '</div>' : '') +
         (empty || info.secs.map(homeSecHtml).join('')) +
       '</div>';
+    loadHomeRadio(wrap);
     return wrap;
   }
 
@@ -5512,6 +5574,11 @@
           break;
         }
         case 'home-more': if (id) go('#/cat/' + id); break;
+        case 'home-radio-more':
+          if (navLocked()) { toast(NAV_LOCK_TIP); break; }
+          FM.store.write('radio.scope', 'national');
+          switchToTab('radio');
+          break;
         case 'home-shuffle': shuffleHomeSection(actEl); break;
         case 'nav': if (actEl.dataset.hash) go(actEl.dataset.hash); break;
         case 'open-downloads': if (FM.android) FM.android.openDownloads(); break;

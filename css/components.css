@@ -1983,6 +1983,48 @@ body.radio-list-route .search{display:none !important}
   color:var(--txt);white-space:nowrap;
 }
 
+/* 人气电台：快捷入口下方的 3×2 卡片，圆形台标 + 台名 + 当前节目名 */
+.home-radio{
+  position:relative;padding:14px 14px 12px;border-radius:22px;
+  background:var(--panel);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow-1),inset 0 1px 0 var(--line);
+}
+.home-radio .home-sec-head{margin-bottom:12px;padding:0;gap:8px}
+.home-radio-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.home-radio-item{
+  display:flex;align-items:center;gap:8px;min-width:0;padding:2px;border-radius:12px;
+  color:var(--txt);text-align:left;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .18s var(--ease),transform .18s var(--ease);
+}
+.home-radio-item:hover{background:var(--panel-2)}
+.home-radio-item:active{transform:scale(.98)}
+.home-radio-item:focus-visible{outline:2px solid rgba(34,211,238,.65);outline-offset:1px}
+.home-radio-skel,.home-radio-skel:hover,.home-radio-skel:active{pointer-events:none;background:transparent;transform:none}
+.home-radio-logo{
+  flex:none;width:38px;height:38px;border-radius:50%;overflow:hidden;
+  display:grid;place-items:center;background:#fff;color:#6b7280;
+  border:1px solid rgba(15,23,42,.08);
+  box-shadow:0 1px 3px rgba(0,0,0,.12);
+}
+.home-radio-logo img{display:block;width:100%;height:100%;object-fit:contain}
+.home-radio-logo .i{width:20px;height:20px}
+.home-radio-txt{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.home-radio-name{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+  font-size:13.5px;font-weight:700;line-height:1.22;letter-spacing:.01em;color:var(--txt);
+}
+.home-radio-sub{
+  font-size:11.5px;line-height:1.3;color:var(--dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.home-radio-skel .home-radio-txt{gap:6px}
+.home-radio-skel .home-radio-logo{background:transparent;border:0;box-shadow:none}
+.home-radio-skel-logo{width:100%;height:100%;border-radius:50%}
+.home-radio-skel-name{width:86%;height:14px}
+.home-radio-skel-sub{width:68%;height:11px}
+
 .home-body{display:flex;flex-direction:column;min-width:0}
 .home-hidden-row{display:flex;justify-content:flex-end;margin-bottom:10px}
 .home-hidden-chip{flex:none;height:28px;font-size:11px}
@@ -2030,6 +2072,15 @@ body.radio-list-route .search{display:none !important}
   .home-quick-ic::after{bottom:0;height:9px;filter:blur(9px)}
   .home-quick-item{gap:7px;padding:3px 0 2px;border-radius:13px}
   .home-quick-label{font-size:12.5px}
+  .home-radio{padding:12px 10px 10px;border-radius:18px}
+  .home-radio .home-sec-head{margin-bottom:10px;gap:6px}
+  .home-radio-grid{gap:2px 6px}
+  .home-radio-item{gap:6px;padding:1px;min-height:50px;border-radius:10px}
+  .home-radio-logo{width:32px;height:32px}
+  .home-radio-name{font-size:13px}
+  .home-radio-sub{font-size:11px}
+  .home-radio-skel-name{height:13px}
+  .home-radio-skel-sub{height:10px}
   .home-body{gap:0}
   .home-hidden-row{margin-bottom:8px}
   .home-hidden-chip{height:26px;padding:0 9px;font-size:10.5px}
@@ -2047,6 +2098,10 @@ body.radio-list-route .search{display:none !important}
   .home-sec-grid .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
   .home-sec-grid .card-play{width:38px;height:38px}
   .home-sec-grid .card-play .i{width:16px;height:16px}
+}
+
+@media (max-width:380px){
+  .home-radio-sub{font-size:10px}
 }
 
 /* ── 热听榜单页（首页快捷入口 #/hot）────────────────────── */
