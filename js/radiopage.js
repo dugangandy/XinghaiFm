@@ -363,7 +363,7 @@
             '<button type="button" class="rpp-ctl lg" id="rppPrev" title="上一档节目" aria-label="上一档节目">' + icon('rprev') + '</button>' +
             '<button type="button" class="rpp-play" id="rppPlay" title="播放 / 暂停" aria-label="播放">' + icon('play') + '</button>' +
             '<button type="button" class="rpp-ctl lg" id="rppNext" title="下一档节目" aria-label="下一档节目">' + icon('rnext') + '</button>' +
-            '<button type="button" class="rpp-ctl" id="rppMore" title="播放设置" aria-label="播放设置">' + icon('gear-fill') + '</button>' +
+            '<button type="button" class="rpp-ctl" id="rppMore" title="播放设置" aria-label="播放设置">' + icon('gear-tile') + '</button>' +
           '</div>' +
           '<div class="rpp-actionbar">' +
             '<button type="button" class="rpp-act" data-rpp="programs">' + icon('calendar') + '<span>节目单</span></button>' +
