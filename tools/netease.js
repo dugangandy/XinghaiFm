@@ -13,8 +13,7 @@
  */
 
 const crypto = require('node:crypto');
-/* 二维码生成用内置的 tools/qrcode-generator.js（qrcode-generator 2.0.4, MIT）：
-   不依赖 npm install，已部署的环境更新代码后就能直接扫码登录 */
+/* 二维码生成用 npm 包 qrcode-generator（延迟加载，避免依赖缺失时影响启动） */
 let qrcodeLib = null;
 
 const EAPI_HOST = 'https://interface.music.163.com';
@@ -305,8 +304,8 @@ function cleanupPending(now) {
 
 function makeQrSvg(url) {
   if (!qrcodeLib) {
-    try { qrcodeLib = require('./qrcode-generator'); }
-    catch (e) { throw makeErr('缺少二维码模块 tools/qrcode-generator.js，请确认程序文件完整', 500); }
+    try { qrcodeLib = require('qrcode-generator'); }
+    catch (e) { throw makeErr('缺少二维码依赖 qrcode-generator，请先执行 npm install 后重试', 500); }
   }
   const qr = qrcodeLib(0, 'M');
   qr.addData(url);
