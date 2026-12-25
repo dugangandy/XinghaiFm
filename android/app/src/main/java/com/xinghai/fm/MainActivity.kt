@@ -347,19 +347,32 @@ class MainActivity : Activity() {
 
         w.webViewClient = object : WebViewClient() {
             /* 封面走本地磁盘缓存：同一张图只在第一次真联网，之后永远读本地文件。
-               只拦 /api/cover/，页面、脚本、媒体流一概不碰。
+               拦本地资源库的 /api/cover/ 和网易云在线封面图片节点（p*.music.126.net），
+               页面、脚本、媒体流一概不碰。
                这个方法在 WebView 的 IO 线程，允许同步读写（Covers.get 内部也是同步下载） */
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
                 if (!req.method.equals("GET", true)) return null
                 val u = req.url
-                if (!u.path.orEmpty().startsWith(coverPrefix())) return null
-                /* 只用主线程维护的那份副本：这里在 WebView 的 IO 线程，别去碰 CookieManager */
-                val f = Covers.get(this@MainActivity, u.toString(), coverCookie) ?: return null
+                val url = u.toString()
+                val f = when {
+                    u.path.orEmpty().startsWith(coverPrefix()) ->
+                        /* 只用主线程维护的那份副本：这里在 WebView 的 IO 线程，别去碰 CookieManager */
+                        Covers.get(this@MainActivity, url, coverCookie)
+                    /* 在线音乐封面是公开 CDN 图片，不用 fm cookie；失败返回 null 让 WebView 直连 */
+                    Covers.isOnlineCover(url) ->
+                        Covers.get(this@MainActivity, url, "")
+                    else -> null
+                } ?: return null
+                return coverResponse(f, url)
+            }
+
+            /* 命中封面缓存后的响应（本地封面 / 在线封面共用）：
+               顺手给 WebView 自己也留一份，双重保险 */
+            private fun coverResponse(f: java.io.File, url: String): WebResourceResponse? {
                 return runCatching {
-                    WebResourceResponse(Covers.mimeOf(u.toString()), null, FileInputStream(f)).apply {
+                    WebResourceResponse(Covers.mimeOf(url), null, FileInputStream(f)).apply {
                         setResponseHeaders(
                             mapOf(
-                                /* 顺手给 WebView 自己也留一份，双重保险 */
                                 "cache-control" to "max-age=604800",
                                 "content-length" to f.length().toString()
                             )

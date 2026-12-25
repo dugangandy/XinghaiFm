@@ -444,13 +444,14 @@
   }
 
   /* 设置菜单里的「存储管理」：本机会占空间的东西按类型分开管
-     —— 资源库索引 / 封面缓存 / 下载数据。
-     索引清了只是下次重开库时重扫；封面和下载清了要重新联网下载，所以这两类都走二次确认。 */
+     —— 资源库索引 / 封面缓存 / 下载数据 / 在线音乐缓存。
+     索引清了只是下次重开库时重扫；封面、下载与在线音乐缓存清了要重新联网拉取，所以这几类都走二次确认。 */
   function openStorageManager() {
     const TABS = [
       { id: 'index', label: '资源库索引' },
       { id: 'cover', label: '封面缓存' },
-      { id: 'dl', label: '下载数据' }
+      { id: 'dl', label: '下载数据' },
+      { id: 'online', label: '在线音乐' }
     ];
     const tabBar = U.el('div', { class: 'store-tabs' });
     const host = U.el('div', { class: 'store-host' });
@@ -625,8 +626,8 @@
     }
 
     /* ── 页二：封面缓存 ──
-       App 里 <img> 的封面由壳缓存到 cacheDir/covers（见 Covers.kt）。
-       网页端 / 桌面端的封面在服务端或库目录里，不占本机空间，这边显示「不可用」并说明原因。 */
+       App 里 <img> 的封面（本地资源库 /api/cover/ 与在线音乐 p*.music.126.net 图片）由壳缓存到 cacheDir/covers（见 Covers.kt）。
+       网页端 / 桌面端的封面在服务端或库目录里，或用浏览器自带缓存，不占这里统计的本机缓存空间。 */
     function coverPane() {
       const sizeEl = U.el('span', { class: 'cache-size' });
       const head = U.el('div', { class: 'cache-head' }, [
@@ -641,7 +642,7 @@
       ]);
       const node = U.el('div', { class: 'store-pane' }, [
         row,
-        U.el('p', { class: 'confirm-note', text: '封面显示过一次就会缓存在本机，清掉后重新显示时会再下载一次；资源库里的封面文件不受影响。' })
+        U.el('p', { class: 'confirm-note', text: '封面（含在线音乐的网易云封面）显示过一次就会缓存在本机，清掉后重新显示时会再下载一次；资源库里的封面文件不受影响。' })
       ]);
       const can = !!(FM.android && FM.android.native && FM.android.canManageCoverCache);
       /* 上一次 paint 统计到的体积：壳里异步删文件，成功后没法回传释放量，
@@ -655,7 +656,7 @@
         sizeEl.textContent = bytes >= 0 ? fmtS(bytes) : '不可用';
         sizeEl.classList.toggle('none', !(bytes > 0));
         if (!can) {
-          meta.appendChild(U.el('span', { class: 'cache-hint', text: '只统计本机 App 的缓存；网页端和桌面端的封面在服务端，不占本机空间' }));
+          meta.appendChild(U.el('span', { class: 'cache-hint', text: '只统计本机 App 的缓存；网页端和桌面端的封面由服务端或浏览器缓存，不占本机空间' }));
         } else if (bytes > 0) {
           meta.appendChild(U.el('span', { class: 'cache-chip', text: '显示过就不再重复下载' }));
         } else {
@@ -776,6 +777,91 @@
       return { node: node, paint: paint };
     }
 
+    /* ── 页四：在线音乐缓存 ──
+       在线音乐（网易云）的歌词、歌手、专辑、歌单、搜索等元数据缓存在本机 IndexedDB（见 js/online-cache.js）。
+       封面图片走「封面缓存」页；这里只清元数据。 */
+    function onlinePane() {
+      const sizeEl = U.el('span', { class: 'cache-size' });
+      const head = U.el('div', { class: 'cache-head' }, [
+        U.el('span', { class: 'cache-lib', text: '本机在线音乐缓存' }),
+        sizeEl
+      ]);
+      const meta = U.el('div', { class: 'cache-meta' });
+      const btn = U.el('button', { class: 'btn cache-btn', type: 'button', text: '一键清除' });
+      const row = U.el('div', { class: 'cache-row' }, [
+        U.el('div', { class: 'cache-main' }, [head, meta]),
+        btn
+      ]);
+      const node = U.el('div', { class: 'store-pane' }, [
+        row,
+        U.el('p', { class: 'confirm-note', text: '缓存的是歌词、歌手、专辑、歌单与搜索等在线元数据（封面图片另见「封面缓存」）；清掉后下一次打开在线页面会重新联网拉取。' })
+      ]);
+      const can = !!(FM.online && FM.online.cacheStats && FM.online.clearCache);
+      let last = { count: 0, bytes: 0 };
+      let seq = 0;
+
+      function paint() {
+        meta.textContent = '';
+        if (!can) {
+          sizeEl.textContent = '不可用';
+          sizeEl.classList.add('none');
+          meta.appendChild(U.el('span', { class: 'cache-hint', text: '当前环境不支持在线音乐缓存' }));
+          btn.disabled = true;
+          return;
+        }
+        const my = ++seq;
+        sizeEl.textContent = '统计中…';
+        sizeEl.classList.remove('none');
+        btn.disabled = true;
+        FM.online.cacheStats().then(function (st) {
+          if (my !== seq) return;
+          last = { count: Number(st && st.count) || 0, bytes: Number(st && st.bytes) || 0 };
+          meta.textContent = '';
+          sizeEl.textContent = last.bytes > 0 ? fmtS(last.bytes) : '0 KB';
+          sizeEl.classList.toggle('none', !(last.bytes > 0));
+          if (!last.count) {
+            meta.appendChild(U.el('span', { class: 'cache-hint', text: '还没有在线音乐缓存' }));
+          } else {
+            meta.appendChild(U.el('span', { class: 'cache-chip', text: last.count + ' 条元数据' }));
+            meta.appendChild(U.el('span', { class: 'cache-chip', text: '超出上限自动淘汰最久未用' }));
+          }
+          btn.disabled = !last.count;
+        }).catch(function () {
+          if (my !== seq) return;
+          sizeEl.textContent = '不可用';
+          sizeEl.classList.add('none');
+          meta.textContent = '';
+          meta.appendChild(U.el('span', { class: 'cache-hint', text: '读取缓存统计失败' }));
+          btn.disabled = true;
+        });
+      }
+
+      btn.onclick = function () {
+        if (btn.disabled) return;
+        const freed = last.bytes;
+        confirmModal({
+          title: '清除在线音乐缓存？',
+          message: '将清空本机缓存的在线音乐元数据' + (last.count ? '（' + last.count + ' 条' + (freed > 0 ? '，约 ' + fmtS(freed) : '') + '）' : '') + '。',
+          note: '清掉后，下次打开在线音乐页、切歌取歌词会重新联网拉取；收藏、搜索历史与播放进度不受影响。',
+          icon: 'broom', okText: '清除', danger: true
+        }).then(function (ok) {
+          if (!ok) return;
+          btn.disabled = true;
+          sizeEl.textContent = '清理中…';
+          sizeEl.classList.remove('none');
+          FM.online.clearCache().then(function () {
+            last = { count: 0, bytes: 0 };
+            paint();
+            toast(freed > 0 ? '已清除在线音乐缓存（约 ' + fmtS(freed) + '）' : '在线音乐缓存已清除', null, { key: TOAST_CACHE, ms: 3200 });
+          }).catch(function () {
+            paint();
+            toast('清除在线音乐缓存失败，请稍后重试', 'warn', { key: TOAST_CACHE, ms: 4000 });
+          });
+        });
+      };
+      return { node: node, paint: paint };
+    }
+
     TABS.forEach(function (t) {
       const b = U.el('button', { class: 'store-tab', type: 'button', text: t.label });
       b.onclick = function () { select(t.id); };
@@ -785,6 +871,7 @@
     panes.index = indexPane();
     panes.cover = coverPane();
     panes.dl = dlPane();
+    panes.online = onlinePane();
     Object.keys(panes).forEach(function (k) { host.appendChild(panes[k].node); });
 
     openModal({

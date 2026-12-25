@@ -18,6 +18,18 @@ import okhttp3.Request
 
 object Covers {
     private const val DIR = "covers"
+
+    /* 在线音乐（网易云）封面白名单：图片节点是 p1/p2/p3… .music.126.net 下以图片扩展名结尾的地址。
+       音频 CDN 是 m7/m8/m801.music.126.net（mp3/flac/m4a），绝不能拦 —— 那会把流式 Range 播放
+       变成整段下载；只认 p 开头且路径是图片扩展名的 URL。 */
+    private val ONLINE_COVER_HOST = Regex("^p\\d*\\.music\\.126\\.net$")
+    private val IMAGE_EXT = Regex("\\.(jpg|jpeg|png|webp)$", RegexOption.IGNORE_CASE)
+
+    fun isOnlineCover(rawUrl: String): Boolean {
+        val u = runCatching { java.net.URL(rawUrl) }.getOrNull() ?: return false
+        if (!ONLINE_COVER_HOST.matches(u.host.orEmpty())) return false
+        return IMAGE_EXT.containsMatchIn(u.path.orEmpty())
+    }
     /* 目录总上限：2GB ≈ 2.4 万张（按 86KB/张），实际等于「永不淘汰」，
        留着只是防病态增长。文件数多时扫目录很贵，所以下面用估算 + 节流，别每次写盘都全量 stat */
     private const val MAX_TOTAL = 2L * 1024 * 1024 * 1024

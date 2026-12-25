@@ -38,10 +38,69 @@
     logout:   { ipc: 'logout',   path: 'logout',   method: 'POST' }
   };
 
+  /* ── 客户端元数据缓存策略 ──
+     歌词 / 专辑曲目是稳定内容（swr：过期先出旧值、后台刷新）；
+     歌单 / 榜单 / 首页 / 搜索 / 相似歌曲是动态数据（fresh：过期就走网络，失败才回退旧值），
+     不把过期榜单当新内容展示；短 TTL 内跨刷新/重启仍秒出。
+     不缓存：url（直链会过期）、status（登录态）、qr*、logout。 */
+  const MIN = 60 * 1000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+  const CACHE_POLICY = {
+    /* 空歌词不缓存：上游偶发返回空行或新歌稍后才补歌词，缓存 7 天会让「暂无歌词」一直卡着 */
+    lyric:       { mode: 'swr',   ttl: 7 * DAY,  keep: 30 * DAY, skip: isEmptyLyric },
+    albumTracks: { mode: 'swr',   ttl: DAY,      keep: 30 * DAY },
+    artistSongs: { mode: 'fresh', ttl: 6 * HOUR, keep: 7 * DAY },
+    playlist:    { mode: 'fresh', ttl: 10 * MIN, keep: 7 * DAY },
+    playlists:   { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
+    home:        { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
+    simi:        { mode: 'fresh', ttl: 10 * MIN, keep: 3 * DAY },
+    search:      { mode: 'fresh', ttl: 5 * MIN,  keep: DAY },
+    suggest:     { mode: 'fresh', ttl: 5 * MIN,  keep: DAY }
+  };
+
+  function isEmptyLyric(v) {
+    return !v || !Array.isArray(v.lines) || !v.lines.length;
+  }
+
+  /* 缓存 key = 方法名 + 规范化参数（去掉 refresh，id 走裸数字，值 trim 后按 key 排序） */
+  function cacheKey(name, p) {
+    const parts = Object.keys(p || {}).filter(function (k) {
+      return k !== 'refresh' && p[k] != null && p[k] !== '';
+    }).sort().map(function (k) {
+      let v = p[k];
+      if (k === 'id') v = normId(v);
+      else if (typeof v === 'string') v = v.trim();
+      return k + '=' + v;
+    });
+    return name + '?' + parts.join('&');
+  }
+
   async function call(name, params) {
     const m = METHODS[name];
     if (!m) throw new Error('未知的在线音乐接口：' + name);
     const p = params || {};
+    const policy = CACHE_POLICY[name];
+    let out;
+    if (policy && FM.ocache && FM.ocache.lookup) {
+      out = await FM.ocache.lookup(cacheKey(name, p), function () { return request(m, p); }, {
+        mode: policy.mode,
+        ttl: policy.ttl,
+        keep: policy.keep,
+        skip: policy.skip,
+        refresh: p.refresh === '1' || p.refresh === true
+      });
+    } else {
+      out = await request(m, p);
+    }
+    /* 网易云账号切换会影响可用曲目 / 登录态相关字段：登录成功（803）或退出后清掉元数据缓存 */
+    if (name === 'logout' || (name === 'qrCheck' && out && (Number(out.code) === 803 || out.loggedIn))) {
+      if (FM.ocache && FM.ocache.clear) { try { await FM.ocache.clear(); } catch (e) {} }
+    }
+    return out;
+  }
+
+  async function request(m, p) {
     /* 桌面本地直连主进程；REMOTE 时桌面也只是个网页客户端，走服务器 /api/online */
     if (window.fmNative && window.fmNative.isDesktop && window.fmNative.online && !FM.fs.remote) {
       const r = await window.fmNative.online(m.ipc, p);
@@ -347,6 +406,12 @@
     toggleAlbumLike: function (item) { return toggleFav('online.liked.albums', item); },
     normId: normId,
     normPic: normPic,
-    buildTrack: buildTrack
+    buildTrack: buildTrack,
+    clearCache: function () {
+      return (FM.ocache && FM.ocache.clear) ? FM.ocache.clear() : Promise.resolve();
+    },
+    cacheStats: function () {
+      return (FM.ocache && FM.ocache.stats) ? FM.ocache.stats() : Promise.resolve({ count: 0, bytes: 0 });
+    }
   };
 })();
