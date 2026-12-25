@@ -574,9 +574,12 @@ html.fm-light .sheet .sh-trial{
 .online-view .online-body{min-width:0;padding-bottom:0}
 .online-view b,.online-view em,.online-view i,.online-view u{font-style:normal}
 
-/* ── 顶部导航 ── */
+/* ── 顶部导航 ──
+   sticky 的 top 取负值抵消 #view 的 padding-top（桌面 8px / 平板 6px / 手机 sat+8px）：
+   .online-view 用等量负 margin 贴到滚动容器顶部，若 top:0，sticky 会按内容盒顶把导航往下顶同样的距离，
+   导致导航压住下方内容（手机端发现页标题被搜索框遮掉一截） */
 .oh-head{
-  position:sticky;top:0;z-index:24;
+  position:sticky;top:-8px;z-index:24;
   background:var(--ol-surface);
   border-bottom:1px solid var(--ol-line);
 }
@@ -1034,6 +1037,7 @@ html.fm-light .sheet .sh-trial{
 /* ── 平板 / 小窗（761–979px）── */
 @media (max-width:979.98px){
   .online-view{margin:-6px -16px 0}
+  .oh-head{top:-6px}
   .oh-head-in{padding:0 16px;gap:16px}
   .oh-brand{display:none}
   .oh-home,.oh-page{padding:20px 16px 26px;gap:26px}
@@ -1070,6 +1074,7 @@ html.fm-light .sheet .sh-trial{
 @media (max-width:760px){
   .online-view{margin:calc(-1 * (var(--sat,0px) + 8px)) -12px 0}
   .oh-head{
+    top:calc(-1 * (var(--sat,0px) + 8px));
     padding-top:var(--sat,0px);
     background:var(--ol-head-bg);
     -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
@@ -1106,6 +1111,7 @@ html.fm-light .sheet .sh-trial{
   .oh-search em{order:0;font-size:11.5px;color:var(--ol-text-3)}
 
   .oh-home,.oh-page{padding:0 16px 20px;gap:26px}
+  .oh-page{padding-top:14px}
   .oh-hero{gap:8px;height:200px}
   .oh-hero-card{width:164px;height:200px;border-radius:16px;box-shadow:none}
   .oh-hero-card .oh-date{left:10px;top:10px;width:34px;padding:4px 0 3px;border-radius:8px}
