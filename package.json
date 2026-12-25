@@ -40,6 +40,8 @@
       "watch.js",
       "tools/yt.js",
       "tools/geo.js",
+      "tools/netease.js",
+      "tools/qrcode-generator.js",
       "build/icon.png",
       "!js/__*"
     ],
