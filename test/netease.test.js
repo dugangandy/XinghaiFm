@@ -319,17 +319,60 @@ test('home：部分失败不写缓存，下一次请求会重试失败的推荐�
     if (url.indexOf('/personalized/newsong') >= 0) {
       return res({ code: 200, result: [{ id: 1, name: '新歌', song: { id: 1, name: '新歌', artists: [{ name: 'A' }], duration: 1000 } }] });
     }
-    if (url.indexOf('/personalized/playlist') >= 0) return res({ code: 200, result: [] });
+    if (url.indexOf('/personalized/playlist') >= 0) {
+      return res({ code: 200, result: [{ id: 9, name: '歌单', picUrl: 'http://p/pl.jpg', playCount: 12 }] });
+    }
     if (url.indexOf('/v6/playlist/detail') >= 0) {
       if (failHot) throw new Error('network down');
       return res({ code: 200, playlist: { tracks: [{ id: 2, name: '热歌', ar: [{ name: 'B' }], al: { name: 'AL' }, dt: 1000 }] } });
+    }
+    if (url.indexOf('/artist/list') >= 0) {
+      return res({ code: 200, artists: [{ id: 5, name: '歌手', picUrl: 'http://p/a.jpg', alias: ['X'] }] });
+    }
+    if (url.indexOf('/discovery/newAlbum') >= 0) {
+      return res({ code: 200, albums: [{ id: 6, name: '新碟', picUrl: 'http://p/al.jpg', artist: { name: '歌手' } }] });
     }
     return res({ code: 500 });
   };
   const a = await N.home(store, { fetchImpl: fetchImpl });
   assert.ok(a.failed.indexOf('hotSongs') >= 0);
+  assert.ok(a.failed.indexOf('charts') >= 0);
   failHot = false;
   const b = await N.home(store, { fetchImpl: fetchImpl });
   assert.equal(b.failed.length, 0);
   assert.equal(b.hotSongs.length, 1);
+  assert.equal(b.charts.length, 3);
+  assert.deepEqual(b.charts.map(function (c) { return c.key; }), ['hot', 'surge', 'fresh']);
+  assert.equal(b.charts[0].tracks[0].id, '2');
+  assert.equal(b.artists.length, 1);
+  assert.equal(b.artists[0].pic, 'https://p/a.jpg');
+  assert.equal(b.albums.length, 1);
+  assert.equal(b.albums[0].artist, '歌手');
+});
+
+test('simi / playlists：相似歌曲归一化并排除种子，更多歌单取前 N', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const fetchImpl = async function (url) {
+    if (url.indexOf('/v1/discovery/simiSong') >= 0) {
+      return res({ code: 200, songs: [
+        { id: 11, name: '种子', artists: [{ name: 'A' }], album: { name: 'AL' }, duration: 1000 },
+        { id: 12, name: '相似', artists: [{ name: 'B' }, { name: 'C' }], album: { name: 'AL2', picUrl: 'http://p/c.jpg' }, duration: 2000 }
+      ] });
+    }
+    if (url.indexOf('/personalized/playlist') >= 0) {
+      return res({ code: 200, result: [{ id: 21, name: 'P', picUrl: 'http://p/p.jpg', playCount: 5 }] });
+    }
+    return res({ code: 500 });
+  };
+  const items = await N.simi(store, 11, 4, { fetchImpl: fetchImpl });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, '12');
+  assert.deepEqual(items[0].artist, ['B', 'C']);
+  assert.equal(items[0].pic, 'https://p/c.jpg');
+  await assert.rejects(function () { return N.simi(store, 'abc', 4, { fetchImpl: fetchImpl }); }, /id 不合法/);
+  const pls = await N.playlists(store, 5, { fetchImpl: fetchImpl });
+  assert.equal(pls.length, 1);
+  assert.equal(pls[0].id, '21');
+  assert.equal(pls[0].pic, 'https://p/p.jpg');
 });

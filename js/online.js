@@ -17,11 +17,15 @@
   const DEFAULT_QUALITY = 'exhigh';
   const RECOMMEND_WORDS = ['晴天', '夜曲', '七里香', '稻香', '告白气球', '起风了', '大鱼', '孤勇者', '平凡之路', '光年之外'];
   const HISTORY_MAX = 20;
+  const LIKED_MAX = 300;
+  const RECENT_MAX = 20;
 
   /* 前端方法名 → 桌面 IPC 名 / HTTP 路由与方法 */
   const METHODS = {
     status:   { ipc: 'status',   path: 'status',   method: 'GET' },
     home:     { ipc: 'home',     path: 'home',     method: 'GET' },
+    simi:     { ipc: 'simi',     path: 'simi',     method: 'GET' },
+    playlists:{ ipc: 'playlists',path: 'playlists',method: 'GET' },
     search:   { ipc: 'search',   path: 'search',   method: 'GET' },
     playlist: { ipc: 'playlist', path: 'playlist', method: 'GET' },
     url:      { ipc: 'url',      path: 'url',      method: 'GET' },
@@ -92,6 +96,73 @@
     FM.store.touch('online.history');
   }
 
+  /* 曲目 id 归一化：接口 / 收藏 / 相似歌曲接口用裸数字 id，播放队列的 track.id 带 music:netease: 前缀 */
+  function normId(v) {
+    return String(v == null ? '' : v).trim().replace(/^music:netease:/, '');
+  }
+
+  /* ── 喜欢（本机收藏，按用户隔离；不写网易云账号，原因同搜索历史）── */
+  function liked() {
+    const v = FM.store.read('online.liked', []);
+    if (!Array.isArray(v)) return [];
+    return v.filter(function (x) { return x && normId(x.id); });
+  }
+  function isLiked(id) {
+    const key = normId(id);
+    if (!key) return false;
+    return liked().some(function (x) { return normId(x.id) === key; });
+  }
+  function toggleLike(item) {
+    const it = item || {};
+    const id = normId(it.mid != null && String(it.mid).trim() ? it.mid : it.id);
+    if (!id) return false;
+    const list = liked();
+    const idx = list.findIndex(function (x) { return normId(x.id) === id; });
+    let on;
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      on = false;
+    } else {
+      const artists = Array.isArray(it.artist) ? it.artist : (it.artist ? [it.artist] : []);
+      list.unshift({
+        id: id,
+        name: String(it.name || it.title || ''),
+        artist: artists.map(String).filter(Boolean),
+        album: String(it.album || ''),
+        pic: normPic(it.pic || it.image || ''),
+        duration: Number(it.duration || 0)
+      });
+      on = true;
+    }
+    FM.store.write('online.liked', list.slice(0, LIKED_MAX));
+    FM.store.touch('online.liked');
+    return on;
+  }
+
+  /* ── 最近播放的在线曲目（猜你喜欢的种子；只记最近 20 首，存本机）── */
+  function recent() {
+    const v = FM.store.read('online.recent', []);
+    if (!Array.isArray(v)) return [];
+    return v.filter(function (x) { return x && normId(x.id); });
+  }
+  function pushRecent(item) {
+    const it = item || {};
+    const id = normId(it.mid != null && String(it.mid).trim() ? it.mid : it.id);
+    if (!id) return;
+    const artists = Array.isArray(it.artist) ? it.artist : (it.artist ? [it.artist] : []);
+    const latest = recent().filter(function (x) { return normId(x.id) !== id; });
+    latest.unshift({
+      id: id,
+      name: String(it.name || it.title || ''),
+      artist: artists.map(String).filter(Boolean),
+      album: String(it.album || ''),
+      pic: normPic(it.pic || it.image || ''),
+      duration: Number(it.duration || 0)
+    });
+    FM.store.write('online.recent', latest.slice(0, RECENT_MAX));
+    FM.store.touch('online.recent');
+  }
+
   /* ── 曲目构造 ── */
   function normPic(u) {
     const s = String(u || '').trim();
@@ -129,6 +200,7 @@
       duration: durMs > 0 ? Math.round(durMs / 1000) : 0,
       trial: false,
       level: '',
+      fee: Number(it.fee || 0),
       order: 0
     };
   }
@@ -140,6 +212,14 @@
     call,
     status: function () { return call('status'); },
     home: function (opts) { return call('home', { refresh: (opts && opts.refresh) ? '1' : '' }); },
+    simi: function (id, opts) {
+      const o = opts || {};
+      return call('simi', { id: String(id || ''), limit: o.limit || 8 });
+    },
+    playlists: function (opts) {
+      const o = opts || {};
+      return call('playlists', { limit: o.limit || 30 });
+    },
     search: function (kw, opts) {
       const o = opts || {};
       return call('search', { q: String(kw || '').trim(), page: o.page || 1, limit: o.limit || 50 });
@@ -158,6 +238,12 @@
     history: history,
     pushHistory: pushHistory,
     clearHistory: clearHistory,
+    liked: liked,
+    isLiked: isLiked,
+    toggleLike: toggleLike,
+    recent: recent,
+    pushRecent: pushRecent,
+    normId: normId,
     normPic: normPic,
     buildTrack: buildTrack
   };

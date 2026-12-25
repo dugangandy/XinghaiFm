@@ -77,6 +77,7 @@ test('票据 / 直链路由 / media 分派 / CSP 白名单', async function (t) 
     /* 老库存的是旧默认域名，内置白名单（含 *.quark.cn）要始终并进去，
        否则夸克把直链换到 dl-c-*.pds.quark.cn 后播放会被 media-src 拦掉 */
     assert.match(csp, /https:\/\/\*\.quark\.cn/, 'CSP 应始终包含内置 CDN 白名单');
+    assert.match(csp, /https:\/\/\*\.music\.126\.net/, 'CSP 应放行网易云 CDN 直链，否则 Electron/网页端会被 media-src 拦掉');
     assert.match(csp, /media-src/);
 
     const rel = '音乐/单曲.flac';

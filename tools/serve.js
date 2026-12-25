@@ -582,6 +582,13 @@ const YT_CSP_EXTRA = YT_MEDIA_HOSTS.map(function (h) {
 }).join(' ') + ' ' + GEO_HOSTS.map(function (h) {
   return 'https://' + h;
 }).join(' ');
+/* 网易云在线音乐直链落在 m*.music.126.net 等 CDN 节点：必须进 media-src，
+   否则 Electron / 网页端的 <audio> 会被 CSP 直接拦掉，报「直链已过期」；
+   安卓原生 ExoPlayer 不经 WebView CSP，所以不受影响。 */
+const NETEASE_MEDIA_CSP = ['*.music.126.net', 'music.126.net', '*.music.163.com'].map(function (h) {
+  return 'https://' + h + ' http://' + h;
+}).join(' ');
+const MEDIA_CSP_EXTRA = YT_CSP_EXTRA + ' ' + NETEASE_MEDIA_CSP;
 
 const CSP = [
   "default-src 'self'",
@@ -590,7 +597,7 @@ const CSP = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https: http:",
-  "media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA,
+  "media-src 'self' blob: data: http://127.0.0.1:* " + MEDIA_CSP_EXTRA,
   "connect-src 'self' http://127.0.0.1:* " + YT_CSP_EXTRA,
   /* hls.js 的 transmux worker 是从 blob: 建的，worker-src 不放行 blob 会把它降级成
      主线程转封装（能播，但更吃 CPU）。放行 blob: 即可，不放宽到任意源。 */
@@ -640,10 +647,10 @@ function alistCspExtra() {
 function cspFor() {
   const extra = alistCspExtra();
   if (!extra) return CSP;
-  /* 注意：media-src 后面还跟着云听域名（YT_CSP_EXTRA），
-     替换时要把整段一起换掉，别把云听域名挤掉 */
-  return CSP.replace("media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA,
-    "media-src 'self' blob: data: http://127.0.0.1:* " + YT_CSP_EXTRA + ' ' + extra);
+  /* 注意：media-src 后面还跟着云听与网易云域名（MEDIA_CSP_EXTRA），
+     替换时要把整段一起换掉，别把它们挤掉 */
+  return CSP.replace("media-src 'self' blob: data: http://127.0.0.1:* " + MEDIA_CSP_EXTRA,
+    "media-src 'self' blob: data: http://127.0.0.1:* " + MEDIA_CSP_EXTRA + ' ' + extra);
 }
 
 /* 配置 / host / CDN 变更后：内存 token、扫描快照、CSP 白名单立即失效，
@@ -2650,6 +2657,8 @@ const server = http.createServer(async function (req, res) {
     try {
       if (sub === 'status') return json(res, await NETEASE.status(store));
       if (sub === 'home') return json(res, await NETEASE.home(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      if (sub === 'simi') return json(res, await NETEASE.simi(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 8));
+      if (sub === 'playlists') return json(res, await NETEASE.playlists(store, Number(u.searchParams.get('limit')) || 30));
       if (sub === 'search') {
         return json(res, await NETEASE.search(
           store,

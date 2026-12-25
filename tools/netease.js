@@ -28,11 +28,18 @@ const TIMEOUT_MS = 8000;
 const LEVELS = ['standard', 'higher', 'exhigh', 'lossless'];
 const DEFAULT_LEVEL = 'exhigh';
 const HOT_PLAYLIST_ID = 3778678;   /* 热歌榜 */
+const CHART_LIMIT = 10;            /* 榜单页每榜 10 首，首页只展示前 3 */
+const CHART_DEFS = [
+  { key: 'surge', id: 19723756, name: '飙升榜', sub: '每小时更新' },
+  { key: 'fresh', id: 3779629, name: '新歌榜', sub: '每日更新' }
+];
 
 const statusCache = { key: '', at: 0, value: null };
 const homeCache = { at: 0, value: null };
 const searchCache = new Map();
 const playlistCache = new Map();
+const simiCache = new Map();
+const plListCache = new Map();
 const pending = new Map();
 
 function makeErr(msg, status) {
@@ -435,23 +442,129 @@ async function home(store, opts) {
     }).filter(function (x) { return x.id && x.name; });
   }
 
-  const settled = await Promise.allSettled([newsong(), hot(), playlists()]);
+  /* 榜单：热歌榜复用 hot() 的结果，其余两榜各取一次 playlist/detail；
+     同一份数据同时供首页 Top3 与「榜单」页签 Top10 */
+  async function chart(def) {
+    const r = await eapiRequest('/eapi/v6/playlist/detail', { id: def.id, n: CHART_LIMIT, s: 0 }, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr(def.name + '暂不可用', 502);
+    const tracks = ((j.playlist && j.playlist.tracks) || []).slice(0, CHART_LIMIT)
+      .map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+    if (!tracks.length) throw makeErr(def.name + '暂无数据', 502);
+    return { key: def.key, name: def.name, sub: def.sub, tracks: tracks };
+  }
+
+  /* 热门歌手 / 新碟：首页与「歌手」页签共用一份数据，接口失败只影响各自区块 */
+  async function artists() {
+    const r = await eapiRequest('/eapi/artist/list', { limit: 12, offset: 0, type: -1, area: -1, initial: -1 }, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('热门歌手暂不可用', 502);
+    return (Array.isArray(j.artists) ? j.artists : []).slice(0, 12).map(function (a) {
+      return {
+        id: String((a && a.id) || ''),
+        name: String((a && a.name) || ''),
+        pic: httpsUrl((a && (a.picUrl || a.img1v1Url)) || ''),
+        alias: normArtist((a && a.alias) || [])
+      };
+    }).filter(function (x) { return x.id && x.name; });
+  }
+  async function albums() {
+    const r = await eapiRequest('/eapi/discovery/newAlbum', { limit: 12 }, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('新碟暂不可用', 502);
+    return (Array.isArray(j.albums) ? j.albums : []).slice(0, 12).map(function (a) {
+      const ar = a && a.artist;
+      return {
+        id: String((a && a.id) || ''),
+        name: String((a && a.name) || ''),
+        pic: httpsUrl((a && a.picUrl) || ''),
+        artist: String((ar && ar.name) || (typeof ar === 'string' ? ar : '') || '')
+      };
+    }).filter(function (x) { return x.id && x.name; });
+  }
+
+  const settled = await Promise.allSettled([
+    newsong(), hot(), playlists(), chart(CHART_DEFS[0]), chart(CHART_DEFS[1]), artists(), albums()
+  ]);
   const parts = settled.map(function (s) { return s.status === 'fulfilled' ? s.value : null; });
   if (parts.every(function (v) { return v === null; })) {
     const firstErr = settled.find(function (s) { return s.status === 'rejected'; });
     throw (firstErr && firstErr.reason) || makeErr('网易云首页加载失败', 502);
   }
+  const hotSongs = parts[1] || [];
+  const charts = [];
+  if (hotSongs.length) charts.push({ key: 'hot', name: '热歌榜', sub: '实时更新', tracks: hotSongs.slice(0, CHART_LIMIT) });
+  if (parts[3]) charts.push(parts[3]);
+  if (parts[4]) charts.push(parts[4]);
+  const failed = [];
+  if (!parts[0]) failed.push('newsong');
+  if (!parts[1]) failed.push('hotSongs');
+  if (!parts[2]) failed.push('playlists');
+  if (!parts[3] || !parts[4]) failed.push('charts');
+  if (!parts[5]) failed.push('artists');
+  if (!parts[6]) failed.push('albums');
   const val = {
     newsong: parts[0] || [],
-    hotSongs: parts[1] || [],
+    hotSongs: hotSongs,
     playlists: parts[2] || [],
-    failed: settled.map(function (s, i) { return s.status === 'rejected' ? ['newsong', 'hotSongs', 'playlists'][i] : ''; }).filter(Boolean)
+    charts: charts,
+    artists: parts[5] || [],
+    albums: parts[6] || [],
+    failed: failed
   };
   /* 有分区失败就不写缓存：下一次请求会重试失败的接口，别让「加载失败」挂满 5 分钟 */
-  if (!val.failed.length) {
+  if (!failed.length) {
     homeCache.at = deps.now();
     homeCache.value = val;
   }
+  return val;
+}
+
+/* ── 相似歌曲（猜你喜欢）：以本机最近播放的一首在线曲目为种子 ──
+   登录态只影响返回曲库的完整度，不依赖账号画像（Cookie 全站共享，普通用户没有各自的网易云画像） */
+async function simi(store, songId, limit, opts) {
+  const deps = depsOf(opts);
+  const sid = String(songId || '').trim();
+  if (!/^\d+$/.test(sid)) throw makeErr('歌曲 id 不合法', 400);
+  const lim = Math.min(20, Math.max(1, parseInt(limit, 10) || 8));
+  const cacheKey = sid + '|' + lim;
+  if (!deps.skipCache) {
+    const hit = simiCache.get(cacheKey);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/v1/discovery/simiSong', { songid: Number(sid), limit: lim, offset: 0 }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('相似歌曲暂不可用', 502);
+  const items = (Array.isArray(j.songs) ? j.songs : []).map(normalizeTrack)
+    .filter(function (x) { return x.id && x.name && x.id !== sid; });
+  simiCache.set(cacheKey, { v: items, t: deps.now() + 10 * 60 * 1000 });
+  if (simiCache.size > 60) simiCache.delete(simiCache.keys().next().value);
+  return items;
+}
+
+/* ── 发现页：更多推荐歌单（与首页同一数据源，首页取前 6，这里取 30）── */
+async function morePlaylists(store, limit, opts) {
+  const deps = depsOf(opts);
+  const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
+  if (!deps.skipCache) {
+    const hit = plListCache.get(lim);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/personalized/playlist', { limit: lim, offset: 0, total: true }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('歌单推荐暂不可用', 502);
+  const val = (Array.isArray(j.result) ? j.result : []).slice(0, lim).map(function (it) {
+    return {
+      id: String((it && it.id) || ''),
+      name: String((it && it.name) || ''),
+      pic: httpsUrl((it && it.picUrl) || ''),
+      playCount: Number((it && it.playCount) || 0),
+      trackCount: Number((it && it.trackCount) || 0)
+    };
+  }).filter(function (x) { return x.id && x.name; });
+  plListCache.set(lim, { v: val, t: deps.now() + 5 * 60 * 1000 });
   return val;
 }
 
@@ -591,6 +704,8 @@ module.exports = {
   qrCheck,
   logout,
   home,
+  simi,
+  playlists: morePlaylists,
   search,
   playlist,
   songUrl,
@@ -609,6 +724,8 @@ module.exports = {
       homeCache.value = null;
       searchCache.clear();
       playlistCache.clear();
+      simiCache.clear();
+      plListCache.clear();
       pending.clear();
     },
     pending
