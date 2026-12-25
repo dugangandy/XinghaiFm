@@ -153,12 +153,13 @@
 #sheet.is-music .sheet-disc{display:none}
 #sheet.is-music .sheet-cover .cover-img{z-index:1}
 
-/* 歌曲信息（对齐酷我：封面顶置、信息与控制区整体贴底，中间留弹性空白） */
+/* 歌曲信息（对齐酷我：标题紧跟封面，固定间距；弹性空白只留在歌词与操作行之间，
+   避免内容短时（无歌词 / 单行歌词）标题被 auto 外边距推到页面中下部） */
 #sheet.is-music .sheet-meta{
   width:100%;
   max-width:var(--mp-w);
-  margin-top:auto;
-  padding:16px 0 0;
+  margin-top:20px;
+  padding:0;
   text-align:left;
   align-self:auto;
 }
@@ -279,15 +280,15 @@
 #sheet.is-music .mp-lyric:hover .mp-lrc-cur{color:#fff}
 #sheet.is-music .mp-lyric[hidden]{display:none}
 
-/* 操作行：喜欢 / 下载 / 歌曲信息 */
+/* 操作行：喜欢 / 下载 / 歌曲信息（贴底锚点：吸收歌词区剩余高度，最小间距 18px） */
 #sheet.is-music .mp-actions{
   display:flex;
   align-items:center;
   justify-content:space-between;
   width:100%;
   max-width:var(--mp-w);
-  margin-top:18px;
-  padding:0 6px;
+  margin-top:auto;
+  padding:18px 6px 0;
 }
 #sheet.is-music .mp-act-btn{
   position:relative;

@@ -224,6 +224,10 @@
     let data = null;
     try { data = json ? JSON.parse(json) : null; } catch (e) {}
     try { if (FM.player && FM.player.onNative) FM.player.onNative(type, data); } catch (e) {}
+    /* 用户从原生视频播放页按返回退出：网页侧落到影视频道首页（旧 APK 不带 back 标记，保持原页面） */
+    if (type === 'closed' && data && data.back && FM.ui && typeof FM.ui.videoBackHome === 'function') {
+      try { FM.ui.videoBackHome(); } catch (e) {}
+    }
   }
 
   /* ── 原生音频回推（壳里由 ExoPlayer 出声时走这三条）──
@@ -401,7 +405,8 @@
 
   /* 返回键：从最上层的浮层往下收，返回 true 表示这次返回被网页消化了。
      各层浮层的关闭方式不一样（遮罩认 mousedown、菜单和封面预览认 click、播放页和侧栏认状态），
-     统一交给 FM.ui.closeTopLayer，壳这边只负责全屏、搜索框和历史栈。 */
+     统一交给 FM.ui.closeTopLayer；关播放页后直接落频道首页（见 FM.ui.channelBack / closeTopLayer）。
+     壳这边只负责全屏、搜索框和频道首页判定——返回 false 表示已在频道首页，由壳决定退后台 / 退出。 */
   function back() {
     if (document.body.classList.contains('app-fs')) { fullscreen(false); return true; }
     if (FM.ui && typeof FM.ui.closeTopLayer === 'function' && FM.ui.closeTopLayer()) return true;
@@ -411,13 +416,10 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     }
-    /* 在线音乐内部层级（歌单详情 / 搜索页签）先让界面自己退一层，再退历史 */
+    /* 在线音乐内部层级（歌单详情 / 搜索页签）先让界面自己退一层 */
     if (FM.ui && typeof FM.ui.onlineBack === 'function' && FM.ui.onlineBack()) return true;
-    if (location.hash && location.hash !== '#/' && history.length > 1) {
-      history.back();
-      return true;
-    }
-    if (FM.ui && typeof FM.ui.backFallback === 'function' && FM.ui.backFallback()) return true;
+    /* 频道子页（专辑/分类/电台播放页等）回所属频道首页；频道首页返回 false 交给壳 */
+    if (FM.ui && typeof FM.ui.channelBack === 'function' && FM.ui.channelBack()) return true;
     return false;
   }
 

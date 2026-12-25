@@ -518,7 +518,7 @@ class VideoPlayerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(10), dp(16), dp(6))
         }
-        val back = iconBtn(R.drawable.ic_back, 44) { finishWithClosed() }
+        val back = iconBtn(R.drawable.ic_back, 44) { finishWithClosed(true) }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
         titleView = TextView(this).apply {
             setTextColor(primary); textSize = 15f; if (dark) setShadowLayer(6f, 0f, 1f, 0x99000000.toInt())
@@ -2833,10 +2833,10 @@ class VideoPlayerActivity : Activity() {
         /* 面板开着先回上一级面板/收面板；横屏全屏再退回竖屏；最后才关播放器 */
         if (sheet != null) { sheetBackOrClose(); return }
         if (isFullscreen) { setFullscreen(false); return }
-        finishWithClosed()
+        finishWithClosed(true)
     }
 
-    private fun finishWithClosed() {
+    private fun finishWithClosed(back: Boolean = false) {
         /* 用户退出前先把进度落盘（此时 player 还在，位置最准），再通知网页、关页面 */
         persistVideoProgress(true)
         val o = trackJson()
@@ -2844,6 +2844,9 @@ class VideoPlayerActivity : Activity() {
             o.put("cur", it.currentPosition / 1000.0)
             o.put("dur", (if (it.duration > 0) it.duration else 0L) / 1000.0)
         }
+        /* back = 用户按返回（手势/返回键/左上角返回箭头）：网页侧据此落回影视频道首页；
+           通知栏划掉退出不算，保持网页原页面 */
+        if (back) o.put("back", true)
         closedEmitted = true
         /* 用户自己关的：会后快照作废，免得点通知又冒出一个已经关掉的视频 */
         clearSession()

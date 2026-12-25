@@ -1247,7 +1247,7 @@ html.fm-light .sheet .sh-trial{
 
 /* ════════════════════════════════════════════════════════════
  * 新版在线音乐搜索页（设计见 plan/online-search-mockup.html）
- * 结构：固定搜索区（联想）→ 历史/热门 → 歌曲/歌手/专辑标签 + 排序 + 年代筛选
+ * 结构：固定搜索区（联想）→ 历史/热门 → 歌曲/歌手/专辑标签 + 排序
  * 令牌：底色/文字/面沿用 --ol-*（和在线首页一致），强调色沿用 --cat-accent
  * （浅色品牌红 / 深色现有青），不再另起一套配色
  * ════════════════════════════════════════════════════════════ */
@@ -1404,7 +1404,7 @@ html.fm-light .sheet .sh-trial{
 .os-hot-word{flex:1;min-width:0;font-size:14px;color:var(--os-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .os-hot-tag{flex:none;font-size:10px;font-weight:700;line-height:1;padding:3px 5px;border-radius:4px;color:var(--os-accent);background:var(--os-accent-soft)}
 
-/* ── 结果头：标签 / 排序 / 筛选 ── */
+/* ── 结果头：标签 / 排序 ── */
 .os-results{padding:6px 0 0;min-height:120px}
 .os-result-head{
   display:flex;align-items:flex-end;justify-content:space-between;gap:14px;
@@ -1432,20 +1432,6 @@ html.fm-light .sheet .sh-trial{
 }
 .os-sort-btn:hover{color:var(--os-text);background:var(--os-hover)}
 .os-sort-btn.on{color:var(--os-accent);background:var(--os-accent-soft)}
-.os-filters{display:flex;flex-direction:column;gap:8px;margin-bottom:15px}
-.os-frow{display:flex;align-items:center;gap:9px;min-width:0}
-.os-flabel{flex:none;width:30px;font-size:12px;color:var(--os-dim);letter-spacing:.02em}
-.os-fchips{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
-.os-fchip{
-  position:relative;flex:none;display:inline-flex;align-items:center;height:30px;padding:0 13px;
-  border-radius:999px;background:var(--os-chip);border:1px solid var(--os-chip-line);
-  box-shadow:var(--os-chip-shadow);font-size:12.5px;line-height:1;color:var(--os-sub);white-space:nowrap;
-  transition:color .15s var(--ease),border-color .15s var(--ease),background .15s var(--ease);
-}
-.os-fchip::before{content:"";position:absolute;inset:-5px -3px}
-.os-fchip:hover{color:var(--os-text);border-color:var(--os-line-2)}
-.os-fchip.on{color:var(--os-on-accent);background:var(--os-accent);border-color:var(--os-accent);font-weight:600;box-shadow:none}
-.os-fchip.on:hover{color:var(--os-on-accent);border-color:var(--os-accent)}
 .os-loading-note{padding:0 2px 8px;font-size:11.5px;color:var(--os-dim)}
 
 /* ── 封面兜底（图片加载失败时去掉 has-photo 露出渐变 + 首字）── */
@@ -1588,8 +1574,6 @@ html.fm-light .sheet .sh-trial{
 .os-sk-tabs{display:flex;gap:22px;border-bottom:1px solid var(--os-line);padding-bottom:12px;margin-bottom:14px}
 .os-sk-tabs .os-sk{width:56px;height:18px}
 .os-sk-note{font-size:12px;color:var(--os-dim);padding:0 0 10px}
-.os-sk-chips{display:flex;gap:8px;margin-bottom:14px}
-.os-sk-chips .os-sk{width:64px;height:30px;border-radius:999px}
 .os-sk,.os-sk-cov,.os-sk-l1,.os-sk-l2,.os-sk-dur{display:block;background:var(--os-hover-2);border-radius:8px}
 .os-sk-row{display:flex;align-items:center;gap:12px;height:64px;border-bottom:1px solid var(--os-line)}
 .os-sk-cov{width:48px;height:48px;border-radius:9px;flex:none}
@@ -1660,14 +1644,6 @@ html.fm-light .sheet .sh-trial{
   .os-sort{padding-bottom:8px}
   .os-sort-label{display:none}
   .os-sort-btn{height:30px;padding:0 9px;font-size:11.5px}
-
-  .os-filters{gap:2px;margin-bottom:10px;margin-left:-2px;margin-right:-2px}
-  .os-frow{gap:7px}
-  .os-flabel{width:28px;font-size:11.5px}
-  .os-fchips{gap:7px;overflow-x:auto;overflow-y:hidden;padding:5px 2px;margin:-5px -2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
-  .os-fchips::-webkit-scrollbar{display:none}
-  .os-fchip{height:40px;padding:0 12px;font-size:13px}
-  .os-fchip::before{display:none}
 
   .os-song-list{border-radius:14px}
   .os-song{gap:9px;min-height:66px;padding:9px 6px 9px 9px}

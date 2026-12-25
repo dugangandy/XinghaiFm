@@ -1216,6 +1216,119 @@
     if (t) go(t.hash);
   }
 
+  /* ── 频道首页（安卓返回手势 / 手机顶栏返回的落点）──
+     音乐 / 广播 / 有声书 / 影视 各自以底部 tab 为频道首页；
+     从播放页或频道内子页返回时直接落到所属频道首页，不再沿历史栈退到上一个子页或别的频道。
+     已经站在频道首页时返回 false，让安卓壳决定退后台 / 退出（见 js/android.js / MainActivity）。 */
+  /* 打开专辑时记下来源频道：默认单库时音乐 / 有声书 / 影视 tab 共用同一个资源库，
+     只凭库 id 分不出频道，见 js/channel-nav.js ofAlbum */
+  const albumChannelById = Object.create(null);
+  function channelHomeHash(ch) { return FM.channelNav.homeHash(ch); }
+  function channelOfTrack(t) {
+    if (!t) return '';
+    const origin = t.albumId
+      ? (albumChannelById[t.albumId] || (state.view === 'album' && state.albumId === t.albumId ? channelOfAlbum() : ''))
+      : '';
+    /* 共用库时 mpIsMusicTrack 会把有声书也当音乐，只有音乐 / 有声书库不同（能唯一判定）才用它兜底 */
+    let musicTrack = false;
+    if (!t.radio && t.kind !== 'video' && !t.music) {
+      const mLib = tabBrowseLibId('music') || findMusicLibId();
+      const aLib = tabBrowseLibId('audiobook');
+      if (mLib && mLib !== aLib) musicTrack = mpIsMusicTrack(t);
+    }
+    return FM.channelNav.ofTrack({
+      track: t, albumOrigin: origin, view: state.view, isMusicTrack: musicTrack
+    });
+  }
+  function channelOfAlbum() {
+    let a = null;
+    try {
+      const B = albumBrowse();
+      if (B && B.model) a = B.model.album(state.albumId);
+      if (!a) a = L.album(state.albumId);
+    } catch (e) {}
+    return FM.channelNav.ofAlbum({
+      album: a,
+      libId: state.albumLib || FM.fs.activeId || '',
+      origin: albumChannelById[state.albumId] || '',
+      videoLib: tabBrowseLibId('video'),
+      audioLib: tabBrowseLibId('audiobook'),
+      musicLib: tabBrowseLibId('music'),
+      musicDefault: findMusicLibId()
+    });
+  }
+  function channelOfView() {
+    return FM.channelNav.ofView(state.view, state.view === 'album' ? channelOfAlbum() : '', state.catKind);
+  }
+  function atChannelHome(ch) {
+    if (state.q) return false;
+    if (ch === 'music') {
+      return state.view === 'music' && location.hash === '#/music' &&
+        !state.musicSearch && onlineState.tab !== 'search' && !onlineState.playlistId;
+    }
+    if (ch === 'radio') return state.view === 'radio' && !state.radioId;
+    if (ch === 'home') return state.view === 'home' && (!location.hash || location.hash === '#/');
+    return state.view === ch && location.hash === channelHomeHash(ch);
+  }
+  /* 音乐频道回首页时把本地搜索 / 在线搜索 / 歌单详情这类内部层收掉；
+     mode 传入时同时切到与当前播放曲目一致的音乐来源（在线歌回在线首页，本地歌回本地首页） */
+  function resetMusicChannel(mode) {
+    if (localSearchTimer) { clearTimeout(localSearchTimer); localSearchTimer = 0; }
+    state.musicSearch = false;
+    state.musicInput = '';
+    state.musicQ = '';
+    if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+    if (onlineState.suggestTimer) { clearTimeout(onlineState.suggestTimer); onlineState.suggestTimer = 0; }
+    /* 在途搜索 / 联想作废，避免回首页后旧结果回写或再进搜索页看到残留查询 */
+    onlineState.searchSeq++;
+    onlineState.suggestSeq++;
+    onlineState.searchInput = '';
+    onlineState.suggestQ = '';
+    onlineState.suggestItems = [];
+    onlineClearSearchState();
+    onlineResetSearchView();
+    onlineState.tab = 'discover';
+    onlineState.navTab = 'recommend';
+    onlineState.playlistId = '';
+    onlineState.playlist = null;
+    onlineState.playlistError = '';
+    onlineState.playlistSeq++;
+    onlineState.suggestOpen = false;
+    onlineState.suggestIndex = -1;
+    if ((mode === 'online' || mode === 'local') && musicMode() !== mode) {
+      FM.store.write('music.mode', mode);
+      FM.store.touch('music.mode');
+    }
+  }
+  /* 回频道首页：替换当前历史记录而不是 push，避免返回后历史栈里还留着刚才的子页 */
+  function goChannelHome(ch, opts) {
+    if (!ch) return false;
+    if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
+    if (ch === 'music') resetMusicChannel(opts && opts.musicMode);
+    const home = channelHomeHash(ch);
+    if (location.hash === home) { route(); return true; }
+    try { history.replaceState(null, '', home); route(); }
+    catch (e) { location.hash = home; }
+    return true;
+  }
+  /* 安卓系统返回键的频道收口（js/android.js 调）：播放页 / 子页回所属频道首页；
+     已在频道首页返回 false，让壳走退后台 / 退出 */
+  function channelBack() {
+    if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
+    if (state.q) { route(); return true; }
+    const ch = channelOfView();
+    if (!ch) return false;
+    if (atChannelHome(ch)) return false;
+    return goChannelHome(ch);
+  }
+  /* 原生视频播放页按返回退出后落到影视频道首页（新 APK 的 closed 事件带 back 标记） */
+  function videoBackHome() {
+    /* navLocked 时交给 goChannelHome 提示并吃掉这次返回（和 channelBack 一致），
+       不要静默 return false（closed 回调不看返回值，会停在原页面无反馈） */
+    if (atChannelHome('video')) return false;
+    return goChannelHome('video');
+  }
+
   /* 在 tab 页头手动选浏览库：只改这个 tab 显示哪个库，不切活动库、不断播 */
   function pickTabLib(key) {
     openLibSwitch(null, { browse: key });
@@ -1621,19 +1734,18 @@
     if (navLocked()) { toast(NAV_LOCK_TIP); return; }
     if (state.q) { route(); return; }
     if (onlineBack()) return;
-    if (location.hash && location.hash !== '#/' && history.length > 1) { history.back(); return; }
-    /* 冷启动直接落在电台播放页（#/radio/<id>）时没有上一页可退，兜底回电台列表 */
-    if (state.view === 'radio' && state.radioId) { go('#/radio'); return; }
+    if (channelBack()) return;
     go('#/');
   }
 
-  /* 安卓系统返回键的历史栈兜底（js/android.js 调）：冷启动深链没有历史时回电台列表，而不是直接退出 App */
+  /* 安卓系统返回键的频道收口（保留旧导出名，js/android.js 现在直接调 channelBack） */
   function backFallback() {
-    if (state.view === 'radio' && state.radioId && !state.q) { go('#/radio'); return true; }
-    return false;
+    return channelBack();
   }
 
   function route() {
+    const prevView = state.view;
+    const prevQ = !!state.q;
     /* 手势返回 / 前进键切页时收起「更多」这类浮层，别让它盖在新页面上 */
     closeMenu();
     popClose();
@@ -1673,6 +1785,11 @@
     else if (seg[0] === 'settings' && seg[1] === 'albums') { state.view = 'albumManage'; }
     else if (seg[0] === 'radio' && seg[1]) { state.view = 'radio'; state.radioId = seg[1]; }
     else { state.view = seg[0]; }
+    /* 从频道 tab 点进专辑时记下来源频道，供返回落首页用；搜索浮层里点进来的不算来源 */
+    if (state.view === 'album' && state.albumId && !prevQ &&
+        (prevView === 'audiobook' || prevView === 'music' || prevView === 'video')) {
+      albumChannelById[state.albumId] = prevView;
+    }
     if (state.view === 'dlRemove') state.dlSel = {};
     if (state.view === 'dlMore') state.dlMoreSel = {};
     if (state.view.indexOf('dl') === 0 || state.view === 'downloads') {
@@ -3189,8 +3306,7 @@
     searchRes: { songs: { items: [], total: 0 }, artists: { items: [], total: 0 }, albums: { items: [], total: 0 } },
     searchTab: 'songs',
     searchSort: { songs: 'hot', artists: 'hot', albums: 'hot' },
-    searchEra: { songs: '', albums: '' },
-    searchPlay: [],          /* 当前「歌曲」标签按筛选 / 排序后的播放队列 */
+    searchPlay: [],          /* 当前「歌曲」标签排序后的播放队列 */
     searchPlayArtists: [],
     searchPlayAlbums: [],
     /* 输入联想 */
@@ -4182,9 +4298,6 @@
     artists: [['hot', '热度'], ['music', '单曲数']],
     albums: [['hot', '热度'], ['new', '最新']]
   };
-  const OS_ERAS = [
-    ['', '全部'], ['pre2000', '2000 年前'], ['2000s', '2000–2009'], ['2010s', '2010–2019'], ['2020s', '2020 至今']
-  ];
   const OS_SUG_TYPE = { song: '歌曲', artist: '歌手', album: '专辑' };
   const OS_EMPTY_TAB = function () {
     return { items: [], total: 0, error: '' };
@@ -4201,16 +4314,6 @@
     return String(text).split(re).map(function (part, i) {
       return i % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part);
     }).join('');
-  }
-  function osEraKey(ts) {
-    const t = Number(ts) || 0;
-    if (!t) return '';
-    const y = new Date(t).getFullYear();
-    if (!y) return '';
-    if (y < 2000) return 'pre2000';
-    if (y < 2010) return '2000s';
-    if (y < 2020) return '2010s';
-    return '2020s';
   }
   function osYear(ts) {
     const t = Number(ts) || 0;
@@ -4229,12 +4332,9 @@
     return (onlineState.searchRes && onlineState.searchRes[kind]) || { items: [], total: 0, error: '' };
   }
 
-  /* ── 三类结果视图（筛选 + 排序后的列表，同时记下播放队列）── */
+  /* ── 三类结果视图（排序后的列表，同时记下播放队列）── */
   function osSongsView() {
-    const era = onlineState.searchEra.songs || '';
-    let list = (osSearchRes('songs').items || []).filter(function (it) {
-      return !era || osEraKey(it.publishTime) === era;
-    });
+    let list = (osSearchRes('songs').items || []).slice();
     if (onlineState.searchSort.songs === 'new') {
       list = list.slice().sort(function (a, b) { return (Number(b.publishTime) || 0) - (Number(a.publishTime) || 0); });
     }
@@ -4250,18 +4350,12 @@
     return list;
   }
   function osAlbumsView() {
-    const era = onlineState.searchEra.albums || '';
-    let list = (osSearchRes('albums').items || []).filter(function (it) {
-      return !era || osEraKey(it.publishTime) === era;
-    });
+    let list = (osSearchRes('albums').items || []).slice();
     if (onlineState.searchSort.albums === 'new') {
       list = list.slice().sort(function (a, b) { return (Number(b.publishTime) || 0) - (Number(a.publishTime) || 0); });
     }
     onlineState.searchPlayAlbums = list;
     return list;
-  }
-  function osHasActiveFilter(kind) {
-    return !!(kind !== 'artists' && onlineState.searchEra[kind]);
   }
 
   /* ── 行 / 卡片 HTML ── */
@@ -4368,7 +4462,6 @@
     return '<div class="os-results os-skeleton" aria-label="正在搜索">' +
       '<div class="os-sk-tabs"><span class="os-sk"></span><span class="os-sk"></span><span class="os-sk"></span></div>' +
       '<div class="os-sk-note">正在搜索…</div>' +
-      '<div class="os-sk-chips"><span class="os-sk"></span><span class="os-sk"></span><span class="os-sk"></span><span class="os-sk"></span></div>' +
       '<div class="os-sk-list">' + rows + '</div>' +
     '</div>';
   }
@@ -4384,35 +4477,21 @@
 
   function osTabEmptyHtml(kind) {
     const label = (OS_TABS.filter(function (t) { return t.key === kind; })[0] || {}).label || '结果';
-    const filtered = osHasActiveFilter(kind);
-    const title = filtered ? '当前筛选下没有' + label : '没有找到相关' + label;
-    const desc = filtered ? '把筛选放宽一些，或重置后再看全部结果。' : '换个更短的关键词，或者看看其他分类的结果。';
+    const title = '没有找到相关' + label;
+    const desc = '换个更短的关键词，或者看看其他分类的结果。';
     const R = onlineState.searchRes;
     let acts = '';
-    if (filtered) acts += '<button type="button" class="os-btn primary" data-os-reset-filters="1">重置筛选</button>';
     OS_TABS.forEach(function (t) {
       if (t.key === kind) return;
       const n = (R[t.key] && R[t.key].total) || (R[t.key] && R[t.key].items.length) || 0;
       if (n > 0) acts += '<button type="button" class="os-btn" data-os-tab="' + t.key + '">看' + t.label + '（' + onlineFmtCount(n) + '）</button>';
     });
-    if (!filtered) acts += '<button type="button" class="os-btn ghost" data-os-clear="1">换个关键词</button>';
-    if (!acts) acts = '<button type="button" class="os-btn primary" data-os-clear="1">清空关键词</button>';
+    acts += '<button type="button" class="os-btn ghost" data-os-clear="1">换个关键词</button>';
     return '<div class="os-empty">' +
       '<span class="os-empty-ic">' + icon('empty-box') + '</span>' +
       '<b>' + esc(title) + '</b><p>' + esc(desc) + '</p>' +
       '<div class="os-empty-acts">' + acts + '</div>' +
     '</div>';
-  }
-
-  /* ── 结果区：标签 / 排序 / 筛选 / 列表 ── */
-  function osFiltersHtml(kind) {
-    if (kind === 'artists') return '';
-    const cur = onlineState.searchEra[kind] || '';
-    const chips = OS_ERAS.map(function (e) {
-      const on = cur === e[0];
-      return '<button type="button" class="os-fchip' + (on ? ' on' : '') + '" data-os-era="' + e[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(e[1]) + '</button>';
-    }).join('');
-    return '<div class="os-filters"><div class="os-frow"><span class="os-flabel">年代</span><div class="os-fchips" role="group" aria-label="年代筛选">' + chips + '</div></div></div>';
   }
 
   function osTabErrorHtml(msg) {
@@ -4478,7 +4557,6 @@
         '<div class="os-rtabs" role="tablist" aria-label="搜索结果分类">' + tabsHtml + '</div>' +
         '<div class="os-sort">' + sortHtml + '</div>' +
       '</div>' +
-      osFiltersHtml(tab) +
       (onlineState.searchLoading ? '<div class="os-loading-note">正在刷新结果…</div>' : '') +
       '<div class="os-tab-body" role="tabpanel">' + content + '</div>' +
     '</div>';
@@ -4848,7 +4926,7 @@
         if (el.hasAttribute(attrs[i])) return '[' + attrs[i] + '][data-idx="' + q(idx) + '"]';
       }
     }
-    const list = ['data-os-more', 'data-os-tab', 'data-os-sort', 'data-os-era', 'data-os-word'];
+    const list = ['data-os-more', 'data-os-tab', 'data-os-sort', 'data-os-word'];
     for (let i = 0; i < list.length; i++) {
       if (el.hasAttribute(list[i])) return '[' + list[i] + '="' + q(el.getAttribute(list[i]) || '') + '"]';
     }
@@ -5022,7 +5100,6 @@
   function onlineResetSearchView(opts) {
     if (!(opts && opts.keepTab)) onlineState.searchTab = 'songs';
     onlineState.searchSort = { songs: 'hot', artists: 'hot', albums: 'hot' };
-    onlineState.searchEra = { songs: '', albums: '' };
     onlineState.songSheetId = '';
   }
 
@@ -5556,21 +5633,6 @@
           onlineState.searchSort[tab] = v;
           onlinePaintResults();
         }
-        return;
-      }
-      const osEra = e.target.closest('[data-os-era]');
-      if (osEra) {
-        const tab = onlineState.searchTab || 'songs';
-        if (tab === 'songs' || tab === 'albums') {
-          onlineState.searchEra[tab] = osEra.dataset.osEra || '';
-          onlinePaintResults();
-        }
-        return;
-      }
-      if (e.target.closest('[data-os-reset-filters]')) {
-        const tab = onlineState.searchTab || 'songs';
-        if (tab === 'songs' || tab === 'albums') onlineState.searchEra[tab] = '';
-        onlinePaintResults();
         return;
       }
       const osPlay = e.target.closest('[data-os-play]');
@@ -7520,7 +7582,7 @@
         '<div class="empty"><div class="empty-art">' + icon('folder') + '</div>' +
           '<h3>「' + esc(name) + '」里找不到这张专辑</h3>' +
           '<p>可能已被移出资源库或改名，返回列表重新选择即可；当前播放不会被打断。</p>' +
-          '<div class="empty-actions"><button class="btn btn-primary" data-act="back">返回上一页</button></div>' +
+          '<div class="empty-actions"><button class="btn btn-primary" data-act="channel-back">返回上一页</button></div>' +
         '</div>';
       return wrap;
     }
@@ -9036,6 +9098,8 @@
         case 'music-mode': setMusicMode(id); break;
         case 'music-search': toggleMusicSearch(); break;
         case 'open-downloads': if (FM.android) FM.android.openDownloads(); break;
+        /* 桌面端页内返回保持浏览器后退；手机 / 壳内走频道收口，和硬件返回键一致 */
+        case 'channel-back': if (inlineBack()) history.back(); else goBack(); break;
         case 'back': history.back(); break;
         case 'resume': { const t = L.track(id); if (t) P.playTrack(t); break; }
         case 'open-album':
@@ -9924,7 +9988,7 @@
       wrap.innerHTML = '<div class="am-head"><h1 class="am-title">专辑管理</h1></div>' +
         '<div class="am-empty">' + icon('eye-off') + '<h3>只有管理员可以管理封面</h3>' +
         '<p>当前账号是只读的，补封面请让管理员在主机上操作。</p>' +
-        '<button class="btn btn-primary" data-act="back">返回</button></div>';
+        '<button class="btn btn-primary" data-act="channel-back">返回</button></div>';
       return wrap;
     }
     if (!(FM.fs.native || FM.fs.server)) {
@@ -14905,8 +14969,20 @@
     /* 在线搜索的手机端操作表挂在 body 的 portal 里，不在 queue/sheet 体系内，返回键要先单独收掉它 */
     if (onlineState.songSheetId) { onlineCloseSheet(); return true; }
     if (refs.sheet.classList.contains('open') && refs.sheet.classList.contains('is-music') && mpLrcOpen) { mpCloseLyrics(); return true; }
+    if (refs.sheet.classList.contains('open') && refs.sheet.classList.contains('is-music') && mpPanelOpen) { mpSetPanelOpen(false); return true; }
     if (queueOpen) { toggleQueue(); return true; }
-    if (refs.sheet.classList.contains('open')) { closeSheet(); return true; }
+    if (refs.sheet.classList.contains('open')) {
+      const solo = refs.sheet.classList.contains('queue-solo');
+      const t = P.current;
+      closeSheet();
+      /* 安卓返回关播放页：直接落到曲目所属的频道首页，而不是身后的专辑详情 / 搜索结果 */
+      if (!solo) {
+        const ch = channelOfTrack(t);
+        if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });
+        else if (ch && !atChannelHome(ch)) goChannelHome(ch);
+      }
+      return true;
+    }
     if (refs.sidebar.classList.contains('open')) { closeDrawer(); return true; }
     if (refs.searchPop && !refs.searchPop.hidden) { popClose(); return true; }
     return false;
@@ -14916,6 +14992,8 @@
     init, renderAll, flushBootRender, paintTrack, syncMode, downloadsChanged,
     closeTopLayer,
     backFallback,
+    channelBack,
+    videoBackHome,
     onlineBack,
     autoRescan, runScan, enterLib, switchLib, addLibFlow, needRescan, syncScanIfNewer,
     isLibSwitching: function () { return libSwitchDepth > 0; },

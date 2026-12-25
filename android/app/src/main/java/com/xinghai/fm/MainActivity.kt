@@ -699,7 +699,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /* 返回键：先让网页处理（关播放页 / 抽屉 / 搜索），再退历史，最后双击退出 ── */
+    /* 返回键：先让网页处理（关播放页 / 抽屉 / 搜索 / 回频道首页）。
+       网页返回 true = 这一下被界面消化；返回 false = 已在频道首页，直接退后台 / 退出，
+       不再走 WebView 历史（否则会退回刚才的专辑/搜索等子页）。
+       页面还没加载到带 FM.android 的网页（登录页等）时结果为 none，保持原来的历史/退出兜底。 */
     override fun onBackPressed() {
         if (customView != null) {
             hideVideo()
@@ -714,9 +717,14 @@ class MainActivity : Activity() {
             super.onBackPressed()
             return
         }
-        w.evaluateJavascript("(window.FM && FM.android && typeof FM.android.back === 'function') ? FM.android.back() : false") { value ->
-            if (value == "true") return@evaluateJavascript
-            if (w.canGoBack()) w.goBack() else leave()
+        w.evaluateJavascript("(window.FM && FM.android && typeof FM.android.back === 'function') ? String(FM.android.back()) : 'none'") { value ->
+            val v = value?.trim('"') ?: ""
+            when (v) {
+                "true" -> return@evaluateJavascript
+                "false" -> leave()
+                /* none（登录页等还没带 FM.android）/ null（页面跳转、JS 异常）都走历史兜底 */
+                else -> if (w.canGoBack()) w.goBack() else leave()
+            }
         }
     }
 
