@@ -10460,7 +10460,8 @@
     if (refs.pbKind) refs.pbKind.hidden = P.kind !== 'video';
     /* 广播的列表键打开节目单/回听，不是播放队列 */
     const listTitle = isRadio ? '节目单' : '播放队列';
-    if (refs.pbQueue) refs.pbQueue.title = listTitle;
+    /* 点播：音频（有声书/音乐）走播放列表弹层，影视仍是播放队列面板 */
+    if (refs.pbQueue) refs.pbQueue.title = isRadio ? '节目单' : (isVideoTrack ? '播放队列' : '播放列表');
     if (refs.pbQueue) refs.pbQueue.innerHTML = icon(isRadio ? 'playlist' : 'list');
     if (refs.btnSheetQueue) refs.btnSheetQueue.title = listTitle;
     if (refs.shmQueue) refs.shmQueue.title = listTitle;
@@ -11828,6 +11829,9 @@
       if (FM.android && P.kind === 'video') { openQueueSolo(); return; }
       /* 广播：列表键看该台节目单/回听，不弹只有一个台的播放队列 */
       if (openProgramSheetOfCurrent()) return;
+      /* 有声书 / 音乐：和电台一样用独立弹层显示播放列表，不展开全屏播放页 */
+      if (P.kind !== 'video') { openQueueSheet(); return; }
+      /* 影视保持原来的全屏播放页 + 队列面板 */
       if (!refs.sheet.classList.contains('open')) openSheet();
       if (refs.sheet.classList.contains('open') && !queueOpen) toggleQueue();
     });
@@ -12134,6 +12138,117 @@
     document.body.classList.add('sheet-open');
     syncChrome();
     if (!queueOpen) toggleQueue();
+  }
+
+  /* 播放列表弹层（有声书 / 音乐）：和电台节目单弹层共用同一套底部抽屉容器、
+     遮罩与层级（openModal 负责点击遮罩 / 返回键收起），只从迷你播放栏的列表键触发，
+     不再先展开全屏播放页或把队列面板内嵌进去 */
+  function openQueueSheet() {
+    const body = U.el('div', { class: 'radio-sheet queue-sheet' });
+    body.innerHTML =
+      '<div class="rs-grab" aria-hidden="true"></div>' +
+      '<div class="rs-tabs queue-sheet-head">' +
+        '<h2 class="rs-tab on">播放列表</h2>' +
+        '<span class="qs-count" aria-live="polite"></span>' +
+      '</div>' +
+      '<div class="rs-body queue-sheet-body"></div>';
+    const listEl = body.querySelector('.queue-sheet-body');
+    const countEl = body.querySelector('.qs-count');
+    let offTrack = null;
+    let offQueue = null;
+    let renderRaf = 0;
+    let scrollCurrent = false;
+
+    function rowHtml(t, i, on) {
+      const a = t.albumId ? L.album(t.albumId) : null;
+      const cover = a ? a.cover : (t.music ? (t.image || t.pic || '') : '');
+      const seedStyle = (a && a.seed != null) ? ' style="' + U.coverVars(a.seed) + '"' : '';
+      const initial = U.initials(a ? a.title : (t.title || ''), true);
+      let art;
+      if (cover) art = '<img class="qs-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">';
+      else if (t.radio) art = icon('radio');
+      else if (t.kind === 'video') art = icon('video');
+      else if (t.music && !t.title) art = icon('music');
+      else art = '<span class="qs-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
+      const isIco = !cover && (t.radio || t.kind === 'video');
+      let subline;
+      if (a) subline = a.title || '';
+      else if (t.radio) subline = t.sub ? radioSubText({ sub: t.sub }) : '电台';
+      else if (t.music) subline = [t.sub, t.album].filter(Boolean).join(' · ') || '网易云音乐';
+      else if (t.kind === 'video') subline = '视频';
+      else subline = '';
+      const durTxt = t.duration ? fmtT(t.duration) : '';
+      return '<button type="button" class="rs-row qs-row' + (on ? ' on-air' : '') + '" data-qs-i="' + i + '">' +
+        '<span class="qs-thumb' + (cover ? ' has-photo' : '') + (isIco ? ' is-ico' : '') + '"' + seedStyle + '>' + art + '</span>' +
+        '<span class="rs-main">' +
+          '<span class="rs-name">' + esc(t.title || '—') + '</span>' +
+          (subline ? '<span class="rs-sub"><span class="rs-recent-sub">' + esc(subline) + '</span></span>' : '') +
+        '</span>' +
+        '<span class="qs-tail">' +
+          (on
+            ? '<span class="rs-eq" aria-hidden="true"><i></i><i></i><i></i></span><span class="qs-now">正在播放</span>'
+            : (durTxt ? '<span class="qs-dur">' + durTxt + '</span>' : '')) +
+        '</span>' +
+      '</button>';
+    }
+    function scrollToCurrent() {
+      const on = listEl.querySelector('.rs-row.on-air');
+      if (on && on.scrollIntoView) on.scrollIntoView({ block: 'center' });
+    }
+    function render(opts) {
+      const o = opts || {};
+      const q = P.queue || [];
+      const keepTop = o.keepScroll ? listEl.scrollTop : 0;
+      if (countEl) countEl.textContent = q.length ? ((P.index + 1) + ' / ' + q.length) : '';
+      if (!q.length) {
+        listEl.innerHTML = '<div class="rs-state"><span>播放列表为空</span></div>';
+        return;
+      }
+      listEl.innerHTML = q.map(function (t, i) { return rowHtml(t, i, i === P.index); }).join('');
+      if (o.keepScroll) listEl.scrollTop = keepTop;
+      if (o.focus) scrollToCurrent();
+    }
+    /* 切歌和队列更新常在同一拍里接连触发：合并到一帧里只重绘一次；
+       切歌后把新的当前项滚回视野，单纯队列变化则保留原滚动位置 */
+    function scheduleRender(focus) {
+      if (focus) scrollCurrent = true;
+      if (renderRaf) return;
+      renderRaf = requestAnimationFrame(function () {
+        renderRaf = 0;
+        const focusNow = scrollCurrent;
+        scrollCurrent = false;
+        if (m.mask.isConnected) render({ keepScroll: !focusNow, focus: focusNow });
+      });
+    }
+
+    const m = openModal({
+      head: false, body: body, cls: 'radio-sheet-modal queue-sheet-modal',
+      maskCls: 'radio-sheet-mask', actions: [],
+      onClose: function () {
+        if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+        if (offTrack) { offTrack(); offTrack = null; }
+        if (offQueue) { offQueue(); offQueue = null; }
+      }
+    });
+    render();
+    /* 正在播的那一行滚到可见区域中间，和电台节目单弹层定位当前节目一致 */
+    requestAnimationFrame(function () { if (m.mask.isConnected) scrollToCurrent(); });
+    /* 弹层开着时自动切下一首 / 队列变化，同步高亮与计数 */
+    offTrack = P.on('track', function () { scheduleRender(true); });
+    offQueue = P.on('queue', function () { scheduleRender(false); });
+
+    body.addEventListener('click', function (e) {
+      const row = e.target.closest('[data-qs-i]');
+      if (!row) return;
+      const i = parseInt(row.dataset.qsI, 10);
+      const q = P.queue || [];
+      if (isNaN(i) || i < 0 || i >= q.length) return;
+      /* 先收起弹层并解绑监听，再切歌：避免 setQueue 同步触发的 track/queue
+         把列表重绘一遍后才关闭，也避免重绘把被点的行节点换掉 */
+      m.close();
+      P.setQueue(q, i, { autoplay: true });
+    });
+    return m;
   }
 
   function closeSheet() {
