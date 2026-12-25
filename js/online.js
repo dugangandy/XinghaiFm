@@ -32,6 +32,7 @@
     albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
     playlist: { ipc: 'playlist', path: 'playlist', method: 'GET' },
     url:      { ipc: 'url',      path: 'url',      method: 'GET' },
+    lyric:    { ipc: 'lyric',    path: 'lyric',    method: 'GET' },
     qrCreate: { ipc: 'qr',       path: 'qr',       method: 'POST' },
     qrCheck:  { ipc: 'qrCheck',  path: 'qr/check', method: 'GET' },
     logout:   { ipc: 'logout',   path: 'logout',   method: 'POST' }
@@ -324,6 +325,7 @@
       const level = o.level || quality();
       return call('url', { id: String(id || ''), level: level });
     },
+    lyric: function (id) { return call('lyric', { id: String(id || '') }); },
     qrCreate: function () { return call('qrCreate'); },
     qrCheck: function (key) { return call('qrCheck', { key: String(key || '') }); },
     logout: function () { return call('logout'); },

@@ -1025,6 +1025,7 @@ function bindIpc() {
         case 'download': data = await onlineDownload(store, P); break;
         case 'playlist': data = await NETEASE.playlist(store, String(P.id || '')); break;
         case 'url': data = await NETEASE.songUrl(store, String(P.id || ''), String(P.level || '')); break;
+        case 'lyric': data = await NETEASE.lyric(store, String(P.id || '')); break;
         case 'qr': data = await NETEASE.qrCreate(store); break;
         case 'qrCheck': data = await NETEASE.qrCheck(store, String(P.key || '')); break;
         case 'logout': await NETEASE.logout(store); data = { loggedIn: false }; break;

@@ -402,10 +402,6 @@
   <div class="sheet-inner">
     <header class="sheet-top">
       <button class="icon-btn" id="btnCollapse" title="收起 (Esc)"><svg class="i"><use href="#i-down"/></svg></button>
-      <div class="mp-mode-tabs" id="mpModeTabs" role="tablist" aria-label="音乐来源">
-        <button type="button" class="mp-mode-tab" role="tab" data-mp-mode="online" aria-selected="false">在线音乐</button>
-        <button type="button" class="mp-mode-tab" role="tab" data-mp-mode="local" aria-selected="false">本地音乐</button>
-      </div>
       <button class="icon-btn mp-only" id="mpSearchBtn" title="搜索歌曲" aria-label="搜索歌曲"><svg class="i"><use href="#i-search"/></svg></button>
       <button class="icon-btn" id="btnSheetQueue" title="播放队列"><svg class="i"><use href="#i-list"/></svg></button>
     </header>
@@ -477,8 +473,9 @@
       <p id="shSub"><span id="shSubText">—</span><span class="mp-tags" id="mpTags"></span><span class="fav-tag" id="shFavTag" hidden>已收藏</span><span class="sh-trial" id="shTrialTag" hidden>试听</span></p>
     </div>
 
-    <!-- 音乐播放页（在线 / 本地）：制作信息（专辑）行 -->
+    <!-- 音乐播放页（在线 / 本地）：制作信息（专辑）行 + 当前歌词行（点开完整歌词） -->
     <div class="mp-credit" id="mpCredit" hidden></div>
+    <button type="button" class="mp-lyric" id="mpLyric" hidden title="查看完整歌词"><span id="mpLyricText">暂无歌词</span></button>
 
     <!-- 移动端操作行：下载 / 倍速 / 播放模式 / 收藏 / 更多（桌面端仍用下面的 .sheet-extra） -->
     <div class="sheet-actions sm-only">
@@ -534,15 +531,6 @@
       <button class="icon-btn ac-fav" id="shAlbumFav" title="收藏专辑"><svg class="i"><use href="#i-heart"/></svg></button>
     </div>
 
-    <!-- 音乐播放页专属音量行：静音 / 音量条 / 百分比 / 来源说明 -->
-    <div class="mp-volume" id="mpVolume">
-      <button type="button" class="mp-vol-btn" id="mpMute" title="静音 (M)" aria-label="静音"><svg class="i"><use href="#i-volume"/></svg></button>
-      <div class="mp-vol-slider" id="mpVolScrub" role="slider" aria-label="音量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
-        <span class="mp-vol-fill"></span><span class="mp-vol-thumb"></span>
-      </div>
-      <span class="mp-vol-pct" id="mpVolPct">100%</span>
-      <span class="mp-source-note" id="mpSourceNote"></span>
-    </div>
   </div>
 
   <div class="queue-panel" id="queuePanel" hidden>

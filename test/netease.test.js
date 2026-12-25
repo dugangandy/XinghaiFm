@@ -505,3 +505,34 @@ test('artistSongs / albumTracks：热门歌曲与专辑曲目归一化、非法 
   await assert.rejects(function () { return N.albumTracks(store, 'x', { fetchImpl: fetchImpl }); }, function (e) { return e.status === 400; });
   await assert.rejects(function () { return N.albumTracks(store, 8, { fetchImpl: fetchImpl, skipCache: true }); }, function (e) { return e.status === 502; });
 });
+
+test('lyric：LRC 解析多时间戳复用行、offset 与小数位，非法 id / 错误码报错', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const lrc = [
+    '[ti:测试]',
+    '[offset:500]',
+    '[00:01.00]第一句',
+    '[00:02.5][01:03.25]副歌复用',
+    '[00:05.123]第三句',
+    '[00:06.00]'
+  ].join('\n');
+  let fetched = 0;
+  const fetchImpl = async function () {
+    fetched++;
+    return res({ code: 200, lrc: { lyric: lrc } });
+  };
+  const r = await N.lyric(store, 42, { fetchImpl: fetchImpl, skipCache: true });
+  assert.deepEqual(r.lines, [
+    [1.5, '第一句'],
+    [3, '副歌复用'],
+    [5.62, '第三句'],
+    [63.75, '副歌复用']
+  ]);
+  /* 命中缓存不再请求 */
+  const again = await N.lyric(store, 42, { fetchImpl: fetchImpl });
+  assert.deepEqual(again.lines, r.lines);
+  assert.equal(fetched, 1);
+  await assert.rejects(function () { return N.lyric(store, 'abc'); }, function (e) { return e.status === 400; });
+  await assert.rejects(function () { return N.lyric(store, 43, { fetchImpl: async function () { return res({ code: 404 }); }, skipCache: true }); }, function (e) { return e.status === 502; });
+});

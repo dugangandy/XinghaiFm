@@ -2717,6 +2717,7 @@ const server = http.createServer(async function (req, res) {
       if (sub === 'url') {
         return json(res, await NETEASE.songUrl(store, u.searchParams.get('id') || '', u.searchParams.get('level') || ''));
       }
+      if (sub === 'lyric') return json(res, await NETEASE.lyric(store, u.searchParams.get('id') || ''));
       if (sub === 'qr') {
         if (req.method !== 'POST') return send(res, 405, 'method not allowed', { 'content-type': 'text/plain; charset=utf-8' });
         if (!adminOnly('只有管理员可以登录网易云')) return;

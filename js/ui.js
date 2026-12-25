@@ -93,10 +93,10 @@
       shmQueue: $('shmQueue'), shmSleep: $('shmSleep'),
       shAlbumCard: $('shAlbumCard'), shAlbumCover: $('shAlbumCover'),
       shAlbumTitle: $('shAlbumTitle'), shAlbumSub: $('shAlbumSub'), shAlbumFav: $('shAlbumFav'),
-      /* 音乐播放页专属（在线 / 本地）：模式切换 / 标签 / 操作行 / 音量行 / 面板 */
-      mpModeTabs: $('mpModeTabs'), mpSearchBtn: $('mpSearchBtn'), mpTags: $('mpTags'), mpCredit: $('mpCredit'),
+      /* 音乐播放页专属（在线 / 本地）：标签 / 歌词 / 操作行 / 面板 */
+      mpSearchBtn: $('mpSearchBtn'), mpTags: $('mpTags'), mpCredit: $('mpCredit'),
+      mpLyric: $('mpLyric'), mpLyricText: $('mpLyricText'),
       mpActions: $('mpActions'), mpLike: $('mpLike'), mpDownload: $('mpDownload'), mpMore: $('mpMore'),
-      mpVolume: $('mpVolume'), mpMute: $('mpMute'), mpVolScrub: $('mpVolScrub'), mpVolPct: $('mpVolPct'), mpSourceNote: $('mpSourceNote'),
       mpLoop: $('mpLoop'), mpQueue: $('mpQueue'), mpQueueBadge: $('mpQueueBadge'),
       mpScrim: $('mpScrim'), mpPanel: $('mpPanel'), mpQueueCount: $('mpQueueCount'), mpLibTab: $('mpLibTab'),
       mpPanelClose: $('mpPanelClose'), mpSearchInput: $('mpSearchInput'), mpSearchClear: $('mpSearchClear'), mpChips: $('mpChips'),
@@ -10653,12 +10653,6 @@
     if (refs.vVolNum) refs.vVolNum.textContent = n;
     refs.btnVol.innerHTML = ic;
     refs.vVol.innerHTML = ic;
-    if (refs.mpVolScrub) {
-      refs.mpVolScrub.style.setProperty('--p', n + '%');
-      refs.mpVolScrub.setAttribute('aria-valuenow', String(n));
-    }
-    if (refs.mpVolPct) refs.mpVolPct.textContent = n + '%';
-    if (refs.mpMute) refs.mpMute.innerHTML = ic;
     if (RP) RP.syncVolume(v, muted);
   }
 
@@ -10715,11 +10709,14 @@
   let mpOnlineQ = '';
   let mpOnlineTimer = 0;
   let mpHomeWait = false;
-  let mpPendingSwitchOnline = false;
   let mpSaved = null;          // { online:{list,index,curId}, local:{...} }，落在 mp.queues
   let mpSaveTimer = 0;
   let mpLastMode = '';
-  let mpSwitchingLocal = false;
+  let mpLrcMid = '';           // 当前已加载歌词的曲目 id（在线 mid）
+  let mpLrcLines = [];         // [[秒, 文本], ...]
+  let mpLrcIdx = -1;           // 当前高亮行
+  let mpLrcSeq = 0;
+  let mpLrcModal = null;       // 打开着的完整歌词弹窗（openModal 句柄），播放推进时同步高亮
 
   function mpQualityInfo() {
     const key = (FM.online && FM.online.quality) ? FM.online.quality() : 'exhigh';
@@ -10853,7 +10850,6 @@
         mpHomeWait = false;
         if (!onlineState.home) { mpEnsureHome(); return; }
         mpRenderPanelIfMusic('online');
-        mpFinishPendingSwitch();
       }, 400);
       return;
     }
@@ -10864,12 +10860,10 @@
       onlineState.homeAt = Date.now();
       mpHomeWait = false;
       mpRenderPanelIfMusic('online');
-      mpFinishPendingSwitch();
     }).catch(function (e) {
       mpHomeWait = false;
       mpLibError = (e && e.message) || '网络异常';
       mpRenderPanelIfMusic('online');
-      mpFinishPendingSwitch();
     });
   }
   function mpDoOnlineSearch(q) {
@@ -10904,94 +10898,7 @@
     mpRenderPanel();
   }
 
-  /* ── 模式切换 ── */
-  function mpApplySwitch(mode, list, idx) {
-    if (!list || !list.length) return;
-    const i = Math.max(0, Math.min(list.length - 1, Number(idx) || 0));
-    if (P.playing) P.pause();
-    /* silent：只换队列与当前曲目，不为「切过来看一眼」先取在线直链；
-       再点播放时 play() 发现 mediaTrackId !== cur.id 会整条载入 */
-    P.setQueue(list.slice(), i, { silent: true });
-    mpFilter = 'all';
-    mpQ = '';
-    if (refs.mpSearchInput) refs.mpSearchInput.value = '';
-    mpOnlineQ = ''; mpLibItems = []; mpLibError = ''; mpLibSeq++;
-    mpRenderPanel();
-    toast('已切换到' + (mode === 'online' ? '在线音乐' : '本地音乐'));
-  }
-  function mpFinishPendingSwitch() {
-    if (!mpPendingSwitchOnline) return;
-    mpPendingSwitchOnline = false;
-    const cur = P.current;
-    if (cur && mpIsMusicTrack(cur) && mpModeOf(cur) === 'online') return;
-    const saved = mpRestoreSaved('online');
-    const list = saved.list.length ? saved.list : mpOnlineHomeTracks().slice(0, 100);
-    if (list.length) { mpApplySwitch('online', list, saved.list.length ? saved.index : 0); return; }
-    const err = mpLibError || onlineState.homeError || '';
-    toast(err ? '在线曲库暂时不可用：' + err : '在线曲库暂时没有可播放的歌曲', 'warn');
-  }
-  function mpSwitchMode(mode, retried) {
-    mode = mode === 'local' ? 'local' : 'online';
-    const cur = P.current;
-    if (cur && mpIsMusicTrack(cur) && mpModeOf(cur) === mode) return;
-    mpSyncSaved();
-    const saved = mpRestoreSaved(mode);
-    let list = saved.list;
-    let idx = saved.index;
-    let reopen = false;
-    if (mode === 'local') {
-      const B = mpLocalBrowse();
-      const browsed = (B && B.model) ? mpLocalTracks(B) : [];
-      /* 本地音乐库不是当前活动库：本地文件地址按活动库解析，队列里不管是恢复的还是新生成的
-         都得先把活动库切到音乐库，再进入本地模式（切库会停播并收起播放页，完成后重新打开） */
-      if (B && B.foreign && B.libId && browsed.length && !retried) {
-        if (mpSwitchingLocal) return;
-        mpSwitchingLocal = true;
-        reopen = !!(refs.sheet && refs.sheet.classList.contains('open'));
-        toast('正在切换到「' + (browseName(B) || '本地音乐') + '」…');
-        switchLib(B.libId, { keepRoute: true }).then(function () {
-          mpSwitchingLocal = false;
-          if (FM.fs.activeId !== B.libId) { toast('本地音乐库切换失败，请稍后重试', 'warn'); return; }
-          mpSwitchMode('local', true);
-          if (reopen && P.current && mpIsMusicTrack(P.current) && refs.sheet && !refs.sheet.classList.contains('open')) {
-            openSheet();
-          }
-        }, function () {
-          mpSwitchingLocal = false;
-          toast('本地音乐库切换失败，请稍后重试', 'warn');
-        });
-        return;
-      }
-      if (!list.length) {
-        const seed = (B && B.model && !B.foreign) ? browsed.slice(0, 100) : [];
-        if (!seed.length) { toast('本地音乐库还没有歌曲', 'warn'); return; }
-        list = seed; idx = 0;
-      }
-    } else if (!list.length) {
-      const seed = mpOnlineHomeTracks().slice(0, 100);
-      if (seed.length) { list = seed; idx = 0; }
-      else if (mpLibError) { toast('在线曲库暂时不可用：' + mpLibError, 'warn'); return; }
-      else {
-        toast('正在加载在线曲库…');
-        mpPendingSwitchOnline = true;
-        mpEnsureHome();
-        return;
-      }
-    }
-    mpApplySwitch(mode, list, idx);
-  }
-
   /* ── 舞台绘制 ── */
-  function mpPaintModeTabs(mode) {
-    const host = refs.mpModeTabs;
-    if (!host) return;
-    const m = mode || mpCurMode();
-    U.$$('.mp-mode-tab', host).forEach(function (b) {
-      const on = b.dataset.mpMode === m;
-      b.setAttribute('aria-selected', on ? 'true' : 'false');
-      b.tabIndex = on ? 0 : -1;
-    });
-  }
   function mpPaintLike(t) {
     const btn = refs.mpLike;
     if (!btn) return;
@@ -11037,21 +10944,120 @@
     el.textContent = txt;
     el.hidden = !txt;
   }
-  function mpPaintSource(t) {
-    const el = refs.mpSourceNote;
-    if (!el) return;
-    let txt = '';
-    if (t && mpIsMusicTrack(t)) {
-      if (t.music) {
-        const q = mpQualityInfo();
-        txt = '在线 · ' + q.label + (q.sub ? ' ' + q.sub : '');
-      } else {
-        const ext = String(t.ext || '').toUpperCase();
-        txt = '本地' + (ext ? ' · ' + ext : '') + (t.size ? ' · ' + fmtS(t.size) : '');
-      }
+  /* ── 歌词：在线曲目按 mid 拉 LRC，按播放进度高亮当前行，点开完整歌词 ── */
+  function mpCloseLrcModal() {
+    const m = mpLrcModal;
+    mpLrcModal = null;
+    if (m) { try { m.close(); } catch (e) {} }
+  }
+  function mpSyncLrcModal() {
+    const list = mpLrcModal ? mpLrcModal.box.querySelector('.mp-lrc-list') : null;
+    if (!list || !list.isConnected) return;
+    const prev = list.querySelector('.mp-lrc-line.on');
+    if (prev) prev.classList.remove('on');
+    const cur = mpLrcIdx >= 0 ? list.children[mpLrcIdx] : null;
+    if (!cur) return;
+    cur.classList.add('on');
+    const top = Math.max(0, cur.offsetTop - list.clientHeight / 2 + cur.clientHeight / 2);
+    if (typeof list.scrollTo === 'function') list.scrollTo({ top: top, behavior: 'smooth' });
+    else list.scrollTop = top;
+  }
+  function mpSetLyricState(text, empty) {
+    const btn = refs.mpLyric;
+    if (!btn) return;
+    btn.classList.toggle('empty', !!empty);
+    btn.disabled = !!empty;
+    btn.title = empty ? '暂无歌词' : '查看完整歌词';
+    if (refs.mpLyricText) refs.mpLyricText.textContent = text;
+  }
+  function mpPaintLyric(time) {
+    const btn = refs.mpLyric;
+    if (!btn || !mpLrcLines.length) return;
+    const sec = Math.max(0, Number(time) || 0);
+    let idx = -1;
+    for (let i = 0; i < mpLrcLines.length; i++) {
+      if (mpLrcLines[i][0] > sec + 0.25) break;
+      idx = i;
     }
-    el.textContent = txt;
-    el.title = txt;
+    if (idx !== mpLrcIdx) {
+      mpLrcIdx = idx;
+      /* 首句时间戳之前不提前显示首句，留空一行 */
+      if (refs.mpLyricText) refs.mpLyricText.textContent = idx >= 0 ? mpLrcLines[idx][1] : '';
+      mpSyncLrcModal();
+    }
+  }
+  function mpLoadLyric(t) {
+    const btn = refs.mpLyric;
+    if (!btn) return;
+    const mid = (t && t.music && t.mid) ? String(t.mid) : '';
+    btn.hidden = !(t && mpIsMusicTrack(t));
+    if (!mid) {
+      mpCloseLrcModal();
+      mpLrcMid = '';
+      mpLrcSeq++;
+      mpLrcLines = [];
+      mpLrcIdx = -1;
+      mpSetLyricState('暂无歌词', true);
+      return;
+    }
+    /* 同一首重绘（补封面、切收藏等会再调 paintTrack）：保留已加载歌词，不重置也不重复请求 */
+    if (mpLrcMid === mid) return;
+    mpCloseLrcModal();
+    mpLrcMid = mid;
+    mpLrcLines = [];
+    mpLrcIdx = -1;
+    mpSetLyricState('正在加载歌词…', true);
+    const seq = ++mpLrcSeq;
+    if (!FM.online || !FM.online.lyric) {
+      mpSetLyricState('暂无歌词', true);
+      return;
+    }
+    FM.online.lyric(mid).then(function (r) {
+      if (seq !== mpLrcSeq) return;
+      mpLrcLines = (r && Array.isArray(r.lines)) ? r.lines : [];
+      mpLrcIdx = -1;
+      if (!mpLrcLines.length) {
+        mpSetLyricState('暂无歌词', true);
+        return;
+      }
+      mpSetLyricState('', false);
+      mpPaintLyric(P.media ? P.media.currentTime : 0);
+    }).catch(function () {
+      if (seq !== mpLrcSeq) return;
+      mpLrcLines = [];
+      mpLrcMid = '';
+      mpSetLyricState('暂无歌词', true);
+    });
+  }
+  function mpOpenLyrics() {
+    const t = P.current;
+    if (!t || !mpIsMusicTrack(t) || !mpLrcLines.length) return;
+    const list = U.el('div', { class: 'mp-lrc-list' });
+    mpLrcLines.forEach(function (line, i) {
+      list.appendChild(U.el('button', {
+        type: 'button',
+        class: 'mp-lrc-line' + (i === mpLrcIdx ? ' on' : ''),
+        text: line[1],
+        dataset: { mpLrcSeek: line[0] }
+      }));
+    });
+    list.addEventListener('click', function (e) {
+      const line = e.target.closest('[data-mp-lrc-seek]');
+      if (!line) return;
+      const sec = Number(line.dataset.mpLrcSeek);
+      if (isFinite(sec)) P.seek(sec);
+    });
+    const m = openModal({
+      title: '歌词 · ' + (t.title || ''),
+      body: list,
+      actions: [{ label: '关闭', cls: 'btn-primary' }],
+      onClose: function () { if (mpLrcModal === m) mpLrcModal = null; }
+    });
+    mpLrcModal = m;
+    setTimeout(function () {
+      const on = list.querySelector('.mp-lrc-line.on');
+      if (on) list.scrollTop = Math.max(0, on.offsetTop - list.clientHeight / 2 + on.clientHeight / 2);
+    }, 60);
   }
   function mpPaintDownload(t) {
     const btn = refs.mpDownload;
@@ -11073,7 +11079,9 @@
     }
     if (!isMusicTrack) {
       if (refs.mpCredit) refs.mpCredit.hidden = true;
+      if (refs.mpLyric) refs.mpLyric.hidden = true;
       if (refs.mpTags) refs.mpTags.innerHTML = '';
+      mpLoadLyric(null);
       return;
     }
     mpLastMode = mpModeOf(t);
@@ -11084,10 +11092,9 @@
       if (refs.shSubText) refs.shSubText.textContent = sub;
       else if (refs.shSub) refs.shSub.textContent = sub;
     }
-    mpPaintModeTabs(mpLastMode);
     mpPaintTags(t);
     mpPaintCredit(t);
-    mpPaintSource(t);
+    mpLoadLyric(t);
     mpPaintDownload(t);
     mpPaintLike(t);
     mpUpdateBadge();
@@ -11532,13 +11539,7 @@
   }
   function mpBind() {
     mpLoadSavedQueues();
-    if (refs.mpModeTabs) {
-      refs.mpModeTabs.addEventListener('click', function (e) {
-        const b = e.target.closest('[data-mp-mode]');
-        if (!b) return;
-        mpSwitchMode(b.dataset.mpMode);
-      });
-    }
+    if (refs.mpLyric) refs.mpLyric.addEventListener('click', mpOpenLyrics);
     if (refs.mpSearchBtn) refs.mpSearchBtn.addEventListener('click', mpOpenSearch);
     if (refs.mpLike) refs.mpLike.addEventListener('click', mpLikeCurrent);
     if (refs.mpDownload) {
@@ -11549,7 +11550,6 @@
       });
     }
     if (refs.mpMore) refs.mpMore.addEventListener('click', mpOpenInfo);
-    if (refs.mpMute) refs.mpMute.addEventListener('click', function () { P.toggleMute(); });
     if (refs.mpLoop) refs.mpLoop.addEventListener('click', function () { P.cycleLoop(); toast('播放模式：' + P.loopLabel); });
     if (refs.mpQueue) {
       refs.mpQueue.addEventListener('click', function () {
@@ -11670,6 +11670,9 @@
     P.on('kind', applyKind);
     P.on('state', function (playing) { paintState(playing); syncAlbumPlayBtn(); syncLocateFab(); });
     P.on('time', paintTime);
+    P.on('time', function () {
+      if (refs.sheet && refs.sheet.classList.contains('is-music')) mpPaintLyric(P.media ? P.media.currentTime : 0);
+    });
     P.on('rate', paintRate);
     P.on('volume', paintVolume);
     P.on('loop', paintLoop);
@@ -12231,12 +12234,6 @@
     setupScrub(refs.shScrub, {
       seek: r => P.seekRatio(r),
       preview: (r, text) => { refs.shTip.textContent = text; refs.shTip.style.setProperty('--tipx', (r * 100) + '%'); }
-    });
-    setupScrub(refs.mpVolScrub, {
-      self: true,
-      seek: r => P.setVolume(r),
-      preview: null,
-      live: r => P.setVolume(r)
     });
     setupScrub(refs.volScrub, {
       vertical: true, self: true, holder: '.vol-wrap',

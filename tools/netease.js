@@ -923,6 +923,47 @@ async function songUrl(store, id, level, opts) {
   return { url: '', br: 0, level: reqLevel, trial: false, message: msg };
 }
 
+const lyricCache = new Map();
+
+/* 歌词：eapi/song/lyric 返回 LRC 文本，拆成 [[秒, 文本], ...]，前端按播放进度高亮当前行 */
+async function lyric(store, songId, opts) {
+  const deps = depsOf(opts);
+  const mid = String(songId || '').trim();
+  if (!/^\d+$/.test(mid)) throw makeErr('歌曲 id 不合法', 400);
+  const hit = lyricCache.get(mid);
+  if (!deps.skipCache && hit && hit.t > deps.now()) return hit.v;
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/song/lyric', { id: Number(mid), lv: 1, kv: 1, tv: -1 }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('歌词暂不可用', 502);
+  const raw = String((j.lrc && j.lrc.lyric) || '');
+  const om = /\[offset:\s*(-?\d+)\]/.exec(raw);
+  const offset = om ? (Number(om[1]) / 1000) : 0;
+  const tag = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+  const lines = [];
+  raw.split(/\r?\n/).forEach(function (row) {
+    const times = [];
+    let m;
+    let end = 0;
+    tag.lastIndex = 0;
+    while ((m = tag.exec(row)) !== null) {
+      const sec = Number(m[1]) * 60 + Number(m[2]) + (Number((m[3] || '0').padEnd(3, '0')) / 1000) + offset;
+      times.push(Math.max(0, Math.round(sec * 100) / 100));
+      end = tag.lastIndex;
+    }
+    if (!times.length) return;
+    /* 一行多个时间戳（副歌复用）：文本取最后一个时间标签之后的部分，别把后面的标签带进歌词 */
+    const text = row.slice(end).trim();
+    if (!text) return;
+    times.forEach(function (sec) { lines.push([sec, text]); });
+  });
+  lines.sort(function (a, b) { return a[0] - b[0]; });
+  const val = { lines: lines.slice(0, 600) };
+  lyricCache.set(mid, { v: val, t: deps.now() + 10 * 60 * 1000 });
+  if (lyricCache.size > 100) lyricCache.delete(lyricCache.keys().next().value);
+  return val;
+}
+
 module.exports = {
   KEY_AUTH,
   LEVELS,
@@ -940,6 +981,7 @@ module.exports = {
   albumTracks,
   playlist,
   songUrl,
+  lyric,
   _internals: {
     eapiEncrypt,
     weapiEncrypt,
