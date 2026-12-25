@@ -2491,43 +2491,7 @@ body.catalog-route #view .grid:not(.home-sec-grid) .card.playing .card-cover{
 .fm-light body.catalog-route #view .home-sec-grid .card.playing .card-cover{
   box-shadow:0 0 0 2px var(--cat-accent),var(--cat-cover-shadow);
 }
-/* 播放中角标占左上角：所属库 / 已隐藏角标挪到左下，避免盖住播放角标（首页与内容页一致） */
-body.catalog-route #view .card.playing .card-lib,
-body.catalog-route #view .card.playing .card-hidden{top:auto;bottom:8px}
-/* 两个角标同时存在时并排（隐藏角标 24px 宽），不互相叠住 */
-body.catalog-route #view .card-cover:has(.card-hidden) .card-lib{left:36px;max-width:calc(100% - 44px)}
-
-/* 播放中角标：动态均衡器图标（替代文字标签；.card.playing 时才显示） */
-.badge-playing{
-  display:none;position:absolute;left:6px;top:6px;z-index:4;
-  width:27px;height:22px;border-radius:7px;
-  align-items:center;justify-content:center;
-  background:rgba(6,9,16,.58);border:1px solid rgba(255,255,255,.18);
-  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
-  box-shadow:0 4px 12px -6px rgba(0,0,0,.6);
-}
-.card.playing .badge-playing{display:inline-flex}
-.badge-playing .eq{display:inline-flex;align-items:flex-end;justify-content:center;gap:2px;width:13px;height:11px}
-.badge-playing .eq i{
-  display:block;flex:1;height:100%;border-radius:2px;background:var(--cat-accent,var(--accent-ink));
-  transform-origin:bottom;animation:eqBar .9s ease-in-out infinite;
-}
-.badge-playing .eq i:nth-child(1){animation-delay:0s}
-.badge-playing .eq i:nth-child(2){animation-delay:.18s}
-.badge-playing .eq i:nth-child(3){animation-delay:.36s}
 @keyframes eqBar{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
-@media (prefers-reduced-motion:reduce){
-  .badge-playing .eq i{animation:none;transform:scaleY(.7)}
-  .badge-playing .eq i:nth-child(2){transform:scaleY(1)}
-}
-/* 浅色主题：深色半透明角标压在浅色卡片上显脏，改成白底 + 强调色声波，
-   和右上角收藏角标（白底红心）保持同一套浅色角标语言 */
-.fm-light .badge-playing{
-  background:rgba(255,255,255,.94);
-  border-color:rgba(15,23,42,.06);
-  box-shadow:0 2px 8px -2px rgba(20,25,40,.24);
-}
-.fm-light .badge-playing .eq i{background:var(--cat-accent,#d81e2a)}
 
 /* 空态 */
 body.catalog-route #view .empty{

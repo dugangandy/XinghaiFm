@@ -1750,8 +1750,6 @@
         (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
         (a.fav && !o.hideFav ? '<span class="card-fav" title="已收藏">' + icon('heart-fill') + '</span>' : '') +
         (!o.hideLib && (foreign || browseLib || o.showLib) && o.libName ? '<span class="card-lib" title="所属资源库">' + esc(o.libName) + '</span>' : '') +
-        /* 播放中角标：动态均衡器图标（仅 .card.playing 时显示，由 applyPlayingState 切换） */
-        '<span class="badge-playing" role="img" aria-label="播放中" title="播放中"><span class="eq"><i></i><i></i><i></i></span></span>' +
         '<button class="card-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部">' + icon('play') + '</button>' +
       '</div>' +
       '<div class="card-body">' +
