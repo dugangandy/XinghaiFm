@@ -823,6 +823,9 @@ body.app-fs .vstage{
   /* 广播列表页：顶栏收起（原本只剩品牌 + 搜索的空壳），让中央台/地方台成为页面最顶部 */
   body.radio-list-route .topbar{display:none !important}
   body.radio-list-route .view{padding-top:calc(var(--sat) + 8px)}
+  /* 音乐频道：顶栏收起，本地音乐/在线音乐标签与搜索按钮坐在页面最顶部（样式见 online.css 的 .music-toolbar） */
+  body.music-route .topbar{display:none !important}
+  body.music-route .view{padding-top:calc(var(--sat) + 8px)}
   .radio-view .radio-toolbar{padding:6px 2px 10px}
   .radio-view .radio-tabs{width:100%;gap:2px}
   .radio-view .radio-tabs .r-scope{flex:1;height:46px;padding:0 4px;font-size:18px}

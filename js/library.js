@@ -980,6 +980,51 @@
     };
   }
 
+  /* 音乐频道本地搜索：只搜一个模型（活动库或跨库只读快照），只出音频。
+     专辑过滤掉只有视频的目录，曲目排除视频；隐藏专辑按 showHidden 口径。
+     返回完整命中数与列表，由界面决定首屏截断多少。 */
+  function searchMusic(model, q, opt) {
+    const o = opt || {};
+    const key = FM.search.normalize(q);
+    if (!key || !model) return { albums: [], tracks: [], albumCount: 0, trackCount: 0 };
+    const showHidden = !!o.showHidden;
+    const rawAlbums = model.allAlbums ? model.allAlbums({ showHidden: true }) : [];
+    const hidden = new Set();
+    const hitAlbums = [];
+    rawAlbums.forEach(function (a) {
+      if (a.hidden) hidden.add(a.id);
+      if (a.hidden && !showHidden) return;
+      if (((a.count || 0) - (a.videoCount || 0)) <= 0) return;
+      const s = FM.search.scoreAlbum(a, key);
+      if (s > 0) hitAlbums.push({ a: a, s: s });
+    });
+    hitAlbums.sort(function (x, y) {
+      return (y.s - x.s) || U.naturalCompare(x.a.path || x.a.title || '', y.a.path || y.a.title || '');
+    });
+
+    const rawTracks = model.tracks ? model.tracks() : [];
+    const pyTracks = rawTracks.length <= TRACK_PY_LIMIT;
+    const hitTracks = [];
+    for (let i = 0; i < rawTracks.length; i++) {
+      const t = rawTracks[i];
+      if (t.kind === 'video') continue;
+      if (!showHidden && hidden.has(t.albumId)) continue;
+      const title = String(t.title || '');
+      const s = pyTracks ? FM.search.scoreText(title, key) : (title.toLowerCase().indexOf(key) >= 0 ? 70 : 0);
+      if (s > 0) hitTracks.push({ t: t, s: s });
+    }
+    hitTracks.sort(function (x, y) {
+      return (y.s - x.s) || U.naturalCompare(x.t.title || '', y.t.title || '');
+    });
+
+    return {
+      albums: hitAlbums.map(function (x) { return x.a; }),
+      albumCount: hitAlbums.length,
+      tracks: hitTracks.map(function (x) { return x.t; }),
+      trackCount: hitTracks.length
+    };
+  }
+
   /* 专辑视图：v2 存的是数组，这里还原成对象给跨库搜索 / 库列表用。
      还原结果挂在缓存对象上（不可枚举，JSON.stringify 带不出去），一次解析只做一遍 */
   function indexAlbums(cached) {
@@ -1610,7 +1655,7 @@
     album: id => albumMap.get(id) || null,
     track: id => trackMap.get(id) || null,
     albumTracks: id => byAlbum.get(id) || [],
-    search, searchAll, invalidateSearch,
+    search, searchAll, searchMusic, invalidateSearch,
     stats,
     progressOf, setProgress, removeProgress, clearProgress, albumStat,
     progressForLib, progressEntries,

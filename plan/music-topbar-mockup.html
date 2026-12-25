@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>星海 FM · 音乐频道顶栏优化效果图</title>
+<style>
+/* ── 基础 ─────────────────────────────────────────────── */
+:root{
+  --font:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --grad:linear-gradient(120deg,#22d3ee 0%,#8b5cf6 52%,#f472b6 100%);
+  --ease:cubic-bezier(.22,.9,.24,1);
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:#070a11;color:#e9eefb;
+  font-family:var(--font);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:default}
+input{font:inherit;color:inherit;background:none;border:0;outline:none;padding:0}
+.i{width:20px;height:20px;display:block;flex:none}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+
+/* 内容页深色令牌（取自 css/components.css） */
+.cat{
+  --cat-bg:#05070e;
+  --cat-card:rgba(17,23,38,.88);
+  --cat-line:rgba(255,255,255,.085);
+  --cat-line-2:rgba(255,255,255,.12);
+  --cat-title:#e9eefb;
+  --cat-sub:#aab4cb;
+  --cat-dim:#7a869e;
+  --cat-accent:#22d3ee;
+  --cat-accent-soft:rgba(34,211,238,.08);
+  --cat-accent-line:rgba(34,211,238,.32);
+  --cat-on-accent:#04070d;
+  --cat-danger:#ff8095;
+  --cat-danger-line:rgba(255,110,130,.3);
+  --cat-danger-soft:rgba(255,110,130,.08);
+  --cat-shadow:0 18px 36px -28px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.055);
+  --cat-hover:rgba(255,255,255,.065);
+  --cat-chip-bg:rgba(255,255,255,.05);
+  --cat-chip-line:rgba(255,255,255,.12);
+  --cat-chip-shadow:none;
+  --cat-cover-shadow:0 16px 34px -22px rgba(0,0,0,.9);
+  --cat-play-shadow:0 7px 16px -9px rgba(34,211,238,.55);
+  --cat-row-bg:transparent;
+  --cat-row-line:transparent;
+  --cat-row-shadow:none;
+  --cat-row-hover:rgba(255,255,255,.065);
+}
+/* 内容页浅色令牌 */
+.theme-light{
+  --cat-bg:#f5f6f8;
+  --cat-card:#ffffff;
+  --cat-line:rgba(15,23,42,.06);
+  --cat-line-2:rgba(15,23,42,.12);
+  --cat-title:#1a1a1a;
+  --cat-sub:#6b7280;
+  --cat-dim:#8e8e93;
+  --cat-accent:#d81e2a;
+  --cat-accent-soft:rgba(216,30,42,.07);
+  --cat-accent-line:rgba(216,30,42,.32);
+  --cat-on-accent:#ffffff;
+  --cat-danger:#b4233c;
+  --cat-danger-line:rgba(180,35,60,.24);
+  --cat-danger-soft:rgba(180,35,60,.07);
+  --cat-shadow:0 1px 2px rgba(20,25,40,.04);
+  --cat-chip-bg:#ffffff;
+  --cat-chip-line:rgba(15,23,42,.12);
+  --cat-chip-shadow:0 1px 2px rgba(20,25,40,.04);
+  --cat-cover-shadow:0 8px 20px -14px rgba(20,25,40,.35);
+  --cat-play-shadow:0 7px 16px -9px rgba(216,30,42,.65);
+}
+
+/* ── 画板 ─────────────────────────────────────────────── */
+.board{
+  width:1800px;padding:38px 48px 38px;
+  background:
+    radial-gradient(900px 420px at 10% -4%,rgba(34,211,238,.10),transparent 62%),
+    radial-gradient(820px 420px at 96% 8%,rgba(139,92,246,.10),transparent 64%),
+    linear-gradient(180deg,#080c14,#070a11 58%);
+}
+.board-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding-bottom:22px;border-bottom:1px solid rgba(255,255,255,.07);margin-bottom:24px}
+.eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;letter-spacing:.2em;color:#8f9bb3;text-transform:uppercase}
+.eyebrow i{width:6px;height:6px;border-radius:50%;background:#22d3ee;box-shadow:0 0 10px rgba(34,211,238,.9)}
+.board-head h1{margin:10px 0 0;font-size:32px;font-weight:800;letter-spacing:.01em;color:#f3f6fd;line-height:1.2}
+.board-head h1 em{font-style:normal;background:linear-gradient(100deg,#67e8f9,#c4b5fd 55%,#f9a8d4);-webkit-background-clip:text;background-clip:text;color:transparent}
+.board-head p{margin:9px 0 0;font-size:13px;line-height:1.6;color:#8f9bb3}
+.board-head p b{color:#c6d0e3;font-weight:600}
+.head-tags{display:flex;align-items:center;gap:8px;flex:none;padding-bottom:4px}
+.tag{display:inline-flex;align-items:center;height:26px;padding:0 11px;border-radius:99px;font-size:11px;font-weight:600;letter-spacing:.02em;color:#aab4cb;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09)}
+.tag.accent{color:#67e8f9;background:rgba(34,211,238,.09);border-color:rgba(34,211,238,.28)}
+
+/* ── 分区标题 ─────────────────────────────────────────── */
+.sec{margin-bottom:28px}
+.sec:last-of-type{margin-bottom:22px}
+.sec-head{display:flex;align-items:center;gap:12px;margin-bottom:13px}
+.sec-no{font-size:11px;font-weight:800;letter-spacing:.14em;color:#67e8f9;font-variant-numeric:tabular-nums}
+.sec-title{font-size:15px;font-weight:700;color:#e9eefb;letter-spacing:.01em}
+.sec-line{flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.10),transparent)}
+.sec-note{font-size:11.5px;color:#7f8aa3;flex:none}
+
+/* ── 桌面端 ───────────────────────────────────────────── */
+.shots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.shot{min-width:0}
+.shot-cap{display:flex;align-items:baseline;gap:10px;margin-bottom:9px;padding:0 2px}
+.shot-cap b{font-size:13.5px;font-weight:700;color:#e9eefb;flex:none}
+.shot-cap span{font-size:11.5px;color:#7f8aa3;line-height:1.4}
+.d-frame{
+  height:656px;border-radius:16px;overflow:hidden;position:relative;
+  background:var(--cat-bg);border:1px solid rgba(255,255,255,.10);
+  box-shadow:0 32px 64px -38px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.045);
+}
+.d-app{display:flex;height:100%}
+.d-side{
+  width:148px;flex:none;display:flex;flex-direction:column;gap:8px;padding:16px 10px 14px;
+  background:linear-gradient(180deg,#0a0e18,#070a12);border-right:1px solid rgba(255,255,255,.06);
+}
+.d-brand{display:flex;align-items:center;gap:7px;padding:2px 6px 8px}
+.eq-mark{display:flex;align-items:center;gap:2px;height:18px}
+.eq-mark span{display:block;width:3px;border-radius:2px;background:var(--grad);box-shadow:0 0 8px rgba(34,211,238,.6)}
+.eq-mark span:nth-child(1){height:8px}
+.eq-mark span:nth-child(2){height:12px}
+.eq-mark span:nth-child(3){height:18px}
+.eq-mark span:nth-child(4){height:12px}
+.eq-mark span:nth-child(5){height:8px}
+.d-brand b{font-size:14px;font-weight:800;letter-spacing:.04em;background:linear-gradient(100deg,#fff,#bfe9ff 45%,#d9b8ff);-webkit-background-clip:text;background-clip:text;color:transparent;white-space:nowrap}
+.d-nav{display:flex;flex-direction:column;gap:2px}
+.d-nav-label{padding:8px 9px 4px;font-size:9px;font-weight:700;letter-spacing:.18em;color:rgba(255,255,255,.27)}
+.d-nav-item{display:flex;align-items:center;gap:9px;height:33px;padding:0 9px;border-radius:10px;font-size:12.5px;font-weight:500;color:#8d99b1}
+.d-nav-item .i{width:16px;height:16px}
+.d-nav-item.on{color:#67e8f9;font-weight:600;background:rgba(34,211,238,.10);box-shadow:inset 0 0 0 1px rgba(34,211,238,.16)}
+.d-side-foot{margin-top:auto;padding:8px 9px 2px;font-size:10px;line-height:1.55;color:rgba(255,255,255,.28)}
+.d-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.d-topbar{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px;color:#94a0b8}
+.d-ico{width:32px;height:32px;border-radius:9px;display:grid;place-items:center}
+.d-ico .i{width:18px;height:18px}
+.d-view{flex:1;min-height:0;padding:0 18px 14px;overflow:hidden}
+.d-view > .music-toolbar{padding:4px 10px 12px 10px}
+.d-content{position:relative;height:calc(100% - 58px);overflow:hidden}
+.d-content::after{
+  content:"";position:absolute;left:0;right:0;bottom:0;height:48px;pointer-events:none;
+  background:linear-gradient(180deg,transparent,var(--cat-bg) 92%);
+}
+
+/* ── 音乐频道新顶栏（效果图核心）──────────────────────── */
+.music-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.music-tabs{display:flex;align-items:center;gap:0;min-width:0;margin-left:-16px}
+.m-tab{
+  position:relative;height:42px;padding:0 16px;border:0;background:none;
+  color:var(--cat-dim);font-size:17px;font-weight:600;letter-spacing:.01em;
+  white-space:nowrap;transition:color .18s var(--ease);
+}
+.m-tab.on{color:var(--cat-title);font-weight:700}
+.m-tab.on::after{
+  content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);
+  width:24px;height:2.5px;border-radius:99px;background:var(--cat-accent);
+  box-shadow:0 0 10px color-mix(in srgb,var(--cat-accent) 60%,transparent);
+}
+.music-search-btn{
+  position:relative;flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  color:var(--cat-title);box-shadow:var(--cat-chip-shadow);
+  transition:background .18s var(--ease),border-color .18s var(--ease),color .18s var(--ease);
+}
+.music-search-btn::before{content:"";position:absolute;inset:-2px;border-radius:50%}
+.music-search-btn .i{width:19px;height:19px}
+.music-search-btn.is-active{
+  color:var(--cat-accent);background:var(--cat-accent-soft);border-color:var(--cat-accent-line);
+}
+.music-actions{display:flex;align-items:center;gap:10px;flex:none}
+.ol-login-btn{
+  position:relative;flex:none;height:34px;padding:0 14px;border-radius:999px;
+  font-size:12.5px;font-weight:600;white-space:nowrap;
+  color:var(--cat-on-accent);background:var(--cat-accent);box-shadow:var(--cat-play-shadow);
+}
+.ol-login-btn::before{content:"";position:absolute;inset:-5px -2px;border-radius:999px}
+
+/* ── 本地音乐：专辑网格 ───────────────────────────────── */
+.album-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 10px;padding:0 4px}
+.album-card{min-width:0;padding:6px 6px 8px;border-radius:15px}
+.album-cover{
+  position:relative;aspect-ratio:1/1;border-radius:11px;overflow:hidden;display:grid;place-items:center;
+  background:
+    radial-gradient(110% 90% at 12% 0%,rgba(255,255,255,.18),transparent 48%),
+    linear-gradient(145deg,var(--c1,#1b2a44),var(--c2,#3b2a5a) 78%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.09),0 16px 30px -22px rgba(0,0,0,.9);
+}
+.album-cover::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(155deg,rgba(4,8,18,.02) 25%,rgba(4,8,18,.36)),linear-gradient(115deg,transparent 42%,rgba(255,255,255,.055) 42.5%,transparent 43%);
+}
+.album-cover .rings{position:absolute;right:-18%;bottom:-22%;width:74%;height:74%;opacity:.34}
+.album-cover .rings i{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;border:1px solid rgba(255,255,255,.22)}
+.album-cover .rings i:nth-child(1){width:52%;height:52%}
+.album-cover .rings i:nth-child(2){width:78%;height:78%}
+.album-cover .rings i:nth-child(3){width:104%;height:104%}
+.album-cover b{position:relative;z-index:1;max-width:84%;font-size:36px;font-weight:750;letter-spacing:.02em;color:rgba(255,255,255,.96);text-shadow:0 3px 16px rgba(0,0,0,.32);white-space:nowrap}
+.album-cover b.two{font-size:26px;letter-spacing:.04em}
+.album-title{
+  padding:8px 3px 0;font-size:12.2px;font-weight:650;line-height:1.4;color:var(--cat-title);
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+  min-height:2.8em;word-break:break-word;
+}
+
+/* ── 在线音乐 ─────────────────────────────────────────── */
+.d-online{padding:0 4px}
+.ol-discover{display:flex;flex-direction:column;gap:14px}
+.d-online .ol-discover{gap:12px}
+.ol-sec{position:relative;padding:14px;border-radius:16px;background:var(--cat-card);border:1px solid var(--cat-line);box-shadow:var(--cat-shadow)}
+.ol-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.ol-sec-title{display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--cat-title)}
+.ol-sec-title .i{width:17px;height:17px;color:var(--cat-accent)}
+.ol-sec-title b{font-size:16px;font-weight:700;line-height:1.3;letter-spacing:.01em;color:var(--cat-title);white-space:nowrap}
+.ol-shelf{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px 10px;padding:2px 0}
+.ol-shelf-card{position:relative;display:block;width:100%;aspect-ratio:1/1;border-radius:12px;overflow:hidden;text-align:left;color:#fff}
+.ol-shelf-cover{
+  display:flex;align-items:center;justify-content:center;width:100%;height:100%;
+  background:radial-gradient(120% 100% at 15% 0%,rgba(255,255,255,.2),transparent 50%),linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  font-size:25px;font-weight:700;letter-spacing:.02em;color:rgba(255,255,255,.92);
+}
+.ol-shelf-shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 40%,rgba(0,0,0,.78) 100%)}
+.ol-shelf-meta{position:absolute;left:10px;right:10px;bottom:8px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.ol-shelf-name{font-size:12.5px;font-weight:600;line-height:1.3;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.ol-shelf-sub{font-size:10.5px;line-height:1.3;color:rgba(255,255,255,.76);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 推荐歌单：封面 + 标题在下方，与封面压字的单曲卡区分 */
+.ol-pl-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px 10px;padding:2px 0}
+.ol-pl-card{min-width:0}
+.ol-pl-cover{
+  position:relative;aspect-ratio:1/1;border-radius:11px;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(120% 100% at 15% 0%,rgba(255,255,255,.2),transparent 50%),linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);
+  font-size:22px;font-weight:700;letter-spacing:.02em;color:rgba(255,255,255,.92);
+}
+.ol-pl-ic{
+  position:absolute;right:8px;bottom:8px;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(4,8,18,.5);color:#fff;border:1px solid rgba(255,255,255,.18);
+}
+.ol-pl-ic .i{width:11px;height:11px;margin-left:1px}
+.ol-pl-name{padding:7px 2px 0;font-size:12px;font-weight:600;line-height:1.35;color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-pl-sub{padding:2px 2px 0;font-size:11px;line-height:1.35;color:var(--cat-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ── 曲目行 / 搜索页（在线 / 本地）──────────────────────── */
+.ol-search-box{
+  display:flex;align-items:center;gap:8px;height:46px;padding:0 6px 0 15px;border-radius:999px;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);box-shadow:var(--cat-chip-shadow);
+}
+.ol-search-ic{flex:none;display:grid;place-items:center;color:var(--cat-sub)}
+.ol-search-ic .i{width:17px;height:17px}
+.ol-search-input{flex:1;min-width:0;height:100%;font-size:14px;color:var(--cat-title)}
+.ol-search-input::placeholder{color:var(--cat-dim)}
+.ol-search-send{position:relative;flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--cat-accent);color:var(--cat-on-accent)}
+.ol-search-send::before{content:"";position:absolute;inset:-5px;border-radius:50%}
+.ol-search-send .i{width:16px;height:16px}
+.ol-result-head{padding:2px 2px 8px;font-size:12px;line-height:1.4;color:var(--cat-sub)}
+.ol-list{display:flex;flex-direction:column;gap:8px;padding:0 0 12px}
+.ol-row{
+  position:relative;display:flex;align-items:center;gap:12px;width:100%;min-width:0;
+  padding:9px 12px 9px 16px;border-radius:14px;text-align:left;
+  background:var(--cat-row-bg);border:1px solid var(--cat-row-line);
+}
+.ol-cover{
+  flex:none;width:46px;height:46px;border-radius:11px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;line-height:1;letter-spacing:.02em;color:#f3f7ff;
+  background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.16),transparent 48%),linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  box-shadow:var(--cat-cover-shadow);
+}
+.ol-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ol-name{min-width:0;font-size:14.5px;font-weight:600;line-height:1.35;color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-sub{font-size:12px;line-height:1.35;color:var(--cat-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-dur{flex:none;font-size:11.5px;color:var(--cat-dim);padding-left:2px;font-variant-numeric:tabular-nums}
+
+/* ── 手机端 ───────────────────────────────────────────── */
+.mobile-row{display:grid;grid-template-columns:repeat(4,390px);gap:28px 48px;align-items:start}
+.phone{
+  width:390px;height:780px;border-radius:34px;overflow:hidden;position:relative;
+  background:var(--cat-bg);
+  box-shadow:0 0 0 1px rgba(255,255,255,.14),0 0 0 6px #0c1019,0 0 0 7px rgba(255,255,255,.07),0 34px 70px -38px rgba(0,0,0,.98);
+}
+.m-app{height:100%;display:flex;flex-direction:column;background:var(--cat-bg)}
+.m-status{
+  height:28px;flex:none;display:flex;align-items:center;justify-content:space-between;
+  padding:7px 22px 0 24px;font-size:11px;font-weight:700;letter-spacing:.02em;color:var(--cat-title);
+}
+.m-status-r{display:flex;align-items:center;gap:5px}
+.sig{display:flex;align-items:flex-end;gap:1.5px;height:9px}
+.sig i{display:block;width:2px;border-radius:1px;background:currentColor}
+.sig i:nth-child(1){height:3px}
+.sig i:nth-child(2){height:5px}
+.sig i:nth-child(3){height:7px}
+.sig i:nth-child(4){height:9px}
+.bat{position:relative;width:18px;height:9px;border:1px solid currentColor;border-radius:2.5px;opacity:.9}
+.bat::before{content:"";position:absolute;left:1.5px;top:1.5px;bottom:1.5px;width:11px;border-radius:1px;background:currentColor}
+.bat::after{content:"";position:absolute;right:-3px;top:2.5px;width:2px;height:3px;border-radius:0 1px 1px 0;background:currentColor}
+.m-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 20px 8px 10px}
+.m-toolbar .music-tabs{gap:0;margin-left:-6px}
+.m-toolbar .m-tab{height:44px;padding:0 16px;font-size:18px}
+.m-toolbar .m-tab.on::after{width:26px;height:3px;bottom:4px}
+.m-toolbar .music-search-btn{width:40px;height:40px}
+.m-toolbar .music-actions{gap:8px}
+.m-toolbar .ol-login-btn{height:32px;padding:0 12px;font-size:12px}
+.m-content{position:relative;flex:1;min-height:0;overflow:hidden}
+.m-local{padding:4px 16px 0}
+.m-local .album-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;padding:0}
+.m-local .album-card{padding:4px 4px 6px;border-radius:13px}
+.m-local .album-cover{border-radius:10px}
+.m-local .album-cover b{font-size:30px}
+.m-local .album-cover b.two{font-size:22px}
+.m-local .album-title{padding:6px 2px 0;font-size:11.8px;font-weight:600}
+.m-local::after{content:"";position:absolute;left:0;right:0;bottom:0;height:26px;pointer-events:none;background:linear-gradient(180deg,transparent,var(--cat-bg) 90%)}
+.m-online{padding:0 14px}
+.m-online .ol-discover{gap:12px}
+.m-online .ol-sec{padding:12px;border-radius:15px}
+.m-online .ol-sec-head{margin-bottom:10px}
+.m-online .ol-sec-title b{font-size:15px}
+.m-online .ol-shelf{display:flex;gap:10px;padding:2px 0;overflow:hidden}
+.m-online .ol-shelf-card{flex:0 0 108px;width:108px}
+.m-online .ol-shelf-cover{font-size:22px}
+.m-online .ol-shelf-meta{left:9px;right:9px;bottom:7px}
+.m-online .ol-shelf-name{font-size:12px}
+.m-online .ol-shelf-sub{font-size:10.5px}
+.m-online .ol-pl-grid{display:flex;gap:10px;padding:2px 0;overflow:hidden}
+.m-online .ol-pl-card{flex:0 0 108px;width:108px}
+.m-online .ol-pl-cover{font-size:20px;border-radius:10px}
+.m-online .ol-pl-ic{right:6px;bottom:6px;width:20px;height:20px}
+.m-online .ol-pl-name{font-size:11.5px;padding-top:6px}
+.m-online .ol-pl-sub{font-size:10.5px}
+.m-search{padding:0 14px}
+.m-search-row{display:flex;align-items:center;gap:8px;padding:2px 0 0}
+.m-search-row .ol-search-box{flex:1;min-width:0;height:44px;padding:0 5px 0 14px}
+.m-search-row .ol-search-input{font-size:13.5px}
+.m-search-cancel{flex:none;min-width:44px;height:44px;padding:0;text-align:center;font-size:13px;font-weight:600;color:var(--cat-sub);white-space:nowrap}
+.m-search .ol-result-head{padding:14px 2px 8px;font-size:11.5px}
+.m-search .ol-list{gap:6px;padding-bottom:0}
+.m-search .ol-row{padding:8px 8px 8px 14px;border-radius:13px;gap:10px}
+.m-search .ol-cover{width:44px;height:44px;border-radius:10px;font-size:13px}
+.m-search .ol-name{font-size:14px}
+.m-search .ol-sub{font-size:11.5px}
+.m-search .ol-dur{font-size:11px}
+.m-res-label{padding:8px 2px 6px;font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--cat-dim)}
+.m-album-res{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:2px 0 2px}
+.m-album-res-card{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 10px;border-radius:13px;background:var(--cat-row-bg);border:1px solid var(--cat-row-line)}
+.m-album-res-cover{
+  flex:none;width:42px;height:42px;border-radius:9px;display:grid;place-items:center;
+  font-size:15px;font-weight:700;color:#f3f7ff;
+  background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.16),transparent 48%),linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  box-shadow:var(--cat-cover-shadow);
+}
+.m-album-res-meta{min-width:0;display:flex;flex-direction:column;gap:2px}
+.m-album-res-name{font-size:12.5px;font-weight:600;line-height:1.3;color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-album-res-sub{font-size:10.5px;line-height:1.3;color:var(--cat-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-player{
+  height:62px;flex:none;position:relative;display:flex;align-items:center;gap:10px;padding:0 14px;
+  background:rgba(9,13,23,.98);border-top:1px solid rgba(255,255,255,.07);
+}
+.m-player::before{content:"";position:absolute;left:0;top:-1px;height:2px;width:36%;background:var(--cat-accent)}
+.m-pcover{
+  width:38px;height:38px;flex:none;border-radius:9px;display:grid;place-items:center;
+  background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.18),transparent 48%),linear-gradient(150deg,#4c3a63,#1c1730);
+  font-size:15px;font-weight:700;color:rgba(255,255,255,.95);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);
+}
+.m-pmeta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.m-ptitle{font-size:12.5px;font-weight:600;line-height:1.3;color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-psub{font-size:10.5px;line-height:1.3;color:var(--cat-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m-pbtn{width:34px;height:34px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--cat-accent);color:var(--cat-on-accent)}
+.m-pbtn .i{width:15px;height:15px;margin-left:1px}
+.m-tabbar{
+  height:58px;flex:none;display:grid;grid-template-columns:repeat(5,1fr);align-items:center;padding-bottom:3px;
+  background:#070b13;border-top:1px solid rgba(255,255,255,.06);
+}
+.m-tbi{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10px;font-weight:500;color:#69748c}
+.m-tbi .i{width:20px;height:20px}
+.m-tbi.on{color:var(--cat-accent);font-weight:600}
+
+/* 手机区下方说明带 */
+.notes-wide{
+  grid-column:1 / -1;display:grid;grid-template-columns:300px minmax(0,1fr);gap:32px;align-items:start;
+  padding:22px 24px 24px;border-radius:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.018));
+  border:1px solid rgba(255,255,255,.08);
+}
+.notes-intro{min-width:0;display:flex;flex-direction:column}
+.notes-kicker{font-size:10.5px;font-weight:700;letter-spacing:.18em;color:#67e8f9;margin-bottom:8px}
+.notes-intro h3{margin:0 0 6px;font-size:19px;font-weight:750;letter-spacing:.01em;color:#f2f5fc}
+.notes-intro > p{margin:0 0 16px;font-size:12.5px;line-height:1.7;color:#8f9bb3}
+.notes-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 20px;margin:0;padding:0;list-style:none}
+.notes-list li{display:flex;align-items:flex-start;gap:11px}
+.notes-num{
+  flex:none;width:22px;height:22px;margin-top:1px;border-radius:7px;display:grid;place-items:center;
+  font-size:10.5px;font-weight:800;color:#67e8f9;background:rgba(34,211,238,.09);border:1px solid rgba(34,211,238,.24);
+  font-variant-numeric:tabular-nums;
+}
+.notes-txt{min-width:0}
+.notes-txt b{display:block;font-size:13px;font-weight:650;line-height:1.45;color:#dfe6f4;margin-bottom:2px}
+.notes-txt span{display:block;font-size:11.8px;line-height:1.6;color:#8692aa}
+.notes-confirm{
+  margin-top:auto;padding:12px 14px;border-radius:13px;
+  background:rgba(34,211,238,.055);border:1px solid rgba(34,211,238,.18);
+}
+.notes-confirm b{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;color:#67e8f9;margin-bottom:6px}
+.notes-confirm p{margin:0;font-size:11.8px;line-height:1.65;color:#a8b3c8}
+.notes-confirm p + p{margin-top:4px}
+.notes-confirm em{font-style:normal;color:#dfe6f4;font-weight:600}
+
+/* ── 浅色主题对比 ─────────────────────────────────────── */
+.light-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.light-card{
+  border-radius:16px;padding:16px 20px 18px;background:var(--cat-bg);
+  border:1px solid rgba(255,255,255,.10);box-shadow:0 22px 46px -32px rgba(0,0,0,.9);
+}
+.light-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
+.light-kicker{font-size:10px;font-weight:700;letter-spacing:.16em;color:var(--cat-dim)}
+.light-note{font-size:11px;color:var(--cat-sub)}
+.light-card .music-toolbar{padding:2px 0 6px}
+.light-card .music-search-btn{background:#fff;border-color:rgba(15,23,42,.12);color:#1a1a1a;box-shadow:0 1px 2px rgba(20,25,40,.04)}
+.light-card .m-tab.on::after{box-shadow:none}
+.light-demo{display:flex;align-items:center;gap:8px;height:40px;margin-top:6px;padding:0 5px 0 13px;border-radius:999px;background:#fff;border:1px solid rgba(15,23,42,.12);box-shadow:0 1px 2px rgba(20,25,40,.04);color:var(--cat-sub);font-size:12.5px}
+.light-demo .i{width:15px;height:15px;color:var(--cat-dim)}
+.light-demo .send{margin-left:auto;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--cat-accent);color:#fff}
+.light-demo .send .i{width:14px;height:14px;color:#fff}
+.light-demo i.caret{width:1px;height:15px;background:var(--cat-accent);margin-left:1px}
+
+/* ── 页脚 ─────────────────────────────────────────────── */
+.board-foot{display:flex;align-items:center;justify-content:space-between;gap:20px;padding-top:16px;border-top:1px solid rgba(255,255,255,.07);font-size:11px;color:#68738a}
+.board-foot b{color:#9ba7bd;font-weight:600}
+</style>
+</head>
+<body>
+
+<!-- 图标精灵：直接复用 index.html 的真实路径 -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.2 14.6a1.6 1.6 0 0 0 .32 1.76l.06.06a1.9 1.9 0 1 1-2.7 2.7l-.06-.06a1.6 1.6 0 0 0-1.76-.32 1.6 1.6 0 0 0-.98 1.47V21a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-1.05-1.47 1.6 1.6 0 0 0-1.76.32l-.06.06a1.9 1.9 0 1 1-2.7-2.7l.06-.06a1.6 1.6 0 0 0 .32-1.76 1.6 1.6 0 0 0-1.47-.98H3a1.9 1.9 0 1 1 0-3.8h.1a1.6 1.6 0 0 0 1.47-1.05 1.6 1.6 0 0 0-.32-1.76l-.06-.06a1.9 1.9 0 1 1 2.7-2.7l.06.06a1.6 1.6 0 0 0 1.76.32H9a1.6 1.6 0 0 0 .98-1.47V3a1.9 1.9 0 1 1 3.8 0v.1a1.6 1.6 0 0 0 .98 1.47 1.6 1.6 0 0 0 1.76-.32l.06-.06a1.9 1.9 0 1 1 2.7 2.7l-.06.06a1.6 1.6 0 0 0-.32 1.76V9a1.6 1.6 0 0 0 1.47.98H21a1.9 1.9 0 1 1 0 3.8h-.1a1.6 1.6 0 0 0-1.47.98z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8a1 1 0 0 1 1.52-.85l11 7.2a1 1 0 0 1 0 1.7l-11 7.2A1 1 0 0 1 7.5 19.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 3.4 10.4 13.6"/><path d="M20.6 3.4 14.2 20.6l-3.8-7-7-3.8z"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 10.6 12 4l8 6.6V19a1.4 1.4 0 0 1-1.4 1.4H5.4A1.4 1.4 0 0 1 4 19z"/><path d="M9.5 20.4v-6h5v6"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4.5 15v-3a7.5 7.5 0 0 1 15 0v3"/><rect x="3" y="14" width="4" height="6.5" rx="2"/><rect x="17" y="14" width="4" height="6.5" rx="2"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8.5" width="17" height="11" rx="2.5"/><circle cx="12" cy="14" r="2.6"/><path d="m8 5.5 9-2.5M15.5 16.8h1.8"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17.2V6.2l9-2v11.3"/><circle cx="6.4" cy="17.4" r="2.6"/><circle cx="15.4" cy="15.5" r="2.6"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.4 19.2a5.6 5.6 0 0 1 11.2 0"/><path d="M16 5.4a3.2 3.2 0 0 1 0 6.2"/><path d="M17.4 13.6a5.6 5.6 0 0 1 3.2 5"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 20s-7.5-4.6-7.5-9.6A4.4 4.4 0 0 1 12 7.5a4.4 4.4 0 0 1 7.5 2.9C19.5 15.4 12 20 12 20Z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10m0 0 4.2-4.2M12 14l-4.2-4.2M5 19h14"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5h16"/><rect x="6" y="11" width="3" height="8" rx="1"/><rect x="11" y="5.5" width="3" height="13.5" rx="1"/><rect x="16" y="13.5" width="3" height="5.5" rx="1"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.2"/><path d="M20 4.5V11h-6.2"/></symbol>
+</svg>
+
+<div class="board">
+  <header class="board-head">
+    <div>
+      <div class="eyebrow"><i></i>星海 FM · UI 效果图</div>
+      <h1>音乐频道顶栏优化 <em>本地音乐 / 在线音乐</em></h1>
+      <p>对齐广播频道顶栏：左侧文字标签切换来源，右侧搜索按钮进入搜索页。<b>本页为静态效果图，未改动应用代码。</b></p>
+    </div>
+    <div class="head-tags">
+      <span class="tag">桌面端</span>
+      <span class="tag">手机端</span>
+      <span class="tag accent">v2 · 待确认</span>
+    </div>
+  </header>
+
+  <!-- 01 桌面端 -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-no">01</span>
+      <span class="sec-title">桌面端</span>
+      <span class="sec-line"></span>
+      <span class="sec-note">去掉「音乐」大标题与胶囊切换；标签与封面左对齐，下划线居中对准文字</span>
+    </div>
+    <div class="shots">
+
+      <!-- 桌面 · 本地音乐 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>桌面 · 本地音乐</b><span>文字标签 + 渐变下划线；右上角搜索按钮进入本地音乐搜索页</span></figcaption>
+        <div class="d-frame cat">
+          <div class="d-app">
+            <aside class="d-side">
+              <div class="d-brand">
+                <span class="eq-mark"><span></span><span></span><span></span><span></span><span></span></span>
+                <b>星海 FM</b>
+              </div>
+              <nav class="d-nav">
+                <div class="d-nav-label">浏览</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-home"/></svg>首页</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-headphones"/></svg>有声书</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-radio"/></svg>广播</div>
+                <div class="d-nav-item on"><svg class="i"><use href="#i-music"/></svg>音乐</div>
+                <div class="d-nav-label">我的</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-heart"/></svg>收藏</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-download"/></svg>下载</div>
+              </nav>
+              <div class="d-side-foot">当前资源库<br>本地音乐 · 2,418 首</div>
+            </aside>
+            <div class="d-main">
+              <div class="d-topbar">
+                <span class="d-ico"><svg class="i"><use href="#i-menu"/></svg></span>
+                <span class="d-ico"><svg class="i"><use href="#i-settings"/></svg></span>
+              </div>
+              <div class="d-view">
+                <div class="music-toolbar">
+                  <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                    <button class="m-tab on" role="tab" aria-selected="true">本地音乐</button>
+                    <button class="m-tab" role="tab" aria-selected="false">在线音乐</button>
+                  </div>
+                  <button class="music-search-btn" aria-label="搜索音乐" title="搜索音乐"><svg class="i"><use href="#i-search"/></svg></button>
+                </div>
+                <div class="d-content">
+                  <div class="album-grid">
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#2a6072;--c2:#0b1f2d"><span class="rings"><i></i><i></i><i></i></span><b>夜</b></div>
+                      <div class="album-title">夜航手记</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#5b4675;--c2:#1c1730"><span class="rings"><i></i><i></i><i></i></span><b>雾</b></div>
+                      <div class="album-title">雾中来信</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#70484d;--c2:#23161b"><span class="rings"><i></i><i></i><i></i></span><b>夏</b></div>
+                      <div class="album-title">夏末留声</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#385c49;--c2:#101d17"><span class="rings"><i></i><i></i><i></i></span><b>城</b></div>
+                      <div class="album-title">城市漫游</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#3a4c7a;--c2:#0f1730"><span class="rings"><i></i><i></i><i></i></span><b>月</b></div>
+                      <div class="album-title">月光收藏</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#6a5838;--c2:#1d1710"><span class="rings"><i></i><i></i><i></i></span><b>旧</b></div>
+                      <div class="album-title">旧日唱片</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#3d5570;--c2:#101b2c"><span class="rings"><i></i><i></i><i></i></span><b class="two">海边</b></div>
+                      <div class="album-title">海边书店</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#4c4a72;--c2:#15152b"><span class="rings"><i></i><i></i><i></i></span><b>星</b></div>
+                      <div class="album-title">星河入梦</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#4f5c7a;--c2:#141a2b"><span class="rings"><i></i><i></i><i></i></span><b class="two">清晨</b></div>
+                      <div class="album-title">清晨六点</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#3d6a5c;--c2:#0f1f1a"><span class="rings"><i></i><i></i><i></i></span><b>谷</b></div>
+                      <div class="album-title">山谷回声</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#7a6440;--c2:#221b10"><span class="rings"><i></i><i></i><i></i></span><b>昼</b></div>
+                      <div class="album-title">白昼梦游</div>
+                    </div>
+                    <div class="album-card">
+                      <div class="album-cover" style="--c1:#2f5f8a;--c2:#0c1a2b"><span class="rings"><i></i><i></i><i></i></span><b>蓝</b></div>
+                      <div class="album-title">蓝色公路</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <!-- 桌面 · 在线音乐 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>桌面 · 在线音乐</b><span>去掉二级「发现 / 搜索」胶囊；扫码登录收进右上角，紧挨搜索按钮</span></figcaption>
+        <div class="d-frame cat">
+          <div class="d-app">
+            <aside class="d-side">
+              <div class="d-brand">
+                <span class="eq-mark"><span></span><span></span><span></span><span></span><span></span></span>
+                <b>星海 FM</b>
+              </div>
+              <nav class="d-nav">
+                <div class="d-nav-label">浏览</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-home"/></svg>首页</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-headphones"/></svg>有声书</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-radio"/></svg>广播</div>
+                <div class="d-nav-item on"><svg class="i"><use href="#i-music"/></svg>音乐</div>
+                <div class="d-nav-label">我的</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-heart"/></svg>收藏</div>
+                <div class="d-nav-item"><svg class="i"><use href="#i-download"/></svg>下载</div>
+              </nav>
+              <div class="d-side-foot">当前资源库<br>本地音乐 · 2,418 首</div>
+            </aside>
+            <div class="d-main">
+              <div class="d-topbar">
+                <span class="d-ico"><svg class="i"><use href="#i-menu"/></svg></span>
+                <span class="d-ico"><svg class="i"><use href="#i-settings"/></svg></span>
+              </div>
+              <div class="d-view">
+                <div class="music-toolbar">
+                  <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                    <button class="m-tab" role="tab" aria-selected="false">本地音乐</button>
+                    <button class="m-tab on" role="tab" aria-selected="true">在线音乐</button>
+                  </div>
+                  <div class="music-actions">
+                    <button class="ol-login-btn">扫码登录</button>
+                    <button class="music-search-btn" aria-label="搜索音乐" title="搜索音乐"><svg class="i"><use href="#i-search"/></svg></button>
+                  </div>
+                </div>
+                <div class="d-content">
+                  <div class="d-online">
+                    <div class="ol-discover">
+                      <section class="ol-sec">
+                        <div class="ol-sec-head">
+                          <span class="ol-sec-title"><svg class="i"><use href="#i-music"/></svg><b>今日推荐</b></span>
+                        </div>
+                        <div class="ol-shelf">
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#2f6a78;--c2:#0d2433">晚</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">晚风轻拂</span><span class="ol-shelf-sub">林屿 / 轻音乐</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#5a467a;--c2:#1b1733">城</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">城市夜行</span><span class="ol-shelf-sub">周晚 / 流行</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#6e4d4f;--c2:#26171a">海</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">夏日海风</span><span class="ol-shelf-sub">陈一 / 民谣</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#355a55;--c2:#0f1e1d">雨</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">雨天独白</span><span class="ol-shelf-sub">苏禾 / 氛围</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#3d6a66;--c2:#0f1f1f">晨</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">清晨微光</span><span class="ol-shelf-sub">苏禾 / 轻音乐</span></span>
+                          </div>
+                        </div>
+                      </section>
+                      <section class="ol-sec">
+                        <div class="ol-sec-head">
+                          <span class="ol-sec-title"><svg class="i"><use href="#i-chart"/></svg><b>热歌推荐</b></span>
+                        </div>
+                        <div class="ol-shelf">
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#3a4c7a;--c2:#0f1730">星</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">星河入梦</span><span class="ol-shelf-sub">苏禾 / 治愈</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#6a5838;--c2:#1d1710">旧</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">旧日唱片</span><span class="ol-shelf-sub">林屿 / 怀旧</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#70484d;--c2:#23161b">夏</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">夏末留声</span><span class="ol-shelf-sub">周晚 / 民谣</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#385c49;--c2:#101d17">城</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">城市漫游</span><span class="ol-shelf-sub">陈一 / 流行</span></span>
+                          </div>
+                          <div class="ol-shelf-card">
+                            <div class="ol-shelf-cover" style="--c1:#6e4d6a;--c2:#261723">风</div>
+                            <span class="ol-shelf-shade"></span>
+                            <span class="ol-shelf-meta"><span class="ol-shelf-name">晚风告白</span><span class="ol-shelf-sub">周晚 / 流行</span></span>
+                          </div>
+                        </div>
+                      </section>
+                      <section class="ol-sec">
+                        <div class="ol-sec-head">
+                          <span class="ol-sec-title"><svg class="i"><use href="#i-headphones"/></svg><b>推荐歌单</b></span>
+                        </div>
+                        <div class="ol-pl-grid">
+                          <div class="ol-pl-card">
+                            <div class="ol-pl-cover" style="--c1:#2f6a78;--c2:#0d2433">通<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                            <div class="ol-pl-name">通勤路上</div>
+                            <div class="ol-pl-sub">32 首</div>
+                          </div>
+                          <div class="ol-pl-card">
+                            <div class="ol-pl-cover" style="--c1:#5a467a;--c2:#1b1733">夜<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                            <div class="ol-pl-name">深夜书房</div>
+                            <div class="ol-pl-sub">24 首</div>
+                          </div>
+                          <div class="ol-pl-card">
+                            <div class="ol-pl-cover" style="--c1:#355a55;--c2:#0f1e1d">雨<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                            <div class="ol-pl-name">雨天白噪音</div>
+                            <div class="ol-pl-sub">18 首</div>
+                          </div>
+                          <div class="ol-pl-card">
+                            <div class="ol-pl-cover" style="--c1:#6a5838;--c2:#1d1710">咖<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                            <div class="ol-pl-name">周末咖啡馆</div>
+                            <div class="ol-pl-sub">28 首</div>
+                          </div>
+                          <div class="ol-pl-card">
+                            <div class="ol-pl-cover" style="--c1:#385c49;--c2:#101d17">跑<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                            <div class="ol-pl-name">城市夜跑</div>
+                            <div class="ol-pl-sub">26 首</div>
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+    </div>
+  </section>
+
+  <!-- 02 手机端 -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-no">02</span>
+      <span class="sec-title">手机端</span>
+      <span class="sec-line"></span>
+      <span class="sec-note">与广播列表页一致：进入音乐频道即收起应用顶栏，标签行贴顶</span>
+    </div>
+    <div class="mobile-row">
+
+      <!-- 手机 · 本地音乐 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>手机 · 本地音乐</b><span>标签 + 搜索贴顶，专辑网格直接从下方开始</span></figcaption>
+        <div class="phone cat">
+          <div class="m-app">
+            <div class="m-status">
+              <span>9:41</span>
+              <span class="m-status-r">
+                <span class="sig"><i></i><i></i><i></i><i></i></span>
+                <span class="bat"></span>
+              </span>
+            </div>
+            <div class="m-toolbar">
+              <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                <button class="m-tab on" role="tab" aria-selected="true">本地音乐</button>
+                <button class="m-tab" role="tab" aria-selected="false">在线音乐</button>
+              </div>
+              <button class="music-search-btn" aria-label="搜索音乐" title="搜索音乐"><svg class="i"><use href="#i-search"/></svg></button>
+            </div>
+            <div class="m-content m-local">
+              <div class="album-grid">
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#2a6072;--c2:#0b1f2d"><span class="rings"><i></i><i></i><i></i></span><b>夜</b></div>
+                  <div class="album-title">夜航手记</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#5b4675;--c2:#1c1730"><span class="rings"><i></i><i></i><i></i></span><b>雾</b></div>
+                  <div class="album-title">雾中来信</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#70484d;--c2:#23161b"><span class="rings"><i></i><i></i><i></i></span><b>夏</b></div>
+                  <div class="album-title">夏末留声</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#385c49;--c2:#101d17"><span class="rings"><i></i><i></i><i></i></span><b>城</b></div>
+                  <div class="album-title">城市漫游</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#3a4c7a;--c2:#0f1730"><span class="rings"><i></i><i></i><i></i></span><b>月</b></div>
+                  <div class="album-title">月光收藏</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#6a5838;--c2:#1d1710"><span class="rings"><i></i><i></i><i></i></span><b>旧</b></div>
+                  <div class="album-title">旧日唱片</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#3d5570;--c2:#101b2c"><span class="rings"><i></i><i></i><i></i></span><b class="two">海边</b></div>
+                  <div class="album-title">海边书店</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#4c4a72;--c2:#15152b"><span class="rings"><i></i><i></i><i></i></span><b>星</b></div>
+                  <div class="album-title">星河入梦</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#4f5c7a;--c2:#141a2b"><span class="rings"><i></i><i></i><i></i></span><b class="two">清晨</b></div>
+                  <div class="album-title">清晨六点</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#3d6a5c;--c2:#0f1f1a"><span class="rings"><i></i><i></i><i></i></span><b>谷</b></div>
+                  <div class="album-title">山谷回声</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#7a6440;--c2:#221b10"><span class="rings"><i></i><i></i><i></i></span><b>昼</b></div>
+                  <div class="album-title">白昼梦游</div>
+                </div>
+                <div class="album-card">
+                  <div class="album-cover" style="--c1:#2f5f8a;--c2:#0c1a2b"><span class="rings"><i></i><i></i><i></i></span><b>蓝</b></div>
+                  <div class="album-title">蓝色公路</div>
+                </div>
+              </div>
+            </div>
+            <div class="m-player">
+              <span class="m-pcover">雾</span>
+              <span class="m-pmeta">
+                <span class="m-ptitle">雾中来信</span>
+                <span class="m-psub">林屿 · 正在播放</span>
+              </span>
+              <span class="m-pbtn"><svg class="i"><use href="#i-play"/></svg></span>
+            </div>
+            <div class="m-tabbar">
+              <span class="m-tbi"><svg class="i"><use href="#i-home"/></svg>首页</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-headphones"/></svg>有声书</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-radio"/></svg>广播</span>
+              <span class="m-tbi on"><svg class="i"><use href="#i-music"/></svg>音乐</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-users"/></svg>我的</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <!-- 手机 · 在线音乐 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>手机 · 在线音乐</b><span>扫码登录收进右上角；推荐内容直接从顶栏下方开始</span></figcaption>
+        <div class="phone cat">
+          <div class="m-app">
+            <div class="m-status">
+              <span>9:41</span>
+              <span class="m-status-r">
+                <span class="sig"><i></i><i></i><i></i><i></i></span>
+                <span class="bat"></span>
+              </span>
+            </div>
+            <div class="m-toolbar">
+              <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                <button class="m-tab" role="tab" aria-selected="false">本地音乐</button>
+                <button class="m-tab on" role="tab" aria-selected="true">在线音乐</button>
+              </div>
+              <div class="music-actions">
+                <button class="ol-login-btn">扫码登录</button>
+                <button class="music-search-btn" aria-label="搜索音乐" title="搜索音乐"><svg class="i"><use href="#i-search"/></svg></button>
+              </div>
+            </div>
+            <div class="m-content m-online">
+              <div class="ol-discover">
+                <section class="ol-sec">
+                  <div class="ol-sec-head">
+                    <span class="ol-sec-title"><svg class="i"><use href="#i-music"/></svg><b>今日推荐</b></span>
+                  </div>
+                  <div class="ol-shelf">
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#2f6a78;--c2:#0d2433">晚</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">晚风轻拂</span><span class="ol-shelf-sub">林屿 / 轻音乐</span></span>
+                    </div>
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#5a467a;--c2:#1b1733">城</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">城市夜行</span><span class="ol-shelf-sub">周晚 / 流行</span></span>
+                    </div>
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#6e4d4f;--c2:#26171a">海</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">夏日海风</span><span class="ol-shelf-sub">陈一 / 民谣</span></span>
+                    </div>
+                  </div>
+                </section>
+                <section class="ol-sec">
+                  <div class="ol-sec-head">
+                    <span class="ol-sec-title"><svg class="i"><use href="#i-chart"/></svg><b>热歌推荐</b></span>
+                  </div>
+                  <div class="ol-shelf">
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#3a4c7a;--c2:#0f1730">星</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">星河入梦</span><span class="ol-shelf-sub">苏禾 / 治愈</span></span>
+                    </div>
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#6a5838;--c2:#1d1710">旧</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">旧日唱片</span><span class="ol-shelf-sub">林屿 / 怀旧</span></span>
+                    </div>
+                    <div class="ol-shelf-card">
+                      <div class="ol-shelf-cover" style="--c1:#70484d;--c2:#23161b">夏</div>
+                      <span class="ol-shelf-shade"></span>
+                      <span class="ol-shelf-meta"><span class="ol-shelf-name">夏末留声</span><span class="ol-shelf-sub">周晚 / 民谣</span></span>
+                    </div>
+                  </div>
+                </section>
+                <section class="ol-sec">
+                  <div class="ol-sec-head">
+                    <span class="ol-sec-title"><svg class="i"><use href="#i-headphones"/></svg><b>推荐歌单</b></span>
+                  </div>
+                  <div class="ol-pl-grid">
+                    <div class="ol-pl-card">
+                      <div class="ol-pl-cover" style="--c1:#2f6a78;--c2:#0d2433">通<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                      <div class="ol-pl-name">通勤路上</div>
+                      <div class="ol-pl-sub">32 首</div>
+                    </div>
+                    <div class="ol-pl-card">
+                      <div class="ol-pl-cover" style="--c1:#5a467a;--c2:#1b1733">夜<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                      <div class="ol-pl-name">深夜书房</div>
+                      <div class="ol-pl-sub">24 首</div>
+                    </div>
+                    <div class="ol-pl-card">
+                      <div class="ol-pl-cover" style="--c1:#355a55;--c2:#0f1e1d">雨<span class="ol-pl-ic"><svg class="i"><use href="#i-play"/></svg></span></div>
+                      <div class="ol-pl-name">雨天白噪音</div>
+                      <div class="ol-pl-sub">18 首</div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+            <div class="m-player">
+              <span class="m-pcover" style="background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.18),transparent 48%),linear-gradient(150deg,#2f6a78,#0d2433)">晚</span>
+              <span class="m-pmeta">
+                <span class="m-ptitle">晚风</span>
+                <span class="m-psub">林屿 · 网易云音乐</span>
+              </span>
+              <span class="m-pbtn"><svg class="i"><use href="#i-play"/></svg></span>
+            </div>
+            <div class="m-tabbar">
+              <span class="m-tbi"><svg class="i"><use href="#i-home"/></svg>首页</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-headphones"/></svg>有声书</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-radio"/></svg>广播</span>
+              <span class="m-tbi on"><svg class="i"><use href="#i-music"/></svg>音乐</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-users"/></svg>我的</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <!-- 手机 · 搜索页 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>手机 · 在线搜索页</b><span>来源放进结果计数行，列表不再逐行挂徽标</span></figcaption>
+        <div class="phone cat">
+          <div class="m-app">
+            <div class="m-status">
+              <span>9:41</span>
+              <span class="m-status-r">
+                <span class="sig"><i></i><i></i><i></i><i></i></span>
+                <span class="bat"></span>
+              </span>
+            </div>
+            <div class="m-toolbar">
+              <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                <button class="m-tab" role="tab" aria-selected="false">本地音乐</button>
+                <button class="m-tab on" role="tab" aria-selected="true">在线音乐</button>
+              </div>
+              <div class="music-actions">
+                <button class="ol-login-btn">扫码登录</button>
+                <button class="music-search-btn is-active" aria-label="搜索中" title="搜索中"><svg class="i"><use href="#i-search"/></svg></button>
+              </div>
+            </div>
+            <div class="m-content m-search">
+              <div class="m-search-row">
+                <div class="ol-search-box">
+                  <span class="ol-search-ic"><svg class="i"><use href="#i-search"/></svg></span>
+                  <input class="ol-search-input" value="晚风" readonly aria-label="搜索音乐">
+                  <button class="ol-search-send" aria-label="搜索"><svg class="i"><use href="#i-send"/></svg></button>
+                </div>
+                <button class="m-search-cancel">取消</button>
+              </div>
+              <div class="ol-result-head">找到约 128 首歌曲 · 来源：网易云音乐</div>
+              <div class="ol-list">
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#2f6a78;--c2:#0d2433">晚</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">晚风</span>
+                    <span class="ol-sub">林屿 · 晚风轻拂</span>
+                  </span>
+                  <span class="ol-dur">03:42</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#5a467a;--c2:#1b1733">晚</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">晚风告白</span>
+                    <span class="ol-sub">周晚 · 城市夜行</span>
+                  </span>
+                  <span class="ol-dur">04:05</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#6e4d4f;--c2:#26171a">夏</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">晚风吹过的夏天</span>
+                    <span class="ol-sub">陈一 · 夏日海风</span>
+                  </span>
+                  <span class="ol-dur">03:18</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#355a55;--c2:#0f1e1d">晚</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">晚风轻起</span>
+                    <span class="ol-sub">苏禾 · 雨天独白</span>
+                  </span>
+                  <span class="ol-dur">02:56</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#3a4c7a;--c2:#0f1730">星</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">晚风与星河</span>
+                    <span class="ol-sub">苏禾 · 星河入梦</span>
+                  </span>
+                  <span class="ol-dur">04:21</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#6a5838;--c2:#1d1710">旧</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">旧日晚风</span>
+                    <span class="ol-sub">林屿 · 旧日唱片</span>
+                  </span>
+                  <span class="ol-dur">03:33</span>
+                </div>
+              </div>
+            </div>
+            <div class="m-player">
+              <span class="m-pcover" style="background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.18),transparent 48%),linear-gradient(150deg,#2f6a78,#0d2433)">晚</span>
+              <span class="m-pmeta">
+                <span class="m-ptitle">晚风</span>
+                <span class="m-psub">林屿 · 网易云音乐</span>
+              </span>
+              <span class="m-pbtn"><svg class="i"><use href="#i-play"/></svg></span>
+            </div>
+            <div class="m-tabbar">
+              <span class="m-tbi"><svg class="i"><use href="#i-home"/></svg>首页</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-headphones"/></svg>有声书</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-radio"/></svg>广播</span>
+              <span class="m-tbi on"><svg class="i"><use href="#i-music"/></svg>音乐</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-users"/></svg>我的</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <!-- 手机 · 本地搜索页 -->
+      <figure class="shot" style="margin:0">
+        <figcaption class="shot-cap"><b>手机 · 本地搜索页</b><span>只搜当前本地资源库；专辑 + 歌曲，无来源徽标</span></figcaption>
+        <div class="phone cat">
+          <div class="m-app">
+            <div class="m-status">
+              <span>9:41</span>
+              <span class="m-status-r">
+                <span class="sig"><i></i><i></i><i></i><i></i></span>
+                <span class="bat"></span>
+              </span>
+            </div>
+            <div class="m-toolbar">
+              <div class="music-tabs" role="tablist" aria-label="音乐来源">
+                <button class="m-tab on" role="tab" aria-selected="true">本地音乐</button>
+                <button class="m-tab" role="tab" aria-selected="false">在线音乐</button>
+              </div>
+              <button class="music-search-btn is-active" aria-label="搜索中" title="搜索中"><svg class="i"><use href="#i-search"/></svg></button>
+            </div>
+            <div class="m-content m-search m-local-res">
+              <div class="m-search-row">
+                <div class="ol-search-box">
+                  <span class="ol-search-ic"><svg class="i"><use href="#i-search"/></svg></span>
+                  <input class="ol-search-input" value="夜" readonly aria-label="搜索本地音乐">
+                  <button class="ol-search-send" aria-label="搜索"><svg class="i"><use href="#i-send"/></svg></button>
+                </div>
+                <button class="m-search-cancel">取消</button>
+              </div>
+              <div class="ol-result-head">找到 2 张专辑 · 5 首歌曲</div>
+              <div class="m-res-label">专辑</div>
+              <div class="m-album-res">
+                <div class="m-album-res-card">
+                  <span class="m-album-res-cover" style="--c1:#2a6072;--c2:#0b1f2d">夜</span>
+                  <span class="m-album-res-meta"><span class="m-album-res-name">夜航手记</span><span class="m-album-res-sub">林屿 · 12 首</span></span>
+                </div>
+                <div class="m-album-res-card">
+                  <span class="m-album-res-cover" style="--c1:#5a467a;--c2:#1b1733">城</span>
+                  <span class="m-album-res-meta"><span class="m-album-res-name">城市夜行</span><span class="m-album-res-sub">周晚 · 10 首</span></span>
+                </div>
+              </div>
+              <div class="m-res-label">歌曲</div>
+              <div class="ol-list">
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#2f6a78;--c2:#0d2433">夜</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">夜航</span>
+                    <span class="ol-sub">林屿 · 夜航手记</span>
+                  </span>
+                  <span class="ol-dur">03:42</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#2f6a78;--c2:#0d2433">夜</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">夜风</span>
+                    <span class="ol-sub">林屿 · 夜航手记</span>
+                  </span>
+                  <span class="ol-dur">04:05</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#5a467a;--c2:#1b1733">城</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">夜行</span>
+                    <span class="ol-sub">周晚 · 城市夜行</span>
+                  </span>
+                  <span class="ol-dur">03:18</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#6e4d4f;--c2:#26171a">夏</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">夏夜</span>
+                    <span class="ol-sub">陈一 · 夏日海风</span>
+                  </span>
+                  <span class="ol-dur">02:56</span>
+                </div>
+                <div class="ol-row">
+                  <span class="ol-cover" style="--c1:#3a4c7a;--c2:#0f1730">星</span>
+                  <span class="ol-meta">
+                    <span class="ol-name">星夜</span>
+                    <span class="ol-sub">苏禾 · 星河入梦</span>
+                  </span>
+                  <span class="ol-dur">04:21</span>
+                </div>
+              </div>
+            </div>
+            <div class="m-player">
+              <span class="m-pcover" style="background:radial-gradient(110% 90% at 15% 0%,rgba(255,255,255,.18),transparent 48%),linear-gradient(150deg,#2f6a78,#0d2433)">夜</span>
+              <span class="m-pmeta">
+                <span class="m-ptitle">夜航</span>
+                <span class="m-psub">林屿 · 夜航手记</span>
+              </span>
+              <span class="m-pbtn"><svg class="i"><use href="#i-play"/></svg></span>
+            </div>
+            <div class="m-tabbar">
+              <span class="m-tbi"><svg class="i"><use href="#i-home"/></svg>首页</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-headphones"/></svg>有声书</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-radio"/></svg>广播</span>
+              <span class="m-tbi on"><svg class="i"><use href="#i-music"/></svg>音乐</span>
+              <span class="m-tbi"><svg class="i"><use href="#i-users"/></svg>我的</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <aside class="notes-wide">
+        <div class="notes-intro">
+          <div class="notes-kicker">DESIGN NOTES</div>
+          <h3>这版顶栏改了什么</h3>
+          <p>只动音乐频道的入口层，内容卡片、播放条、底部导航保持原样。</p>
+          <div class="notes-confirm">
+            <b>待确认 · 搜索落点</b>
+            <p><em>本地音乐</em> → 本地搜索页（第 4 部手机）</p>
+            <p><em>在线音乐</em> → 网易云搜索页（第 3 部手机）</p>
+            <p>若希望两端都进同一个搜索页，确认时说明即可。</p>
+          </div>
+        </div>
+        <ol class="notes-list">
+          <li>
+            <span class="notes-num">1</span>
+            <div class="notes-txt"><b>来源切换直接坐顶</b><span>「本地音乐 / 在线音乐」对应广播的「中央台 / 地方台」，文字标签 + 选中下划线，去掉「音乐」大标题与胶囊切换。</span></div>
+          </li>
+          <li>
+            <span class="notes-num">2</span>
+            <div class="notes-txt"><b>右上角：搜索常驻，登录在左</b><span>40px 圆形搜索按钮（热区 44px）固定在标签行右侧；在线音乐时「扫码登录」紧贴其左侧，进入搜索页后搜索按钮保留激活态。</span></div>
+          </li>
+          <li>
+            <span class="notes-num">3</span>
+            <div class="notes-txt"><b>手机端顶栏让位</b><span>进入音乐频道时收起应用顶栏（与广播列表页一致），标签行成为页面最顶部，内容首屏上移。</span></div>
+          </li>
+          <li>
+            <span class="notes-num">4</span>
+            <div class="notes-txt"><b>在线音乐少一层</b><span>去掉「发现 / 搜索」胶囊、账号状态行与来源提示 / 刷新按钮；扫码登录收进右上角，内容区直接从推荐卡片开始。</span></div>
+          </li>
+          <li>
+            <span class="notes-num">5</span>
+            <div class="notes-txt"><b>搜索落点跟随来源</b><span>本地音乐进本地搜索页（专辑 + 歌曲，无来源徽标）；在线音乐进网易云搜索页，来源写进结果计数行。</span></div>
+          </li>
+          <li>
+            <span class="notes-num">6</span>
+            <div class="notes-txt"><b>深浅主题沿用内容页令牌</b><span>深色青色渐变下划线，浅色切换为品牌红；搜索按钮用同套 chip 底色与描边。</span></div>
+          </li>
+        </ol>
+      </aside>
+
+    </div>
+  </section>
+
+  <!-- 03 浅色主题 -->
+  <section class="sec">
+    <div class="sec-head">
+      <span class="sec-no">03</span>
+      <span class="sec-title">浅色主题</span>
+      <span class="sec-line"></span>
+      <span class="sec-note">同一套结构与尺寸，只切换内容页令牌：下划线 / 搜索激活态变品牌红</span>
+    </div>
+    <div class="light-row">
+      <div class="light-card theme-light">
+        <div class="light-top">
+          <span class="light-kicker">LIGHT · 本地音乐</span>
+          <span class="light-note">选中下划线：品牌红 · 无发光</span>
+        </div>
+        <div class="music-toolbar">
+          <div class="music-tabs" role="tablist" aria-label="音乐来源">
+            <button class="m-tab on" role="tab" aria-selected="true">本地音乐</button>
+            <button class="m-tab" role="tab" aria-selected="false">在线音乐</button>
+          </div>
+          <button class="music-search-btn" aria-label="搜索音乐" title="搜索音乐"><svg class="i"><use href="#i-search"/></svg></button>
+        </div>
+        <div class="light-note" style="padding:2px">浅色下标签文字压到深灰，未选中用中灰，保持和广播浅色顶栏一致的克制感</div>
+      </div>
+      <div class="light-card theme-light">
+        <div class="light-top">
+          <span class="light-kicker">LIGHT · 在线音乐 · 搜索态</span>
+          <span class="light-note">扫码登录红底 · 搜索按钮激活：红字 + 淡红底</span>
+        </div>
+        <div class="music-toolbar">
+          <div class="music-tabs" role="tablist" aria-label="音乐来源">
+            <button class="m-tab" role="tab" aria-selected="false">本地音乐</button>
+            <button class="m-tab on" role="tab" aria-selected="true">在线音乐</button>
+          </div>
+          <div class="music-actions">
+            <button class="ol-login-btn">扫码登录</button>
+            <button class="music-search-btn is-active" aria-label="搜索中" title="搜索中"><svg class="i"><use href="#i-search"/></svg></button>
+          </div>
+        </div>
+        <div class="light-demo">
+          <svg class="i"><use href="#i-search"/></svg>
+          <span>晚风</span><i class="caret"></i>
+          <span class="send"><svg class="i"><use href="#i-send"/></svg></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="board-foot">
+    <span><b>星海 FM · 音乐频道顶栏效果图 v2</b>　仅用于视觉确认</span>
+    <span>确认后再改应用代码 · 深色为主图，浅色见第 03 节</span>
+  </footer>
+</div>
+
+</body>
+</html>

@@ -243,3 +243,57 @@ test('当前库的库名用资源库的重命名，而不是扫描目录名', ()
   delete FM.fs.active;
   assert.equal(L.searchAll('santi').self.name, '/libA');
 });
+
+test('searchMusic：只出音频，纯视频目录与视频曲目不出现', () => {
+  const files = [
+    { rel: '晴天合集/晴天.mp3', name: '晴天.mp3', ext: 'mp3', size: 100, mtime: 1, depth: 1 },
+    { rel: '晴天合集/晴天 MV.mp4', name: '晴天 MV.mp4', ext: 'mp4', size: 100, mtime: 1, depth: 1 },
+    { rel: '纯视频/片段.mp4', name: '片段.mp4', ext: 'mp4', size: 100, mtime: 1, depth: 1 }
+  ];
+  L.build({ libId: 'lmu', root: '/libU', rootName: 'libU', scannedAt: 1, dirMode: 'flat', files });
+
+  const res = L.searchMusic(L, '晴天');
+  assert.equal(res.albumCount, 1);
+  assert.equal(res.albums[0].title, '晴天合集');
+  assert.equal(res.trackCount, 1, '视频曲目不能算进音频结果');
+  assert.ok(res.tracks.every(t => t.kind !== 'video'));
+
+  assert.equal(L.searchMusic(L, '纯视频').albumCount, 0, '纯视频目录不该作为专辑命中');
+  assert.equal(L.searchMusic(L, '纯视频').trackCount, 0);
+  assert.equal(L.searchMusic(L, '片段').trackCount, 0);
+
+  L.build(scanA);
+  delete indexes.lmu;
+  L.invalidateSearch();
+});
+
+test('searchMusic：隐藏口径一致，跨库只读快照同样可搜', () => {
+  const files = [
+    { rel: '晴天合集/晴天.mp3', name: '晴天.mp3', ext: 'mp3', size: 100, mtime: 1, depth: 1 },
+    { rel: '晴天合集/晴天 MV.mp4', name: '晴天 MV.mp4', ext: 'mp4', size: 100, mtime: 1, depth: 1 }
+  ];
+  L.build({ libId: 'lmu', root: '/libU', rootName: 'libU', scannedAt: 1, dirMode: 'flat', files });
+  const album = L.albums().find(a => a.title === '晴天合集');
+  const mk = L.rootKey + '|' + album.id;
+
+  L.setMeta(album.id, { hidden: 1 });
+  assert.equal(L.searchMusic(L, '晴天').albumCount, 0, '隐藏专辑默认不出现');
+  assert.equal(L.searchMusic(L, '晴天').trackCount, 0, '隐藏专辑的曲目也不该出现');
+  const shown = L.searchMusic(L, '晴天', { showHidden: true });
+  assert.equal(shown.albumCount, 1);
+  assert.equal(shown.trackCount, 1);
+  L.setMeta(album.id, { hidden: 0 });
+  delete metas[mk];
+
+  L.build(scanA);
+  const snap = L.view('lmu');
+  assert.ok(snap && snap.readonly, '切到别的库后 lmu 应以只读快照参与音乐搜索');
+  const sres = L.searchMusic(snap, '晴天');
+  assert.equal(sres.albumCount, 1);
+  assert.equal(sres.trackCount, 1);
+  assert.equal(sres.albums[0].title, '晴天合集');
+
+  delete indexes.lmu;
+  L.build(scanA);
+  L.invalidateSearch();
+});

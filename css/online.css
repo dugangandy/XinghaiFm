@@ -1,58 +1,66 @@
 /* ── 星海 FM · 在线音乐（网易云）─────────────────────────────
  * 音乐 Tab 的「在线音乐」模式：发现 / 歌单详情 / 搜索 / 扫码弹窗 / 在线音乐设置。
  * 页面在 #view 内，走 body.catalog-route 的 --cat-* 令牌（深色青 / 浅色红自动切换）；
- * 弹窗挂在 #modalRoot，可能从电台页打开（无 --cat-*），一律带 --mx-*/根令牌兜底。
+ * 弹窗挂在 #modalRoot，可能从电台页打开（无 --cat-*），一律带 --mx-* / 根令牌兜底。
  * 结构参考 jianyin：胶囊搜索框、封面货架、歌单网格、56dp 列表行、音质单选。
  */
 
-/* ── 音乐来源切换：本地音乐 / 在线音乐 ── */
-.music-mode-switch{
-  display:inline-flex;align-items:center;gap:2px;flex:none;
-  padding:3px;border-radius:999px;
+/* ── 音乐频道顶栏：本地音乐 / 在线音乐 + 账号入口 + 搜索 ──
+   参考广播频道「中央台 / 地方台」标签：选中项加渐隐发光下划线（浅色改红色无发光），
+   在线账号（扫码登录 / 已登录）紧贴搜索按钮左侧 */
+.music-toolbar{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:8px 2px 14px;min-width:0;
+}
+.music-tabs{display:flex;align-items:center;gap:0;min-width:0;margin-left:-16px}
+.music-tab{
+  position:relative;height:42px;padding:0 16px;border:0;background:none;
+  color:var(--cat-dim);font-size:17px;font-weight:600;letter-spacing:.01em;
+  white-space:nowrap;cursor:pointer;transition:color .18s var(--ease);
+}
+.music-tab:hover{color:var(--cat-sub)}
+.music-tab.on{color:var(--cat-title);font-weight:700}
+.music-tab.on::after{
+  content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);
+  width:24px;height:2.5px;border-radius:99px;background:var(--cat-accent);
+  box-shadow:0 0 10px color-mix(in srgb,var(--cat-accent) 60%,transparent);
+}
+.music-tab:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:-4px;border-radius:8px}
+.music-actions{display:flex;align-items:center;gap:10px;flex:none;min-width:0}
+.music-search-btn{
+  position:relative;flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;
   background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
-  box-shadow:var(--cat-chip-shadow);
+  color:var(--cat-title);box-shadow:var(--cat-chip-shadow);cursor:pointer;
+  transition:background .18s var(--ease),border-color .18s var(--ease),color .18s var(--ease);
 }
-body.catalog-route #view .music-mode-switch .chip.music-mode-chip{
-  height:28px;padding:0 14px;border-radius:999px;
-  background:transparent;border-color:transparent;box-shadow:none;
-  color:var(--cat-sub);font-size:12.5px;font-weight:500;white-space:nowrap;
-  transition:background .16s var(--ease),color .16s var(--ease);
+.music-search-btn::before{content:"";position:absolute;inset:-2px;border-radius:50%}
+.music-search-btn:hover{color:var(--cat-title);border-color:var(--cat-line-2);background:var(--cat-hover)}
+.music-search-btn .i{width:19px;height:19px}
+.music-search-btn.is-active{
+  color:var(--cat-accent);background:var(--cat-accent-soft);border-color:var(--cat-accent-line);
 }
-body.catalog-route #view .music-mode-switch .chip.music-mode-chip:hover{
-  color:var(--cat-title);background:var(--cat-hover);
+.music-search-btn:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:2px}
+.ol-login-btn{
+  position:relative;flex:none;height:34px;padding:0 14px;border-radius:999px;
+  font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer;
+  color:var(--cat-on-accent);background:var(--cat-accent);box-shadow:var(--cat-play-shadow);
+  transition:filter .16s var(--ease);
 }
-body.catalog-route #view .music-mode-switch .chip.music-mode-chip.on,
-body.catalog-route #view .music-mode-switch .chip.music-mode-chip.on:hover{
-  background:var(--cat-accent);color:var(--cat-on-accent);font-weight:600;
+.ol-login-btn::before{content:"";position:absolute;inset:-5px -2px;border-radius:999px}
+.ol-login-btn:hover{filter:brightness(1.06)}
+.ol-login-btn:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:2px}
+.fm-light .music-tab.on::after{box-shadow:none}
+.fm-light .music-search-btn{
+  background:#fff;border-color:rgba(15,23,42,.12);color:#1a1a1a;
+  box-shadow:0 1px 2px rgba(20,25,40,.04);
+}
+.fm-light .music-search-btn.is-active{
+  color:var(--cat-accent);background:var(--cat-accent-soft);border-color:var(--cat-accent-line);
 }
 
 /* ── 视图外壳 ── */
 .online-view{min-width:0}
-.online-head{flex-wrap:nowrap}
-.online-head > div{min-width:0;flex:1}
-.online-dock{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;
-  flex-wrap:wrap;padding:0 2px 14px;
-}
-.ol-subtabs{
-  display:inline-flex;align-items:center;gap:2px;flex:none;
-  padding:3px;border-radius:999px;
-  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
-  box-shadow:var(--cat-chip-shadow);
-}
-.ol-subtab{
-  height:28px;padding:0 15px;border-radius:999px;
-  font-size:13px;font-weight:500;color:var(--cat-sub);white-space:nowrap;
-  transition:background .16s var(--ease),color .16s var(--ease);
-}
-.ol-subtab:hover{color:var(--cat-title);background:var(--cat-hover)}
-.ol-subtab.on{background:var(--cat-accent);color:var(--cat-on-accent);font-weight:600}
-.ol-subtab:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
-
-.ol-account{
-  display:flex;align-items:center;gap:8px;
-  margin-left:auto;min-width:0;flex:1 1 auto;justify-content:flex-end;
-}
+.ol-account{display:flex;align-items:center;gap:6px;min-width:0}
 .ol-acct-av{
   flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;
   display:grid;place-items:center;
@@ -63,33 +71,24 @@ body.catalog-route #view .music-mode-switch .chip.music-mode-chip.on:hover{
 .ol-acct-av.has-photo{background:var(--cat-chip-bg)}
 .ol-acct-av img{display:block;width:100%;height:100%;object-fit:cover}
 .ol-acct-txt{
-  min-width:0;font-size:12.5px;line-height:1.3;color:var(--cat-sub);
+  min-width:0;max-width:110px;font-size:12px;line-height:1.3;color:var(--cat-sub);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .ol-acct-txt b{color:var(--cat-title);font-weight:600}
 .ol-acct-txt.muted{color:var(--cat-sub)}
 .ol-vip{
-  display:inline-flex;align-items:center;height:16px;padding:0 5px;
-  margin-left:5px;border-radius:99px;vertical-align:1px;
+  display:inline-flex;align-items:center;height:16px;padding:0 5px;flex:none;
+  border-radius:99px;
   font-size:9.5px;font-weight:700;letter-spacing:.04em;
   color:#f8cf8a;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.34);
 }
-.ol-acct-tip{
-  min-width:0;font-size:11px;line-height:1.3;color:var(--cat-dim);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
 .ol-acct-btn{
-  flex:none;height:28px;padding:0 12px;border-radius:999px;
-  font-size:12px;font-weight:600;white-space:nowrap;
+  flex:none;height:28px;padding:0 10px;border-radius:999px;
+  font-size:11.5px;font-weight:600;white-space:nowrap;cursor:pointer;
   color:var(--cat-sub);background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
   transition:background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
 }
 .ol-acct-btn:hover{color:var(--cat-title);background:var(--cat-hover);border-color:var(--cat-line-2)}
-.ol-acct-btn.primary{
-  color:var(--cat-on-accent);background:var(--cat-accent);border-color:transparent;
-  box-shadow:var(--cat-play-shadow);
-}
-.ol-acct-btn.primary:hover{color:var(--cat-on-accent);background:var(--cat-accent);filter:brightness(1.06)}
 .ol-acct-btn:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
 
 .online-body{min-width:0;padding-bottom:12px}
@@ -111,19 +110,6 @@ body.catalog-route #view .btn.ol-retry{flex:none;height:32px;padding:0 16px;font
 
 /* ── 发现页 ── */
 .ol-discover{display:flex;flex-direction:column;gap:16px}
-.ol-discover-top{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px}
-.ol-discover-tip{
-  display:flex;align-items:center;gap:7px;min-width:0;
-  font-size:12.5px;line-height:1.4;color:var(--cat-sub);
-}
-.ol-discover-tip .i{width:15px;height:15px;color:var(--cat-accent)}
-.ol-discover-tip span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-body.catalog-route #view .btn.ol-refresh-btn{
-  flex:none;height:32px;padding:0 12px;gap:5px;font-size:12px;
-}
-body.catalog-route #view .btn.ol-refresh-btn .i{width:13px;height:13px}
-body.catalog-route #view .btn.ol-refresh-btn.is-busy .i{animation:olSpin 1s linear infinite}
-body.catalog-route #view .btn.ol-refresh-btn:disabled{opacity:.6}
 
 .ol-sec{
   position:relative;padding:14px;border-radius:16px;
@@ -333,17 +319,23 @@ body.catalog-route #view .btn.ol-playall:disabled{opacity:.5}
   border-radius:5px;font-size:9.5px;font-weight:600;line-height:1;letter-spacing:.02em;
   white-space:nowrap;
 }
-.ol-badge.src{
-  color:var(--cat-danger);background:var(--cat-danger-soft);
-  border:1px solid var(--cat-danger-line);
-}
 .ol-badge.trial{
   color:var(--cat-warn);background:rgba(245,158,11,.12);
   border:1px solid rgba(245,158,11,.32);
 }
 
-/* ── 搜索页 ── */
+/* ── 搜索页（在线 / 本地共用） ── */
 .ol-search-page{display:flex;flex-direction:column;gap:12px}
+.ol-search-row{display:flex;align-items:center;gap:8px;min-width:0}
+.ol-search-row .ol-search-box{flex:1;min-width:0}
+.ol-search-cancel{
+  position:relative;flex:none;min-width:44px;height:44px;padding:0 4px;
+  text-align:center;font-size:13px;font-weight:600;color:var(--cat-sub);white-space:nowrap;
+  cursor:pointer;border-radius:10px;
+  transition:color .16s var(--ease);
+}
+.ol-search-cancel:hover{color:var(--cat-title)}
+.ol-search-cancel:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:-2px}
 .ol-search-box{
   display:flex;align-items:center;gap:8px;height:46px;
   padding:0 6px 0 15px;border-radius:999px;
@@ -394,6 +386,40 @@ body.catalog-route #view .ol-sug-head .link-btn:hover{color:var(--cat-accent)}
 .ol-chip:active{transform:scale(.97)}
 .ol-chip:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
 .ol-result-head{padding:2px 2px 8px;font-size:12px;line-height:1.4;color:var(--cat-sub)}
+
+/* ── 本地音乐搜索结果：专辑卡 + 歌曲行（沿用在线 .ol-row） ── */
+.ml-res-label{
+  padding:4px 2px 2px;font-size:11px;font-weight:600;letter-spacing:.04em;
+  color:var(--cat-dim);
+}
+.ml-album-res{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;padding:2px 0}
+.ml-album-res-card{
+  display:flex;align-items:center;gap:9px;min-width:0;padding:8px 10px;border-radius:13px;
+  background:var(--cat-row-bg);border:1px solid var(--cat-row-line);box-shadow:var(--cat-row-shadow);
+  color:var(--cat-title);text-align:left;cursor:pointer;
+  transition:background .18s var(--ease),border-color .18s var(--ease);
+}
+.ml-album-res-card:hover{background:var(--cat-row-hover);border-color:var(--cat-row-hover-line)}
+.ml-album-res-card:active{background:var(--cat-row-active)}
+.ml-album-res-card:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+.ml-album-res-cover{
+  flex:none;width:42px;height:42px;border-radius:9px;overflow:hidden;
+  display:grid;place-items:center;font-size:15px;font-weight:700;line-height:1;
+  color:#f3f7ff;background:linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  box-shadow:var(--cat-cover-shadow);
+}
+.ml-album-res-cover.has-photo{background:linear-gradient(148deg,#141b2b,#0d1220)}
+.ml-album-res-cover img{display:block;width:100%;height:100%;object-fit:cover}
+.ml-album-res-meta{min-width:0;display:flex;flex-direction:column;gap:2px}
+.ml-album-res-name{
+  font-size:12.5px;font-weight:600;line-height:1.3;color:var(--cat-title);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ml-album-res-sub{
+  font-size:10.5px;line-height:1.3;color:var(--cat-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ml-tip{padding:0 2px 4px;font-size:12px;line-height:1.6;color:var(--cat-dim)}
 
 /* ── 扫码登录弹窗 ── */
 .modal.mx-modal.ol-qr-modal{width:min(360px,100%)}
@@ -531,15 +557,22 @@ html.fm-light .sheet .sh-trial{
 
 /* ── 手机端 ── */
 @media (max-width:760px){
-  .music-mode-switch{padding:2px}
-  body.catalog-route #view .music-mode-switch .chip.music-mode-chip{height:26px;padding:0 12px;font-size:12px}
-  .online-head{flex-wrap:wrap}
-  .online-dock{gap:8px;padding-bottom:10px}
-  .ol-subtab{height:26px;padding:0 13px;font-size:12.5px}
-  .ol-account{flex:1 1 0;justify-content:flex-end}
+  .music-toolbar{gap:8px;padding:6px 2px 8px}
+  .music-tabs{margin-left:-16px}
+  .music-tab{height:44px;padding:0 16px;font-size:18px}
+  .music-tab.on::after{width:26px;height:3px;bottom:4px}
+  .music-actions{gap:8px}
+  .ol-login-btn{height:32px;padding:0 12px;font-size:12px}
+  .ol-account{gap:5px}
   .ol-acct-av{width:26px;height:26px}
-  .ol-acct-btn{height:26px;padding:0 10px}
-  .ol-acct-tip{max-width:140px}
+  /* 手机顶栏宽度有限：昵称 / VIP 收起（头像 title 仍带昵称），保留头像与退出 */
+  .ol-acct-txt,.ol-vip{display:none}
+  .ol-acct-btn{height:26px;padding:0 9px;font-size:11.5px}
+
+  .ol-search-page .ol-result-head{padding:14px 2px 8px;font-size:11.5px}
+  .ol-search-page .ol-list{gap:6px;padding-bottom:0}
+  .ml-res-label{padding:8px 2px 6px}
+  .ml-album-res{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 
   .ol-discover{gap:12px}
   .ol-sec{padding:12px;border-radius:14px}
