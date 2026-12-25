@@ -492,14 +492,19 @@ body.is-server #libSwitch .lib-caret{display:none}
 .pb-left{cursor:pointer}
 .pb-left:hover .pb-cover{filter:brightness(1.12)}
 .pb-left:hover .pb-title{color:var(--txt)}
+.pb-subline{display:flex;align-items:baseline;gap:6px;min-width:0}
 .pb-sub{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:30vw}
 /* 手机端第二行「当前/总时长」：桌面端不出现（桌面看下方完整的 scrub 行） */
 .pb-time{display:none;font-variant-numeric:tabular-nums;color:var(--dim)}
-/* 手机端电台专用信息块：桌面端不显示（由 mobile.css 在 ≤760px 电台播放态打开） */
-.playerbar .pb-radio{display:none}
 /* 手机端播放条上的队列入口：桌面隐藏
    （选择器要压过 components.css 里的 .icon-btn{display:grid}） */
 .playerbar .pb-queue{display:none}
+/* 电台回听徽标：桌面按普通状态胶囊；手机端与直播徽标统一成描边小胶囊（见 mobile.css） */
+.pb-radio-badge{
+  flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;
+  border:1px solid var(--line-2);background:var(--panel-3);color:var(--txt-2);
+  font-size:10.5px;font-weight:700;line-height:1;letter-spacing:.02em;white-space:nowrap;
+}
 .pb-fav{width:32px;height:32px;color:var(--dim)}
 .pb-fav .i{width:17px;height:17px}
 .pb-fav.on{color:var(--pink)}

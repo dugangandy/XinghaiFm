@@ -335,18 +335,13 @@
       <div class="pb-line">
         <span class="pb-live" id="pbLive" hidden><svg class="i"><use href="#i-radio"/></svg>直播中</span>
         <span class="pb-kind" id="pbKind" hidden><svg class="i"><use href="#i-video"/></svg>视频</span>
+        <span class="pb-radio-badge" id="pbRadioBadge" hidden>回听</span>
         <div class="pb-title" id="pbTitle">—</div>
       </div>
-      <div class="pb-sub" id="pbSub">选择一集开始收听</div>
-      <!-- 手机端第二行只显示「当前/总时长」，桌面端不出现（桌面用下方完整 scrub） -->
-      <div class="pb-time" id="pbTime">0:00/0:00</div>
-      <!-- 手机端电台专用信息块：徽标 + 节目名 / 台名 + 时段；桌面端永远不显示 -->
-      <div class="pb-radio" id="pbRadio" hidden>
-        <div class="pb-radio-line">
-          <span class="pb-radio-badge" id="pbRadioBadge">直播中</span>
-          <span class="pb-radio-title" id="pbRadioTitle"></span>
-        </div>
-        <div class="pb-radio-sub" id="pbRadioSub"><span class="pb-radio-station"></span><span class="pb-radio-time"></span></div>
+      <!-- 第二行统一放副标题 + 时间：电台是「台名 + 节目时段」，点播是「专辑/歌手信息 + 当前/总时长」 -->
+      <div class="pb-subline">
+        <div class="pb-sub" id="pbSub">选择一集开始收听</div>
+        <div class="pb-time" id="pbTime">0:00/0:00</div>
       </div>
     </div>
     <button class="icon-btn pb-fav" id="pbFav" title="收藏专辑"><svg class="i"><use href="#i-heart"/></svg></button>

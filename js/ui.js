@@ -73,8 +73,7 @@
       scanState: $('scanState'), scanStateText: $('scanStateText'),
       linkState: $('linkState'), linkStateText: $('linkStateText'),
       playerbar: $('playerbar'), pbCover: $('pbCover'), pbTitle: $('pbTitle'), pbSub: $('pbSub'), pbTime: $('pbTime'), pbFav: $('pbFav'), pbKind: $('pbKind'), pbLive: $('pbLive'),
-      pbRadio: $('pbRadio'), pbRadioBadge: $('pbRadioBadge'), pbRadioTitle: $('pbRadioTitle'),
-      pbRadioStation: document.querySelector('#pbRadioSub .pb-radio-station'), pbRadioTime: document.querySelector('#pbRadioSub .pb-radio-time'),
+      pbRadioBadge: $('pbRadioBadge'),
       pbQueue: $('pbQueue'), locateFab: $('locateFab'),
       btnPrev: $('btnPrev'), btnPlay: $('btnPlay'), btnNext: $('btnNext'),
       btnBack15: $('btnBack15'), btnFwd15: $('btnFwd15'),
@@ -4005,7 +4004,8 @@
     }
     return raw;
   }
-  /* 手机端电台底栏文案：徽标 + 标题（节目名）+ 副标题（台名 + 时段）。
+  /* 手机端电台底栏文案：徽标 + 标题（节目名）+ 副标题（台名 + 时段），
+     与有声书 / 影视 / 音乐共用同一套标题-副标题结构。
      没有排播（没有有效节目或时段）时标题回退台名、副标题显示「正在直播」。 */
   function radioBarInfo(t) {
     const st = (t && t.station) || {};
@@ -4021,11 +4021,11 @@
     const end = Number(prog && prog.end) || 0;
     const range = (start > 0 && end > start) ? (fmtHM(start) + '-' + fmtHM(end)) : '';
     if (t && t.live) {
-      if (name && range) return { badge: '直播中', back: false, title: name, station: station, time: range };
-      return { badge: '直播中', back: false, title: station || '正在直播', station: '', time: '正在直播' };
+      if (name && range) return { back: false, title: name, station: station, time: range };
+      return { back: false, title: station || '正在直播', station: '', time: '正在直播' };
     }
     return {
-      badge: '回听', back: true,
+      back: true,
       title: name || cleanName(t && t.title) || '节目回听',
       station: station,
       time: range
@@ -8537,11 +8537,28 @@
     }
   }
 
+  /* 底栏副标题按资源类型生成：有声书 / 本地音乐展示专辑 + 集数（首），
+     影视单部影片写「电影」（片名与标题不同时补上专辑名）、多集影视展示专辑 + 集数，
+     在线音乐用歌手。广播不进这里，它的标题 / 副标题由 radioBarInfo 按节目单生成。 */
+  function barSubtitleOf(t, a, isMusic, music) {
+    if (isMusic) return t.sub || '网易云音乐';
+    const order = Number(t.order);
+    const no = Number.isFinite(order) ? '第 ' + (order + 1) + ' ' : '';
+    const alb = a && a.title ? String(a.title) : '';
+    if (t.kind === 'video') {
+      if (a && (a.count || 0) > 1 && no) return (alb ? alb + ' · ' : '') + no + '集';
+      if (alb && alb !== t.title) return '电影 · ' + alb;
+      return '电影';
+    }
+    return alb ? alb + (no ? ' · ' + no + (music ? '首' : '集') : '') : '';
+  }
+
   function paintTrack(t) {
     if (!t) return;
     const a = L.album(t.albumId);
     const isRadio = !!t.radio;
     const isMusic = !!t.music;
+    const isVideoTrack = t.kind === 'video';
     const isLiveRadio = isRadio && !!t.live;
     const music = isMusicLib(FM.fs.activeId);
     if (refs.sheet) {
@@ -8549,43 +8566,35 @@
       refs.sheet.classList.toggle('is-radio-live', isLiveRadio);
       refs.sheet.classList.toggle('is-music', isMusic);
     }
-    if (refs.playerbar) {
-      refs.playerbar.classList.toggle('is-radio', isRadio);
-      refs.playerbar.classList.toggle('is-radio-live', isLiveRadio);
-      refs.playerbar.classList.toggle('is-radio-back', isRadio && !t.live);
-      refs.playerbar.classList.toggle('is-music', isMusic);
-    }
-    if (refs.pbRadio) {
-      refs.pbRadio.hidden = !isRadio;
-      if (isRadio) {
-        const ri = radioBarInfo(t);
-        refs.pbRadioBadge.textContent = ri.badge;
-        refs.pbRadioBadge.classList.toggle('back', ri.back);
-        refs.pbRadioTitle.textContent = ri.title;
-        if (refs.pbRadioStation) {
-          refs.pbRadioStation.textContent = ri.station;
-          refs.pbRadioStation.hidden = !ri.station;
-        }
-        if (refs.pbRadioTime) {
-          refs.pbRadioTime.textContent = ri.time;
-          refs.pbRadioTime.hidden = !ri.time;
-        }
-      }
-    }
+    if (refs.playerbar) refs.playerbar.classList.toggle('is-video', isVideoTrack);
     /* 广播没有播放队列概念，切过来时把之前有声书打开的队列面板收掉 */
     if (isRadio && queueOpen) toggleQueue();
     setPlayerbarVisible(true);
-    refs.pbTitle.textContent = t.title;
-    if (refs.pbLive) refs.pbLive.hidden = !isLiveRadio;
+
     /* 广播曲目不在资源库里：副标题用台名/当前节目 + 回听标记（直播的 subtitle 自带
        「正在直播：…」，展示时去掉前缀只留节目名），封面直接用台标图 */
     const radioSub = t.radio
       ? (t.live ? radioLiveSub(t) : ((t.sub ? t.sub + ' · ' : '') + '回听'))
       : '';
-    refs.pbSub.textContent = t.radio
-      ? radioSub
-      : (isMusic ? (t.sub || '网易云音乐')
-        : (a ? a.title : '') + (a ? ' · 第 ' + (t.order + 1) + (music ? ' 首' : ' 集') : ''));
+    /* 统一底栏信息块：电台与点播共用标题行 + 副标题行。
+       标题行 = 徽标 + 主标题；副标题行 = 副标题 + 时间 */
+    const ri = isRadio ? radioBarInfo(t) : null;
+    const barTitle = ri ? (ri.title || '') : (t.title || '');
+    const barSub = ri ? (ri.station || '') : barSubtitleOf(t, a, isMusic, music);
+    refs.pbTitle.textContent = barTitle;
+    refs.pbSub.textContent = barSub;
+    refs.pbSub.hidden = !barSub;
+    if (ri) {
+      /* 电台第二行时间是节目时段，paintTime 不会再覆盖它 */
+      refs.pbTime.textContent = ri.time || '';
+      refs.pbTime.hidden = !ri.time;
+      if (refs.pbLive) refs.pbLive.hidden = !isLiveRadio;
+      if (refs.pbRadioBadge) refs.pbRadioBadge.hidden = !ri.back;
+    } else {
+      refs.pbTime.hidden = false;
+      if (refs.pbLive) refs.pbLive.hidden = true;
+      if (refs.pbRadioBadge) refs.pbRadioBadge.hidden = true;
+    }
     paintCover(refs.pbCover, a, t);
     paintCover(refs.sheetCover, a, t);
     if ((t.radio || t.music) && t.image) {
@@ -8597,7 +8606,8 @@
     if (refs.pbCover) {
       const discKey = isRadio
         ? (String((t.station && t.station.id) || '') + '|' + String(t.image || ''))
-        : (isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || '')) : '');
+        : (isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || ''))
+          : ('t|' + String(t.id || '') + '|' + String((a && a.cover) || '')));
       if (refs.pbCover.dataset.discKey !== discKey) {
         refs.pbCover.dataset.discKey = discKey;
         const disc = refs.pbCover.querySelector('.cover-img');
@@ -8705,11 +8715,11 @@
     /* 电台播放页的进度条：直播按节目时段推算，回听按真实播放位置 */
     if (RP) RP.syncTime(cur, dur);
     /* 直播没有总时长：时间位统一显示「直播中」，别出现 0:15/0:00 这种怪读数。
-       手机端播放条没有副标题行，第二行留给当前节目名（没有节目就写直播中） */
+       电台第二行已经是节目时段（由 paintTrack 写入），不要在这里改成节目名或覆盖时段 */
     if (P.current && P.current.live) {
       refs.pbCur.textContent = '';
       refs.pbDur.textContent = '';
-      refs.pbTime.textContent = P.current.radio ? radioLiveSub(P.current) : '直播中';
+      if (!P.current.radio) refs.pbTime.textContent = '直播中';
       refs.shCur.textContent = '';
       refs.shDur.textContent = '';
       refs.vCur.textContent = '';
@@ -8723,8 +8733,8 @@
     }
     refs.pbCur.textContent = fmtT(cur);
     refs.pbDur.textContent = fmtT(dur);
-    /* 手机端播放条第二行：当前/总时长 */
-    refs.pbTime.textContent = fmtT(cur) + '/' + fmtT(dur);
+    /* 手机端播放条第二行时间：电台保留节目时段，点播显示当前/总时长 */
+    if (!P.current || !P.current.radio) refs.pbTime.textContent = fmtT(cur) + '/' + fmtT(dur);
     refs.shCur.textContent = fmtT(cur);
     refs.shDur.textContent = fmtT(dur);
     refs.vCur.textContent = fmtT(cur);
@@ -8935,10 +8945,13 @@
       syncLocateFab();
       refs.pbTitle.textContent = '—';
       refs.pbSub.textContent = '选择一集开始收听';
+      refs.pbSub.hidden = false;
+      refs.pbTime.textContent = '0:00/0:00';
+      refs.pbTime.hidden = false;
       refs.pbKind.hidden = true;
       if (refs.pbLive) refs.pbLive.hidden = true;
-      if (refs.pbRadio) refs.pbRadio.hidden = true;
-      if (refs.playerbar) refs.playerbar.classList.remove('is-radio', 'is-radio-live', 'is-radio-back');
+      if (refs.pbRadioBadge) refs.pbRadioBadge.hidden = true;
+      if (refs.playerbar) refs.playerbar.classList.remove('is-video');
       if (refs.pbQueue) refs.pbQueue.innerHTML = icon('list');
       if (RP) RP.stop();
       paintState(false);
