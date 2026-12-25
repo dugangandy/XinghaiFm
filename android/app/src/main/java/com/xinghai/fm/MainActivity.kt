@@ -6,6 +6,7 @@ package com.xinghai.fm
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
@@ -1351,6 +1353,37 @@ class MainActivity : Activity() {
             if (batch.isEmpty()) return
             /* 空间检查、流量确认、入队、提示都在 DownloadQueue，和原生下载页同一套流程 */
             runOnUiThread { DownloadQueue.enqueue(this@MainActivity, batch) }
+        }
+
+        /* 网页点在线歌曲「下载」：WebView 没有下载监听器，a[download] 不会落盘；
+           改由系统 DownloadManager 存到「下载/星海FM」（Android 10 以下退到应用专属下载目录） */
+        @JavascriptInterface
+        fun downloadOnline(url: String?, filename: String?, mime: String?): Boolean {
+            val u = url ?: return false
+            val name = (filename ?: "").map { c -> if (c == '/' || c == '\\' || c.code < 0x20) '_' else c }
+                .joinToString("").ifBlank { "在线歌曲" }
+            return runCatching {
+                val ctx = this@MainActivity
+                val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val req = DownloadManager.Request(Uri.parse(u))
+                    .setTitle(name)
+                    .setDescription("星海FM 在线音乐")
+                    .setMimeType(mime ?: "audio/mpeg")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                if (Build.VERSION.SDK_INT >= 29) {
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "星海FM/$name")
+                } else {
+                    req.setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, "星海FM/$name")
+                }
+                val ck = CookieManager.getInstance().getCookie(u)
+                if (!ck.isNullOrEmpty()) req.addRequestHeader("Cookie", ck)
+                dm.enqueue(req)
+                runOnUiThread { Toast.makeText(ctx, "已开始下载：" + name, Toast.LENGTH_SHORT).show() }
+                true
+            }.getOrElse { e ->
+                runOnUiThread { Toast.makeText(this@MainActivity, "无法发起下载：" + (e.message ?: "未知错误"), Toast.LENGTH_LONG).show() }
+                false
+            }
         }
 
         @JavascriptInterface

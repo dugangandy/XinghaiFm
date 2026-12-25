@@ -1499,7 +1499,7 @@ const server = http.createServer(async function (req, res) {
     viaCookie = !!ck;
     if (!sess) {
       /* 转码缓存也是媒体，用同一张 media 票据（<audio>/<video> 带不了 Authorization 头） */
-      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0)
+      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download')
         ? 'media'
         : (p.indexOf('/api/cover/') === 0 ? 'cover'
           : (p === '/api/alist/raw' ? 'alist'
@@ -2664,8 +2664,54 @@ const server = http.createServer(async function (req, res) {
           store,
           u.searchParams.get('q') || u.searchParams.get('kw') || '',
           Number(u.searchParams.get('page')) || 1,
-          Number(u.searchParams.get('limit')) || 50
+          Number(u.searchParams.get('limit')) || 50,
+          { type: u.searchParams.get('type') || 'song' }
         ));
+      }
+      if (sub === 'suggest') {
+        return json(res, await NETEASE.suggest(store, u.searchParams.get('q') || '', { limit: Number(u.searchParams.get('limit')) || 6 }));
+      }
+      if (sub === 'artistSongs') {
+        return json(res, await NETEASE.artistSongs(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 5));
+      }
+      if (sub === 'albumTracks') {
+        return json(res, await NETEASE.albumTracks(store, u.searchParams.get('id') || ''));
+      }
+      if (sub === 'download') {
+        const id = u.searchParams.get('id') || '';
+        if (!/^\d+$/.test(id)) return send(res, 400, '歌曲 id 不合法', { 'content-type': 'text/plain; charset=utf-8' });
+        const level = u.searchParams.get('level') || '';
+        const r = await NETEASE.songUrl(store, id, level);
+        if (!r || !r.url) return send(res, 404, (r && r.message) || '暂无可用音源', { 'content-type': 'text/plain; charset=utf-8' });
+        if (r.trial) return send(res, 403, '这首歌仅提供试听片段，暂不支持下载', { 'content-type': 'text/plain; charset=utf-8' });
+        const up = await fetch(r.url, { signal: AbortSignal.timeout(120000) });
+        if (!up.ok || !up.body) return send(res, 502, '音源下载失败（HTTP ' + up.status + '）', { 'content-type': 'text/plain; charset=utf-8' });
+        const m = /\.(mp3|flac|m4a|aac|ogg)(?:\?|$)/i.exec(r.url);
+        const ext = m ? m[1].toLowerCase() : (level === 'lossless' ? 'flac' : 'mp3');
+        const base = [u.searchParams.get('artist') || '', u.searchParams.get('name') || '']
+          .map(function (s) { return s.trim(); }).filter(Boolean).join(' - ') || ('在线歌曲-' + id);
+        /* 文件名清洗：Windows 非法字符 / 控制字符 / 结尾点与空格 / 保留设备名 */
+        let safe = base.replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_').replace(/[. ]+$/g, '').trim();
+        if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safe)) safe = '_' + safe;
+        safe = safe.slice(0, 80).replace(/[. ]+$/g, '');
+        if (!safe) safe = '在线歌曲-' + id;
+        const ascii = 'online-' + id + '.' + ext;
+        /* RFC 5987 ext-value 的 attr-char 不含 ' ( ) *，encodeURIComponent 不转义它们 */
+        const fnStar = encodeURIComponent(safe + '.' + ext).replace(/['()*]/g, function (c) {
+          return '%' + c.charCodeAt(0).toString(16).toUpperCase();
+        });
+        const { Readable } = require('node:stream');
+        res.writeHead(200, {
+          'content-type': ext === 'flac' ? 'audio/flac' : (ext === 'm4a' || ext === 'aac' ? 'audio/mp4' : (ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg')),
+          'content-disposition': "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + fnStar,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff'
+        });
+        const stream = Readable.fromWeb(up.body);
+        stream.on('error', function () { try { res.destroy(); } catch (e) {} });
+        res.on('close', function () { try { stream.destroy(); } catch (e) {} });
+        stream.pipe(res);
+        return;
       }
       if (sub === 'playlist') return json(res, await NETEASE.playlist(store, u.searchParams.get('id') || ''));
       if (sub === 'url') {

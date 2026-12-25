@@ -43,6 +43,9 @@ const CHART_DEFS = [
 const statusCache = { key: '', at: 0, value: null };
 const homeCache = { at: 0, value: null };
 const searchCache = new Map();
+const suggestCache = new Map();
+const artistTopCache = new Map();
+const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
 const plListCache = new Map();
@@ -274,7 +277,37 @@ function normalizeSong(src, detail) {
     album: String(al.name || ''),
     pic: httpsUrl((d && d.al && d.al.picUrl) || al.picUrl || (s.album && s.album.picUrl) || ''),
     duration: Number((d && d.dt) || s.dt || s.duration || 0),
-    fee: Number(s.fee != null ? s.fee : ((d && d.fee) || 0))
+    fee: Number(s.fee != null ? s.fee : ((d && d.fee) || 0)),
+    publishTime: Number((d && d.al && d.al.publishTime) || al.publishTime || 0)
+  };
+}
+
+/* 歌手 / 专辑搜索结果归一化（字段缺失时给安全默认值，前端不猜字段） */
+function normalizeArtistItem(a) {
+  const s = a || {};
+  const alias = Array.isArray(s.alias) ? s.alias : (Array.isArray(s.alia) ? s.alia : []);
+  return {
+    id: String(s.id || ''),
+    name: String(s.name || ''),
+    alias: alias.map(String).filter(Boolean),
+    pic: httpsUrl(s.picUrl || s.img1v1Url || ''),
+    musicSize: Number(s.musicSize || 0),
+    albumSize: Number(s.albumSize || 0)
+  };
+}
+
+function normalizeAlbumItem(a) {
+  const s = a || {};
+  const ar = s.artist || (Array.isArray(s.artists) ? s.artists[0] : null) || {};
+  return {
+    id: String(s.id || ''),
+    name: String(s.name || ''),
+    artist: String(ar.name || ''),
+    artistId: String(ar.id || ''),
+    pic: httpsUrl(s.picUrl || s.blurPicUrl || ''),
+    publishTime: Number(s.publishTime || 0),
+    size: Number(s.size || 0),
+    company: String(s.company || '')
   };
 }
 
@@ -494,6 +527,9 @@ async function logout(store) {
   invalidateStatusCache();
   homeCache.at = 0;
   searchCache.clear();
+  suggestCache.clear();
+  artistTopCache.clear();
+  albumCache.clear();
   playlistCache.clear();
   pending.clear();
   writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
@@ -668,42 +704,134 @@ async function morePlaylists(store, limit, opts) {
   return val;
 }
 
-/* ── 搜索 ── */
+/* ── 搜索：歌曲 / 歌手 / 专辑（opts.type 默认 song，兼容旧调用）── */
 async function search(store, keyword, page, limit, opts) {
   const deps = depsOf(opts);
   const q = String(keyword || '').trim();
   if (!q) throw makeErr('请输入搜索关键词', 400);
   const pg = Math.max(1, parseInt(page, 10) || 1);
+  const typeRaw = String((opts && opts.type) || 'song');
+  const type = typeRaw === 'artist' || typeRaw === 'album' ? typeRaw : 'song';
   const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 50));
-  const cacheKey = q + '|' + pg + '|' + lim;
+  const cacheKey = type + '|' + q + '|' + pg + '|' + lim;
   if (!deps.skipCache) {
     const hit = searchCache.get(cacheKey);
     if (hit && hit.t > deps.now()) return hit.v;
   }
   const cookie = cookieHeaderFromAuth(readAuth(store));
+  const apiType = type === 'artist' ? 100 : (type === 'album' ? 10 : 1);
   const r = await eapiRequest('/eapi/search/get', {
-    s: q, type: 1, limit: lim, offset: (pg - 1) * lim, total: true
+    s: q, type: apiType, limit: lim, offset: (pg - 1) * lim, total: true
   }, cookie, deps);
   const j = r.json || {};
   const res = j.result || {};
-  const songs = Array.isArray(res.songs) ? res.songs : [];
-  const total = Number(res.songCount || 0) || songs.length;
 
-  let detailMap = new Map();
-  const ids = songs.map(function (s) { return s && s.id; }).filter(function (x) { return x != null && x !== ''; });
-  if (ids.length) {
-    try {
-      const d = await eapiRequest('/eapi/v3/song/detail', { c: JSON.stringify(ids.map(function (id) { return { id: id }; })) }, cookie, deps);
-      const arr = Array.isArray(d.json.songs) ? d.json.songs : [];
-      arr.forEach(function (s) { if (s && s.id != null) detailMap.set(String(s.id), s); });
-    } catch (e) { /* 详情失败仍返回搜索结果，只是没封面 */ }
+  let items = [];
+  let total = 0;
+  if (type === 'artist') {
+    const list = Array.isArray(res.artists) ? res.artists : [];
+    total = Number(res.artistCount || 0) || list.length;
+    items = list.map(normalizeArtistItem).filter(function (x) { return x.id && x.name; });
+  } else if (type === 'album') {
+    const list = Array.isArray(res.albums) ? res.albums : [];
+    total = Number(res.albumCount || 0) || list.length;
+    items = list.map(normalizeAlbumItem).filter(function (x) { return x.id && x.name; });
+  } else {
+    const songs = Array.isArray(res.songs) ? res.songs : [];
+    total = Number(res.songCount || 0) || songs.length;
+    let detailMap = new Map();
+    const ids = songs.map(function (s) { return s && s.id; }).filter(function (x) { return x != null && x !== ''; });
+    if (ids.length) {
+      try {
+        const d = await eapiRequest('/eapi/v3/song/detail', { c: JSON.stringify(ids.map(function (id) { return { id: id }; })) }, cookie, deps);
+        const arr = Array.isArray(d.json.songs) ? d.json.songs : [];
+        arr.forEach(function (s) { if (s && s.id != null) detailMap.set(String(s.id), s); });
+      } catch (e) { /* 详情失败仍返回搜索结果，只是没封面 */ }
+    }
+    items = songs.map(function (s) {
+      return normalizeSong(s, detailMap.get(String(s.id)));
+    }).filter(function (x) { return x.id && x.name; });
   }
-  const items = songs.map(function (s) {
-    return normalizeSong(s, detailMap.get(String(s.id)));
-  }).filter(function (x) { return x.id && x.name; });
-  const val = { items: items, total: total, page: pg };
+  const val = { items: items, total: total, page: pg, type: type };
   searchCache.set(cacheKey, { v: val, t: deps.now() + 2 * 60 * 1000 });
-  if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value);
+  if (searchCache.size > 160) searchCache.delete(searchCache.keys().next().value);
+  return val;
+}
+
+/* ── 搜索联想：/eapi/search/suggest/web，歌曲 / 歌手 / 专辑混排，最多 8 条 ── */
+async function suggest(store, keyword, opts) {
+  const deps = depsOf(opts);
+  const q = String(keyword || '').trim();
+  if (!q) return { items: [] };
+  const lim = Math.min(10, Math.max(1, parseInt(opts && opts.limit, 10) || 6));
+  const cacheKey = lim + '|' + q;
+  const hit = suggestCache.get(cacheKey);
+  if (!deps.skipCache && hit && hit.t > deps.now()) return hit.v;
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  let j = {};
+  try {
+    const r = await eapiRequest('/eapi/search/suggest/web', { s: q, limit: lim }, cookie, deps);
+    j = r.json || {};
+  } catch (e) {
+    /* 联想失败不阻断搜索：返回空列表，前端按 Enter 直接搜 */
+    return { items: [] };
+  }
+  const res = j.result || {};
+  const out = [];
+  const seen = Object.create(null);
+  function push(text, type) {
+    const t = String(text || '').trim();
+    if (!t || seen[type + '|' + t]) return;
+    seen[type + '|' + t] = 1;
+    out.push({ text: t, type: type });
+  }
+  (Array.isArray(res.songs) ? res.songs : []).forEach(function (s) { if (s) push(s.name, 'song'); });
+  (Array.isArray(res.artists) ? res.artists : []).forEach(function (a) { if (a) push(a.name, 'artist'); });
+  (Array.isArray(res.albums) ? res.albums : []).forEach(function (a) { if (a) push(a.name, 'album'); });
+  const val = { items: out.slice(0, lim) };
+  suggestCache.set(cacheKey, { v: val, t: deps.now() + 2 * 60 * 1000 });
+  if (suggestCache.size > 160) suggestCache.delete(suggestCache.keys().next().value);
+  return val;
+}
+
+/* ── 歌手热门歌曲（歌手卡「播放热门」/ 热门作品行）── */
+async function artistSongs(store, artistId, limit, opts) {
+  const deps = depsOf(opts);
+  const aid = String(artistId || '').trim();
+  if (!/^\d+$/.test(aid)) throw makeErr('歌手 id 不合法', 400);
+  const lim = Math.min(20, Math.max(1, parseInt(limit, 10) || 5));
+  const hit = artistTopCache.get(aid);
+  /* 缓存里存完整热门前 20 首，按调用方要的 limit 切片，避免先小 limit 请求后拿不全 */
+  if (!deps.skipCache && hit && hit.t > deps.now()) return { items: hit.v.slice(0, lim) };
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/artist/top/song', { id: Number(aid) }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('歌手歌曲暂不可用', 502);
+  const all = (Array.isArray(j.songs) ? j.songs : []).map(normalizeTrack)
+    .filter(function (x) { return x.id && x.name; }).slice(0, 20);
+  artistTopCache.set(aid, { v: all, t: deps.now() + 10 * 60 * 1000 });
+  if (artistTopCache.size > 100) artistTopCache.delete(artistTopCache.keys().next().value);
+  return { items: all.slice(0, lim) };
+}
+
+/* ── 专辑曲目（专辑卡播放 / 下载整张）── */
+async function albumTracks(store, albumId, opts) {
+  const deps = depsOf(opts);
+  const bid = String(albumId || '').trim();
+  if (!/^\d+$/.test(bid)) throw makeErr('专辑 id 不合法', 400);
+  const hit = albumCache.get(bid);
+  if (!deps.skipCache && hit && hit.t > deps.now()) return hit.v;
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/v1/album/' + bid, { id: Number(bid) }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('专辑暂不可用', 502);
+  const val = {
+    album: normalizeAlbumItem(j.album || { id: bid }),
+    tracks: (Array.isArray(j.songs) ? j.songs : []).map(normalizeTrack)
+      .filter(function (x) { return x.id && x.name; })
+  };
+  albumCache.set(bid, { v: val, t: deps.now() + 5 * 60 * 1000 });
+  if (albumCache.size > 100) albumCache.delete(albumCache.keys().next().value);
   return val;
 }
 
@@ -807,6 +935,9 @@ module.exports = {
   simi,
   playlists: morePlaylists,
   search,
+  suggest,
+  artistSongs,
+  albumTracks,
   playlist,
   songUrl,
   _internals: {
@@ -825,6 +956,9 @@ module.exports = {
       homeCache.at = 0;
       homeCache.value = null;
       searchCache.clear();
+      suggestCache.clear();
+      artistTopCache.clear();
+      albumCache.clear();
       playlistCache.clear();
       simiCache.clear();
       plListCache.clear();

@@ -419,3 +419,89 @@ test('simi / playlists：相似歌曲归一化并排除种子，更多歌单取�
   assert.equal(pls[0].id, '21');
   assert.equal(pls[0].pic, 'https://p/p.jpg');
 });
+
+test('search：type=artist / type=album 走对应接口并归一化', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const artistFetch = async function () {
+    return res({ code: 200, result: { artistCount: 7, artists: [{ id: 3, name: '甲', alias: ['A'], picUrl: 'http://p/a.jpg', albumSize: 9, musicSize: 88 }] } });
+  };
+  const albumFetch = async function () {
+    return res({ code: 200, result: { albumCount: 5, albums: [{ id: 4, name: '专', picUrl: 'http://p/b.jpg', publishTime: 1200000, size: 10, company: '厂牌', artist: { id: 3, name: '甲' } }] } });
+  };
+  const ar = await N.search(store, '甲', 1, 10, { type: 'artist', fetchImpl: artistFetch, skipCache: true });
+  assert.equal(ar.type, 'artist');
+  assert.equal(ar.total, 7);
+  assert.deepEqual(ar.items[0], { id: '3', name: '甲', alias: ['A'], pic: 'https://p/a.jpg', musicSize: 88, albumSize: 9 });
+  const al = await N.search(store, '甲', 1, 10, { type: 'album', fetchImpl: albumFetch, skipCache: true });
+  assert.equal(al.type, 'album');
+  assert.equal(al.total, 5);
+  assert.deepEqual(al.items[0], { id: '4', name: '专', artist: '甲', artistId: '3', pic: 'https://p/b.jpg', publishTime: 1200000, size: 10, company: '厂牌' });
+});
+
+test('suggest：歌曲/歌手/专辑混排去重截断，失败时降级为空列表', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const fetchImpl = async function () {
+    return res({ code: 200, result: {
+      songs: [{ name: '晴天' }, { name: '晴天' }, { name: '七里香' }],
+      artists: [{ name: '周杰伦' }],
+      albums: [{ name: '叶惠美' }]
+    } });
+  };
+  const r = await N.suggest(store, '周', { limit: 4, fetchImpl: fetchImpl, skipCache: true });
+  assert.deepEqual(r.items, [
+    { text: '晴天', type: 'song' },
+    { text: '七里香', type: 'song' },
+    { text: '周杰伦', type: 'artist' },
+    { text: '叶惠美', type: 'album' }
+  ]);
+  /* 缓存键带上 limit：先 limit=4 再 limit=2 不能直接吃 4 条的旧缓存 */
+  const r2 = await N.suggest(store, '周', { limit: 2, fetchImpl: fetchImpl });
+  assert.equal(r2.items.length, 2);
+  assert.deepEqual((await N.suggest(store, '   ')).items, []);
+  const bad = await N.suggest(store, '另一关键词', { skipCache: true, fetchImpl: async function () { throw new Error('boom'); } });
+  assert.deepEqual(bad.items, []);
+});
+
+test('artistSongs / albumTracks：热门歌曲与专辑曲目归一化、非法 id 报错', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const fetchImpl = async function (url) {
+    if (url.indexOf('/artist/top/song') >= 0) {
+      return res({ code: 200, songs: [
+        { id: 1, name: '热歌一', ar: [{ name: '甲' }], al: { name: '专', picUrl: 'http://p/1.jpg' }, dt: 1000 },
+        { id: 2, name: '热歌二', ar: [{ name: '甲' }], al: { name: '专' }, dt: 2000 },
+        { id: 3, name: '热歌三', ar: [{ name: '甲' }], al: { name: '专' }, dt: 3000 }
+      ] });
+    }
+    if (url.indexOf('/v1/album/9') >= 0) {
+      return res({ code: 200, album: { id: 9, name: '专', picUrl: 'http://p/a.jpg', publishTime: 1200000, size: 2, artist: { id: 3, name: '甲' } }, songs: [
+        { id: 11, name: '曲一', ar: [{ name: '甲' }], al: { name: '专' }, dt: 1100 },
+        { id: 12, name: '曲二', ar: [{ name: '乙' }], al: { name: '专' }, dt: 1200 }
+      ] });
+    }
+    return res({ code: 404 });
+  };
+  const top = await N.artistSongs(store, 3, 2, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(top.items.length, 2);
+  assert.equal(top.items[0].name, '热歌一');
+  assert.equal(top.items[0].pic, 'https://p/1.jpg');
+  assert.deepEqual(top.items[0].artist, ['甲']);
+  assert.equal(top.items[0].duration, 1000);
+  /* 缓存里保存完整热门前 20 首，后一次大 limit 请求能拿全 */
+  const top3 = await N.artistSongs(store, 3, 3, { fetchImpl: fetchImpl });
+  assert.equal(top3.items.length, 3);
+
+  const al = await N.albumTracks(store, 9, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(al.album.id, '9');
+  assert.equal(al.album.artist, '甲');
+  assert.equal(al.album.pic, 'https://p/a.jpg');
+  assert.equal(al.tracks.length, 2);
+  assert.equal(al.tracks[1].name, '曲二');
+  assert.deepEqual(al.tracks[1].artist, ['乙']);
+
+  await assert.rejects(function () { return N.artistSongs(store, 'abc'); }, function (e) { return e.status === 400; });
+  await assert.rejects(function () { return N.albumTracks(store, 'x', { fetchImpl: fetchImpl }); }, function (e) { return e.status === 400; });
+  await assert.rejects(function () { return N.albumTracks(store, 8, { fetchImpl: fetchImpl, skipCache: true }); }, function (e) { return e.status === 502; });
+});

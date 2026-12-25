@@ -27,6 +27,9 @@
     simi:     { ipc: 'simi',     path: 'simi',     method: 'GET' },
     playlists:{ ipc: 'playlists',path: 'playlists',method: 'GET' },
     search:   { ipc: 'search',   path: 'search',   method: 'GET' },
+    suggest:  { ipc: 'suggest',  path: 'suggest',  method: 'GET' },
+    artistSongs: { ipc: 'artistSongs', path: 'artistSongs', method: 'GET' },
+    albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
     playlist: { ipc: 'playlist', path: 'playlist', method: 'GET' },
     url:      { ipc: 'url',      path: 'url',      method: 'GET' },
     qrCreate: { ipc: 'qr',       path: 'qr',       method: 'POST' },
@@ -139,6 +142,42 @@
     return on;
   }
 
+  /* ── 收藏歌手 / 专辑（本机，和喜欢歌曲同层）── */
+  function favList(key) {
+    const v = FM.store.read(key, []);
+    return Array.isArray(v) ? v.filter(function (x) { return x && String(x.id || '').trim(); }) : [];
+  }
+  function toggleFav(key, item) {
+    const it = item || {};
+    const id = String(it.id || '').trim();
+    if (!id) return false;
+    const list = favList(key);
+    const idx = list.findIndex(function (x) { return String(x.id) === id; });
+    let on;
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      on = false;
+    } else {
+      list.unshift({
+        id: id,
+        name: String(it.name || ''),
+        alias: Array.isArray(it.alias) ? it.alias.map(String).filter(Boolean) : [],
+        artist: String(it.artist || ''),
+        pic: normPic(it.pic || ''),
+        publishTime: Number(it.publishTime || 0),
+        size: Number(it.size || 0)
+      });
+      on = true;
+    }
+    FM.store.write(key, list.slice(0, 200));
+    FM.store.touch(key);
+    return on;
+  }
+  function isFav(key, id) {
+    const key2 = String(id || '').trim();
+    return !!key2 && favList(key).some(function (x) { return String(x.id) === key2; });
+  }
+
   /* ── 最近播放的在线曲目（猜你喜欢的种子；只记最近 20 首，存本机）── */
   function recent() {
     const v = FM.store.read('online.recent', []);
@@ -222,7 +261,62 @@
     },
     search: function (kw, opts) {
       const o = opts || {};
-      return call('search', { q: String(kw || '').trim(), page: o.page || 1, limit: o.limit || 50 });
+      return call('search', { q: String(kw || '').trim(), page: o.page || 1, limit: o.limit || 50, type: o.type || 'song' });
+    },
+    suggest: function (kw, opts) {
+      const o = opts || {};
+      return call('suggest', { q: String(kw || '').trim(), limit: o.limit || 6 });
+    },
+    artistSongs: function (id, opts) {
+      const o = opts || {};
+      return call('artistSongs', { id: String(id || ''), limit: o.limit || 5 });
+    },
+    albumTracks: function (id) {
+      return call('albumTracks', { id: String(id || '') });
+    },
+    /* 下载一首在线曲目：桌面本地保存到「下载/星海FM」，网页/安卓壳走 /api/online/download */
+    download: async function (item, opts) {
+      const it = item || {};
+      const id = normId(it.id);
+      if (!id) throw new Error('缺少歌曲 id');
+      const level = (opts && opts.level) || quality();
+      const name = String(it.name || it.title || '');
+      const artist = Array.isArray(it.artist) ? it.artist.join(' / ') : String(it.artist || '');
+      if (window.fmNative && window.fmNative.isDesktop && window.fmNative.online && !FM.fs.remote) {
+        const r = await window.fmNative.online('download', { id: id, name: name, artist: artist, level: level });
+        if (!r || !r.ok) throw new Error((r && r.error) || '下载失败');
+        return r.data || {};
+      }
+      /* 非桌面端先探一次直链：试听片段 / 无音源当场报错，别等触发下载后才发现下回来的是错误文本 */
+      const sr = await call('url', { id: id, level: level });
+      if (!sr || !sr.url) throw new Error((sr && sr.message) || '这首歌暂无可用音源');
+      if (sr.trial) throw new Error('这首歌仅提供试听片段，暂不支持下载');
+      const m = /\.(mp3|flac|m4a|aac|ogg)(?:\?|$)/i.exec(String(sr.url || ''));
+      const ext = m ? m[1].toLowerCase() : (level === 'lossless' ? 'flac' : 'mp3');
+      const base = [String(artist).trim(), String(name).trim()].filter(Boolean).join(' - ') || ('在线歌曲-' + id);
+      let safe = base.replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_').replace(/[. ]+$/g, '').trim();
+      if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(safe)) safe = '_' + safe;
+      safe = safe.slice(0, 80).replace(/[. ]+$/g, '');
+      if (!safe) safe = '在线歌曲-' + id;
+      const fileName = safe + '.' + ext;
+      const qs = new URLSearchParams({ id: id, name: name, artist: artist, level: level });
+      const href = await FM.fs.signedUrl('/api/online/download?' + qs.toString());
+      /* 安卓 WebView 没有下载监听器，a[download] 不会落盘：交给壳里的系统 DownloadManager */
+      if (window.fmAndroid && typeof window.fmAndroid.downloadOnline === 'function') {
+        const mime = ext === 'flac' ? 'audio/flac'
+          : ((ext === 'm4a' || ext === 'aac') ? 'audio/mp4'
+            : (ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg'));
+        const abs = new URL(href, location.href).href;
+        if (!window.fmAndroid.downloadOnline(abs, fileName, mime)) throw new Error('无法发起系统下载');
+        return { started: true };
+      }
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      try { a.click(); } finally { setTimeout(function () { try { a.remove(); } catch (e) {} }, 0); }
+      return { started: true };
     },
     playlist: function (id) { return call('playlist', { id: String(id || '') }); },
     songUrl: function (id, opts) {
@@ -243,6 +337,12 @@
     toggleLike: toggleLike,
     recent: recent,
     pushRecent: pushRecent,
+    likedArtists: function () { return favList('online.liked.artists'); },
+    isArtistLiked: function (id) { return isFav('online.liked.artists', id); },
+    toggleArtistLike: function (item) { return toggleFav('online.liked.artists', item); },
+    likedAlbums: function () { return favList('online.liked.albums'); },
+    isAlbumLiked: function (id) { return isFav('online.liked.albums', id); },
+    toggleAlbumLike: function (item) { return toggleFav('online.liked.albums', item); },
     normId: normId,
     normPic: normPic,
     buildTrack: buildTrack

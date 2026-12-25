@@ -13,6 +13,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const DB = require('./db');
 const covers = require('./cover-fetch');
 const TC = require('./transcode');
@@ -946,6 +947,62 @@ function bindIpc() {
     }
   });
 
+  /* 下载文件名清洗：去掉 Windows 非法字符 / 控制字符 / 结尾点与空格，避开保留设备名 */
+  function safeFileBase(raw, fallback) {
+    let s = String(raw == null ? '' : raw)
+      .replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_')
+      .replace(/[. ]+$/g, '')
+      .trim();
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(s)) s = '_' + s;
+    s = s.slice(0, 80).replace(/[. ]+$/g, '');
+    return s || fallback;
+  }
+
+  /* 在线曲目下载到本机「下载/星海FM」目录：取直链 → 流式写文件，同名自动加序号 */
+  async function onlineDownload(store, P) {
+    const id = String(P.id || '').trim();
+    if (!id) throw new Error('缺少歌曲 id');
+    const level = String(P.level || '');
+    const r = await NETEASE.songUrl(store, id, level);
+    if (!r || !r.url) throw new Error((r && r.message) || '这首歌暂无可用音源');
+    /* 非会员/无版权时拿到的只是 30 秒试听片段，别当整首保存 */
+    if (r.trial) throw new Error('这首歌仅提供试听片段，暂不支持下载');
+    const resp = await fetch(r.url, { signal: AbortSignal.timeout(120000) });
+    if (!resp.ok || !resp.body) throw new Error('音源下载失败（HTTP ' + resp.status + '）');
+    const m = /\.(mp3|flac|m4a|aac|ogg)(?:\?|$)/i.exec(r.url);
+    const ext = m ? m[1].toLowerCase() : (level === 'lossless' ? 'flac' : 'mp3');
+    const base = [String(P.artist || '').trim(), String(P.name || '').trim()].filter(Boolean).join(' - ') || ('在线歌曲-' + id);
+    const safe = safeFileBase(base, '在线歌曲-' + id);
+    const dir = path.join(app.getPath('downloads'), '星海FM');
+    await fsp.mkdir(dir, { recursive: true });
+    /* 用 wx 独占创建占住文件名，避免两个同名下载并发互相覆盖 */
+    let file = '';
+    let fh = null;
+    for (let n = 0; n < 100 && !fh; n++) {
+      const cand = path.join(dir, safe + (n ? ' (' + n + ')' : '') + '.' + ext);
+      try {
+        fh = await fsp.open(cand, 'wx');
+        file = cand;
+      } catch (e) {
+        if (!e || e.code !== 'EEXIST') throw e;
+      }
+    }
+    if (!fh) throw new Error('同名文件过多，无法保存');
+    try {
+      await pipeline(Readable.fromWeb(resp.body), fh.createWriteStream());
+    } catch (e) {
+      try { await fh.close(); } catch (e2) {}
+      try { await fsp.unlink(file); } catch (e3) {}
+      throw e;
+    }
+    const st = await fsp.stat(file).catch(function () { return null; });
+    if (!st || !st.size) {
+      try { await fsp.unlink(file); } catch (e) {}
+      throw new Error('音源文件为空');
+    }
+    return { filePath: file, name: path.basename(file), level: String(r.level || level || '') };
+  }
+
   /* 在线音乐（网易云）：桌面本地模式走主进程（网页/远程走 tools/serve.js 的 /api/online/*）。
      桌面端固定 admin 用户，扫码登录的 Cookie 存本机 fm.db，桌面与本地服务共用。 */
   ipcMain.handle('fm:online', async function (e, name, params) {
@@ -961,7 +1018,11 @@ function bindIpc() {
         case 'home': data = await NETEASE.home(store, { skipCache: !!P.refresh }); break;
         case 'simi': data = await NETEASE.simi(store, String(P.id || ''), Number(P.limit) || 8); break;
         case 'playlists': data = await NETEASE.playlists(store, Number(P.limit) || 30); break;
-        case 'search': data = await NETEASE.search(store, String(P.q || P.kw || ''), Number(P.page) || 1, Number(P.limit) || 50); break;
+        case 'search': data = await NETEASE.search(store, String(P.q || P.kw || ''), Number(P.page) || 1, Number(P.limit) || 50, { type: String(P.type || 'song') }); break;
+        case 'suggest': data = await NETEASE.suggest(store, String(P.q || ''), { limit: Number(P.limit) || 6 }); break;
+        case 'artistSongs': data = await NETEASE.artistSongs(store, String(P.id || ''), Number(P.limit) || 5); break;
+        case 'albumTracks': data = await NETEASE.albumTracks(store, String(P.id || '')); break;
+        case 'download': data = await onlineDownload(store, P); break;
         case 'playlist': data = await NETEASE.playlist(store, String(P.id || '')); break;
         case 'url': data = await NETEASE.songUrl(store, String(P.id || ''), String(P.level || '')); break;
         case 'qr': data = await NETEASE.qrCreate(store); break;
