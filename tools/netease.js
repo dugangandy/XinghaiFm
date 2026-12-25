@@ -229,7 +229,7 @@ async function fetchAccount(auth, deps) {
       ok: true,
       profile: {
         nickname: String(p.nickname || ''),
-        avatar: httpsUrl(p.avatarUrl || ''),
+        avatar: httpsUrl(p.avatarUrl || p.avatar || a.avatarUrl || a.avatar || ''),
         userId: Number(p.userId || a.id || 0),
         vipType: Number(a.vipType || p.vipType || 0)
       }
@@ -276,6 +276,14 @@ async function status(store, opts) {
       return {
         loggedIn: true, nickname: auth.nickname, avatar: auth.avatar,
         vipType: auth.vipType, updatedAt: auth.updatedAt || 0, stale: true
+      };
+    }
+    /* 刚扫码登录 60 秒内，上游账号资料可能还没同步（返回 code 200 但 account/profile 为空）：
+       先按本地登录态返回，别把刚写进去的共享 Cookie 清掉；过了宽限期仍为空再按失效处理 */
+    if (code !== 301 && auth.updatedAt && deps.now() - auth.updatedAt < 60 * 1000) {
+      return {
+        loggedIn: true, nickname: auth.nickname, avatar: auth.avatar,
+        vipType: auth.vipType, updatedAt: auth.updatedAt, stale: true
       };
     }
     invalidateStatusCache();
@@ -346,6 +354,8 @@ async function qrCheck(store, key, opts) {
     }
     const auth = { cookies: merged, nickname: '', avatar: '', vipType: 0, updatedAt: deps.now() };
     let nick = '';
+    let avatar = '';
+    let vipType = 0;
     try {
       const acc = await fetchAccount(auth, deps);
       if (acc.ok) {
@@ -353,6 +363,8 @@ async function qrCheck(store, key, opts) {
         auth.avatar = acc.profile.avatar;
         auth.vipType = acc.profile.vipType;
         nick = auth.nickname;
+        avatar = auth.avatar;
+        vipType = auth.vipType;
       }
     } catch (e) {}
     writeAuth(store, auth);
@@ -360,7 +372,10 @@ async function qrCheck(store, key, opts) {
     homeCache.at = 0;
     searchCache.clear();
     pending.delete(k);
-    return { code: 803, message: '登录成功', loggedIn: true, nickname: nick };
+    return {
+      code: 803, message: '登录成功', loggedIn: true,
+      nickname: nick, avatar: avatar, vipType: vipType
+    };
   }
   if (code === 800) pending.delete(k);
   const msg = String(j.message || '');

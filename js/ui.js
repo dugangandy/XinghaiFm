@@ -3589,8 +3589,8 @@
   function onlineRenderAccount() {
     const wrap = onlineRoot();
     if (!wrap) return;
-    const el = wrap.querySelector('[data-oa]');
-    if (!el) return;
+    const els = U.$$('[data-oa]', wrap);
+    if (!els.length) return;
     const st = onlineState.status;
     const admin = onlineCanManage();
     let html = '';
@@ -3599,18 +3599,33 @@
     } else if (st.loggedIn) {
       const nick = st.nickname || '网易云用户';
       const tip = '已登录：' + esc(nick);
-      const av = st.avatar
-        ? '<span class="ol-acct-av has-photo" role="img" aria-label="' + tip + '" title="' + tip + '"><img src="' + esc(st.avatar) + '" alt=""></span>'
-        : '<span class="ol-acct-av" role="img" aria-label="' + tip + '" title="' + tip + '">' + icon('music') + '</span>';
+      const avUrl = FM.online.normPic ? FM.online.normPic(st.avatar || '') : (st.avatar || '');
+      const av = avUrl
+        ? '<span class="ol-acct-av has-photo" role="img" aria-label="' + tip + '" title="' + tip + '"><img src="' + esc(avUrl) + '" alt="" referrerpolicy="no-referrer"></span>'
+        : '<span class="ol-acct-av" role="img" aria-label="' + tip + '" title="' + tip + '">' + icon('netease') + '</span>';
       html = av + '<span class="ol-acct-txt" title="' + tip + '"><b>' + esc(nick) + '</b></span>' +
-        (Number(st.vipType) > 0 ? '<span class="ol-vip" title="黑胶会员">VIP</span>' : '') +
-        (admin ? '<button type="button" class="ol-acct-btn" data-ol-logout="1" title="退出网易云登录">退出</button>' : '');
+        (Number(st.vipType) > 0 ? '<span class="ol-vip" title="黑胶会员">VIP</span>' : '');
     } else if (admin) {
       html = '<button type="button" class="ol-login-btn" data-ol-qr="1">扫码登录</button>';
     } else {
       html = '<span class="ol-acct-txt muted" title="等管理员登录网易云后可用更多">未登录</span>';
     }
-    el.innerHTML = html;
+    els.forEach(function (el) {
+      el.innerHTML = html;
+      /* 头像图加载失败（外链失效 / 网络异常）时回退成图标，别留个空白圆 */
+      const img = el.querySelector('.ol-acct-av img');
+      if (img) {
+        const fallback = function () {
+          const av = img.closest('.ol-acct-av');
+          if (!av) return;
+          av.classList.remove('has-photo');
+          av.innerHTML = icon('netease');
+        };
+        img.addEventListener('error', fallback);
+        /* 缓存里已是失败状态的图不会再触发 error，赋值后立即补一次检查 */
+        if (img.complete && img.naturalWidth === 0) fallback();
+      }
+    });
   }
 
   function onlinePaintResults() {
@@ -3888,13 +3903,23 @@
           stop();
           setStatus('登录成功', 'ok');
           const nick = (r && r.nickname) || '';
-          onlineState.status = { loggedIn: true, nickname: nick, avatar: '', vipType: 0 };
+          const av = (r && r.avatar) || '';
+          onlineState.status = { loggedIn: true, nickname: nick, avatar: av, vipType: Number(r && r.vipType) || 0 };
           onlineState.statusAt = Date.now();
           onlineState.home = null;
           onlineState.homeAt = 0;
           if (m && m.mask.isConnected) m.close();
           toast('已登录' + (nick ? '：' + nick : '网易云'));
-          onlineLoadStatus(true).then(onlineReloadAfterAuthChange);
+          onlineLoadStatus(true).then(function () {
+            onlineReloadAfterAuthChange();
+            /* 803 没带回头像（或刚登录时上游资料还没同步）时补拉一次，别让顶栏一直停在默认图标 */
+            if (onlineState.status && onlineState.status.loggedIn && !onlineState.status.avatar) {
+              setTimeout(function () {
+                if (!onlineState.status || !onlineState.status.loggedIn || onlineState.status.avatar) return;
+                onlineLoadStatus(true).then(onlineReloadAfterAuthChange);
+              }, 1500);
+            }
+          });
           return;
         }
         if (code === 800) {
@@ -3997,8 +4022,9 @@
         acct = '<div class="ol-set-acct"><span class="ol-set-av">' + icon('music') + '</span>' +
           '<div class="ol-set-acct-txt"><b>' + (onlineState.statusLoading ? '正在读取账号…' : '未登录网易云') + '</b></div></div>';
       } else if (st.loggedIn) {
-        const av = st.avatar ? '<img src="' + esc(st.avatar) + '" alt="">' : icon('music');
-        acct = '<div class="ol-set-acct"><span class="ol-set-av has-photo">' + av + '</span>' +
+        const avUrl = FM.online.normPic ? FM.online.normPic(st.avatar || '') : (st.avatar || '');
+        const av = avUrl ? '<img src="' + esc(avUrl) + '" alt="" referrerpolicy="no-referrer">' : icon('netease');
+        acct = '<div class="ol-set-acct"><span class="ol-set-av' + (avUrl ? ' has-photo' : '') + '">' + av + '</span>' +
           '<div class="ol-set-acct-txt"><b>' + esc(st.nickname || '网易云用户') + '</b>' +
           '<small>' + (Number(st.vipType) > 0 ? '黑胶会员' : '已登录网易云') + (admin ? '' : ' · 由管理员维护') + '</small></div>' +
           (admin ? '<button type="button" class="btn ol-btn-danger" data-ol-logout="1">退出登录</button>' : '') +
@@ -4025,6 +4051,17 @@
           '<p class="ol-set-note">高音质需登录网易云账号，部分歌曲可能因版权或会员限制而降级</p></section>' +
         '<section class="ol-set-sec"><h4>说明</h4>' +
           '<p class="ol-set-note">全站共用一个网易云登录会话，Cookie 只保存在服务端；非官方接口可能随时变化。</p></section>';
+      const img = body.querySelector('.ol-set-av img');
+      if (img) {
+        const fallback = function () {
+          const av = img.closest('.ol-set-av');
+          if (!av) return;
+          av.classList.remove('has-photo');
+          av.innerHTML = icon('netease');
+        };
+        img.addEventListener('error', fallback);
+        if (img.complete && img.naturalWidth === 0) fallback();
+      }
     }
     body.addEventListener('click', function (e) {
       const qbtn = e.target.closest('[data-ol-quality]');
@@ -4121,7 +4158,6 @@
         return;
       }
       if (e.target.closest('[data-ol-qr]')) { openOnlineQr(); return; }
-      if (e.target.closest('[data-ol-logout]')) { openOnlineLogout(); return; }
     });
     wrap.addEventListener('input', function (e) {
       if (!e.target.matches || !e.target.matches('[data-ol-search-input]')) return;

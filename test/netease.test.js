@@ -95,6 +95,8 @@ test('qrCreate / qrCheck：801 → 803 合并 Set-Cookie 并保存账号资料',
   assert.equal(r2.code, 803);
   assert.equal(r2.loggedIn, true);
   assert.equal(r2.nickname, '管理员云');
+  assert.equal(r2.avatar, 'https://p/a.jpg');
+  assert.equal(r2.vipType, 11);
   const saved = JSON.parse(store.data[N.KEY_AUTH]);
   assert.equal(saved.cookies.MUSIC_U, 'token-1');
   assert.equal(saved.cookies.__csrf, 'c1');
@@ -151,6 +153,40 @@ test('status：无 MUSIC_U 为未登录；有凭证时读账号', async () => {
   assert.equal(st.loggedIn, true);
   assert.equal(st.nickname, '小星');
   assert.equal(st.avatar, 'https://p/a.png');
+});
+
+test('status：账号资料只有 avatar 字段时也能取到头像', async () => {
+  N._internals.clearCaches();
+  const store = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', updatedAt: 1 }) });
+  const fetchImpl = async function () {
+    return res({ code: 200, account: { id: 1, vipType: 0, avatar: 'http://p/a.png' }, profile: { nickname: '小星', userId: 1 } });
+  };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(st.avatar, 'https://p/a.png');
+  const store2 = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', updatedAt: 1 }) });
+  const fetchImpl2 = async function () {
+    return res({ code: 200, account: { id: 1, vipType: 0 }, profile: { nickname: '小星', avatar: 'http://p/b.png', userId: 1 } });
+  };
+  const st2 = await N.status(store2, { fetchImpl: fetchImpl2, skipCache: true });
+  assert.equal(st2.avatar, 'https://p/b.png');
+});
+
+test('status：刚登录宽限期内上游返回空资料不清 Cookie，过期后仍为空才按失效处理', async () => {
+  N._internals.clearCaches();
+  const at = 60 * 1000 * 10;
+  const store = memStore({
+    [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '刚登录', avatar: 'https://p/a.jpg', vipType: 11, updatedAt: at })
+  });
+  const fetchImpl = async function () { return res({ code: 200, account: null, profile: null }); };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true, now: () => at + 10 * 1000 });
+  assert.equal(st.loggedIn, true);
+  assert.equal(st.stale, true);
+  assert.equal(st.avatar, 'https://p/a.jpg');
+  assert.equal(JSON.parse(store.data[N.KEY_AUTH]).cookies.MUSIC_U, 'u1');
+  const st2 = await N.status(store, { fetchImpl: fetchImpl, skipCache: true, now: () => at + 61 * 1000 });
+  assert.equal(st2.loggedIn, false);
+  assert.equal(st2.expired, true);
+  assert.deepEqual(JSON.parse(store.data[N.KEY_AUTH]).cookies, {});
 });
 
 test('status：账号失效（301）清空共享 Cookie', async () => {
@@ -232,6 +268,27 @@ test('qrCheck：803 没返回 MUSIC_U 时报错且不写登录态', async () => 
   const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 0 });
   await assert.rejects(N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: () => 1000 }), /未返回登录凭证/);
   assert.equal(store.data[N.KEY_AUTH], undefined);
+});
+
+test('qrCheck：803 时账号资料拉取失败也返回 803，保存凭证供 status 重试', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let n = 0;
+  const fetchImpl = async function () {
+    n++;
+    if (n === 1) return res({ code: 200, unikey: 'k-acc-fail' });
+    if (n === 2) return res({ code: 803, message: '登录成功' }, ['MUSIC_U=token-2; Path=/']);
+    return res({ code: 500, message: 'upstream error' });
+  };
+  const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 0 });
+  const r = await N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: () => 1000 });
+  assert.equal(r.code, 803);
+  assert.equal(r.loggedIn, true);
+  assert.equal(r.nickname, '');
+  assert.equal(r.avatar, '');
+  assert.equal(r.vipType, 0);
+  const saved = JSON.parse(store.data[N.KEY_AUTH]);
+  assert.equal(saved.cookies.MUSIC_U, 'token-2');
 });
 
 test('songUrl：某档音质返回错误码会回落下一档；登录态 301 重试仍失败时给中文失效提示', async () => {
