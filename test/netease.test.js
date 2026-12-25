@@ -38,6 +38,19 @@ test('eapiEncrypt：十六进制大写密文，/eapi 与 /api 路径等价，载
   assert.notEqual(a, c);
 });
 
+test('weapiEncrypt：双层 AES 可还原原文，encSecKey 为 256 位十六进制', () => {
+  const crypto = require('node:crypto');
+  const out = N._internals.weapiEncrypt({ s: '歌', limit: 1 }, 'abcdefghijklmnop');
+  assert.match(out.encSecKey, /^[0-9a-f]{256}$/);
+  const iv = Buffer.from('0102030405060708');
+  function dec(b64, key) {
+    const d = crypto.createDecipheriv('aes-128-cbc', key, iv);
+    return Buffer.concat([d.update(Buffer.from(b64, 'base64')), d.final()]).toString('utf8');
+  }
+  const inner = dec(out.params, Buffer.from('abcdefghijklmnop', 'utf8'));
+  assert.equal(dec(inner, Buffer.from('0CoJUm6Qyw8W8jud')), '{"s":"歌","limit":1}');
+});
+
 test('Cookie：解析、默认匿名值、补 os/appver、透传 MUSIC_U', () => {
   const map = N._internals.parseCookieHeader('MUSIC_U=abc%3D; Path=/; __csrf=xyz');
   assert.equal(map.MUSIC_U, 'abc%3D');
@@ -187,6 +200,36 @@ test('status：刚登录宽限期内上游返回空资料不清 Cookie，过期�
   assert.equal(st2.loggedIn, false);
   assert.equal(st2.expired, true);
   assert.deepEqual(JSON.parse(store.data[N.KEY_AUTH]).cookies, {});
+});
+
+test('fetchAccount：weapi 失败/缺头像时回落 eapi 补齐，weapi 正常时不走 eapi', async () => {
+  N._internals.clearCaches();
+  const urls = [];
+  const store = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', updatedAt: 1 }) });
+  const fetchImpl = async function (url) {
+    urls.push(String(url));
+    if (url.indexOf('/weapi/') >= 0) return res({ code: 200, account: { id: 1, vipType: 11 }, profile: { nickname: '小星', avatarUrl: 'http://p/w.png', userId: 1 } });
+    return res({ code: 200, account: { id: 1, vipType: 11 }, profile: { nickname: '小星', avatarUrl: 'http://p/e.png', userId: 1 } });
+  };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(st.avatar, 'https://p/w.png');
+  assert.equal(st.vipType, 11);
+  assert.equal(urls.length, 1);
+  assert.ok(urls[0].indexOf('/weapi/w/nuser/account/get') >= 0);
+
+  urls.length = 0;
+  const store2 = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', updatedAt: 1 }) });
+  const fetchImpl2 = async function (url) {
+    urls.push(String(url));
+    if (url.indexOf('/weapi/') >= 0) return res({ code: -460, message: 'Cheating' });
+    return res({ code: 200, account: { id: 1, vipType: 0 }, profile: { nickname: '小星', avatarUrl: 'http://p/e.png', userId: 1 } });
+  };
+  const st2 = await N.status(store2, { fetchImpl: fetchImpl2, skipCache: true });
+  assert.equal(st2.loggedIn, true);
+  assert.equal(st2.nickname, '小星');
+  assert.equal(st2.avatar, 'https://p/e.png');
+  assert.equal(urls.length, 2);
+  assert.ok(urls[1].indexOf('/eapi/w/nuser/account/get') >= 0);
 });
 
 test('status：账号失效（301）清空共享 Cookie', async () => {

@@ -19,6 +19,12 @@ let qrcodeLib = null;
 const EAPI_HOST = 'https://interface.music.163.com';
 const EAPI_KEY = 'e82ckenh8dichen8';
 const EAPI_SEP = '-36cd479b6b5-';
+/* weapi（网页端）：账号资料接口用 weapi 更稳（第三方实现读昵称/头像普遍走它），eapi 作兜底 */
+const WEAPI_HOST = 'https://music.163.com';
+const WEAPI_IV = Buffer.from('0102030405060708');
+const WEAPI_PRESET_KEY = Buffer.from('0CoJUm6Qyw8W8jud');
+const WEAPI_PUBLIC_KEY = '-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB\n-----END PUBLIC KEY-----';
+const WEAPI_KEY_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 /* 默认匿名 Cookie（与服务端请求头一致；不含登录凭证，仅用于通过网关基础校验） */
 const DEFAULT_COOKIE = 'os=pc; appver=8.10.35';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -66,6 +72,30 @@ function httpsUrl(u) {
   const s = String(u || '').trim();
   if (!s) return '';
   return /^http:\/\//i.test(s) ? 'https://' + s.slice(7) : s;
+}
+
+/* weapi 密文：AES-128-CBC 双层（固定 presetKey → 随机 16 位密钥），随机密钥再用固定 RSA 公钥无填充加密 */
+function weapiAes(text, key) {
+  const cipher = crypto.createCipheriv('aes-128-cbc', key, WEAPI_IV);
+  return Buffer.concat([cipher.update(String(text), 'utf8'), cipher.final()]).toString('base64');
+}
+function weapiSecret() {
+  const bytes = crypto.randomBytes(16);
+  let out = '';
+  for (let i = 0; i < 16; i++) out += WEAPI_KEY_CHARS[bytes[i] % WEAPI_KEY_CHARS.length];
+  return out;
+}
+function weapiEncrypt(payload, secretKey) {
+  const json = JSON.stringify(payload == null ? {} : payload);
+  const sk = String(secretKey || weapiSecret()).slice(0, 16);
+  const params = weapiAes(weapiAes(json, WEAPI_PRESET_KEY), Buffer.from(sk, 'utf8'));
+  const reversed = Buffer.from(sk.split('').reverse().join(''), 'utf8');
+  const padded = Buffer.concat([Buffer.alloc(Math.max(0, 128 - reversed.length)), reversed]);
+  const encSecKey = crypto.publicEncrypt(
+    { key: WEAPI_PUBLIC_KEY, padding: crypto.constants.RSA_NO_PADDING },
+    padded
+  ).toString('hex');
+  return { params: params, encSecKey: encSecKey };
 }
 
 /* ── Cookie 工具 ── */
@@ -180,6 +210,42 @@ async function eapiRequest(path, payload, cookieHeader, deps) {
   return { json: json || {}, setCookie: setCookie };
 }
 
+/* weapi 请求：POST 到 music.163.com，body 为 params + encSecKey */
+async function weapiRequest(path, payload, cookieHeader, deps) {
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw makeErr('当前环境不支持网络请求', 500);
+  const form = weapiEncrypt(payload);
+  const body = new URLSearchParams({ params: form.params, encSecKey: form.encSecKey }).toString();
+  let res;
+  try {
+    const init = {
+      method: 'POST',
+      headers: {
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Referer': 'https://music.163.com',
+        'Origin': 'https://music.163.com',
+        'User-Agent': UA,
+        'Cookie': cookieHeader || cookieHeaderFromAuth(null)
+      },
+      body: body
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') init.signal = AbortSignal.timeout(TIMEOUT_MS);
+    res = await fetchImpl(WEAPI_HOST + path + '?csrf_token=', init);
+  } catch (e) {
+    if (e && e.status) throw e;
+    throw makeErr('网易云接口请求超时或网络不可用', 502);
+  }
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch (e) { throw makeErr('网易云接口返回无法解析', 502); }
+  if (res && res.status && !res.ok) {
+    throw makeErr('网易云接口响应异常 (HTTP ' + res.status + ')', 502);
+  }
+  return { json: json || {} };
+}
+
 function depsOf(opts) {
   const o = opts || {};
   return {
@@ -226,12 +292,11 @@ function normalizeTrack(t) {
 }
 
 /* ── 账号 ── */
-async function fetchAccount(auth, deps) {
-  const res = await eapiRequest('/eapi/w/nuser/account/get', {}, cookieHeaderFromAuth(auth), deps);
-  const j = res.json || {};
-  const p = j.profile;
-  const a = j.account;
-  if (j.code === 200 && p && a && !a.anonimousUser) {
+function parseAccountJson(j) {
+  const x = j || {};
+  const p = x.profile;
+  const a = x.account;
+  if (x.code === 200 && p && a && !a.anonimousUser) {
     return {
       ok: true,
       profile: {
@@ -242,7 +307,42 @@ async function fetchAccount(auth, deps) {
       }
     };
   }
-  return { ok: false, code: Number(j.code || 0) };
+  return { ok: false, code: Number(x.code || 0) };
+}
+
+/* 账号资料：优先走 weapi（w/nuser/account/get 在网页端接口下最稳，第三方读昵称/头像普遍用它），
+   失败、缺头像或昵称时再回落 eapi 补齐；两边都失败时返回首轮结果供 status 判断是否失效 */
+async function fetchAccount(auth, deps) {
+  const cookie = cookieHeaderFromAuth(auth);
+  const csrf = String((auth && auth.cookies && auth.cookies.__csrf) || '');
+  let first = null;
+  try {
+    const res = await weapiRequest('/weapi/w/nuser/account/get', csrf ? { csrf_token: csrf } : {}, cookie, deps);
+    first = parseAccountJson(res.json);
+  } catch (e) {
+    first = { ok: false, code: 0 };
+  }
+  if (first.ok && first.profile.avatar && first.profile.nickname) return first;
+  let second = null;
+  try {
+    const res = await eapiRequest('/eapi/w/nuser/account/get', {}, cookie, deps);
+    second = parseAccountJson(res.json);
+  } catch (e) {
+    second = null;
+  }
+  if (second && second.ok) {
+    if (!first.ok) return second;
+    return {
+      ok: true,
+      profile: {
+        nickname: second.profile.nickname || first.profile.nickname,
+        avatar: second.profile.avatar || first.profile.avatar,
+        userId: second.profile.userId || first.profile.userId,
+        vipType: second.profile.vipType || first.profile.vipType
+      }
+    };
+  }
+  return first;
 }
 
 function invalidateStatusCache() {
@@ -711,6 +811,8 @@ module.exports = {
   songUrl,
   _internals: {
     eapiEncrypt,
+    weapiEncrypt,
+    parseAccountJson,
     parseCookieHeader,
     parseSetCookies,
     cookieHeaderFromAuth,
