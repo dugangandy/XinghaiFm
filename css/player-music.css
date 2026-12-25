@@ -1,0 +1,882 @@
+/* ── 音乐播放页（在线音乐 / 本地音乐）─────────────────────────────
+   只在 #sheet.is-music 下生效：不改动有声书 / 影视 / 广播那套播放页。
+   版式对齐 plan/player-redesign-mockup.html：
+     手机   —— 单列滚动舞台 + 底部抽屉播放列表（84% 高）
+     平板   —— 单列舞台 + 右侧抽屉（400px）
+     桌面   —— 舞台 + 右侧常驻侧栏（400px）
+   断点用 620 / 1024，与设计稿一致。 ───────────────────────────── */
+
+/* 默认（非音乐播放页）全部隐藏 */
+.mp-only,
+.mp-mode-tabs,
+.mp-tags,
+.mp-credit,
+.mp-actions,
+.mp-volume,
+.mp-drawer,
+.mp-scrim{display:none}
+
+#sheet.is-music{
+  --mp-txt:#f4f6fa;
+  --mp-txt2:rgba(244,246,250,.68);
+  --mp-txt3:rgba(244,246,250,.46);
+  --mp-cyan:#22d3ee;
+  --mp-cyan-soft:rgba(34,211,238,.12);
+  --mp-cyan-line:rgba(34,211,238,.42);
+  --mp-liked:#ff5f73;
+  --mp-danger:#ff7a86;
+  --mp-line:rgba(255,255,255,.10);
+  --mp-line-soft:rgba(255,255,255,.06);
+  --mp-fill:rgba(255,255,255,.07);
+  --mp-fill2:rgba(255,255,255,.12);
+  --mp-w:min(100%,380px);
+  display:flex;
+  flex-direction:column;
+  background:#07080c;
+  color:var(--mp-txt);
+  font-size:14px;
+  line-height:1.5;
+}
+
+/* ── 氛围背景：封面高斯模糊 + 墨色蒙层 ── */
+#sheet.is-music .sheet-glow,
+#sheet.is-music .viz{display:none}
+#sheet.is-music .sheet-art{
+  display:block;
+  inset:-16%;
+  width:auto;
+  height:auto;
+  opacity:1;
+  background-size:cover;
+  background-position:center 32%;
+  filter:blur(48px) saturate(1.08) brightness(.84);
+  -webkit-mask-image:none;
+  mask-image:none;
+}
+#sheet.is-music .sheet-art-img{object-fit:cover;background-position:center 32%}
+#sheet.is-music .sheet-art-veil{
+  display:block;
+  background:linear-gradient(180deg,rgba(8,9,13,.38) 0%,rgba(8,9,13,.52) 42%,rgba(7,8,12,.92) 100%);
+}
+
+/* ── 舞台（音乐主区） ── */
+#sheet.is-music .sheet-inner{
+  position:relative;
+  z-index:2;
+  flex:1;
+  min-height:0;
+  width:100%;
+  max-width:none;
+  margin:0;
+  padding:0 16px calc(16px + env(safe-area-inset-bottom,0px));
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:flex-start;
+  gap:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  scrollbar-width:none;
+  -webkit-overflow-scrolling:touch;
+}
+#sheet.is-music .sheet-inner::-webkit-scrollbar{display:none}
+#sheet.is-music .sheet-inner > :not(.sheet-top){
+  width:100%;
+  max-width:var(--mp-w);
+}
+
+/* 顶栏：收起 / 在线·本地切换 / 搜索 */
+#sheet.is-music .sheet-top{
+  position:sticky;
+  top:0;
+  left:auto;
+  right:auto;
+  z-index:6;
+  flex:none;
+  display:grid;
+  grid-template-columns:1fr auto 1fr;
+  align-items:center;
+  justify-content:initial;
+  gap:8px;
+  width:100%;
+  max-width:none;
+  margin:0 0 4px;
+  padding:calc(8px + env(safe-area-inset-top,0px)) 0 4px;
+  background:linear-gradient(180deg,rgba(7,8,12,.72),rgba(7,8,12,0));
+  backdrop-filter:blur(8px);
+  -webkit-backdrop-filter:blur(8px);
+}
+#sheet.is-music .sheet-top #btnCollapse{display:inline-flex;grid-column:1;justify-self:start}
+#sheet.is-music .sheet-top #btnSheetQueue{display:none}
+#sheet.is-music .sheet-top .icon-btn{
+  width:36px;height:36px;padding:0;
+  background:none;border:0;box-shadow:none;backdrop-filter:none;
+  color:var(--mp-txt);opacity:.86;
+}
+#sheet.is-music .sheet-top .icon-btn:hover{background:var(--mp-fill);opacity:1;transform:none}
+#sheet.is-music .sheet-top .icon-btn .i{width:20px;height:20px}
+#sheet.is-music #mpSearchBtn{grid-column:3;justify-self:end}
+
+#sheet.is-music .mp-mode-tabs{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:16px;
+  height:44px;
+  grid-column:2;
+  justify-self:center;
+}
+#sheet.is-music .mp-mode-tab{
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  height:44px;
+  padding:0 8px;
+  background:none;
+  border:0;
+  font:inherit;
+  font-size:16px;
+  line-height:1.5;
+  font-weight:400;
+  color:var(--mp-txt2);
+  white-space:nowrap;
+  cursor:pointer;
+  transition:color .18s;
+}
+#sheet.is-music .mp-mode-tab:hover{color:var(--mp-txt)}
+#sheet.is-music .mp-mode-tab[aria-selected="true"]{color:var(--mp-txt);font-weight:600}
+#sheet.is-music .mp-mode-tab::after{
+  content:"";position:absolute;left:50%;bottom:4px;width:16px;height:2px;border-radius:2px;
+  background:var(--mp-cyan);opacity:0;transform:translateX(-50%) scaleX(.4);
+  transition:transform .2s,opacity .2s;
+}
+#sheet.is-music .mp-mode-tab[aria-selected="true"]::after{opacity:1;transform:translateX(-50%) scaleX(1)}
+
+/* 封面 */
+#sheet.is-music .sheet-stage{
+  flex:none;
+  width:100%;
+  max-width:var(--mp-w);
+  margin:12px 0 0;
+  display:grid;
+  place-items:center;
+}
+#sheet.is-music .sheet-cover{
+  display:grid;
+  width:100%;
+  min-width:0;
+  aspect-ratio:1/1;
+  border-radius:8px;
+  overflow:hidden;
+  background:linear-gradient(150deg,var(--c1,#3a3028),var(--c2,#161310));
+  box-shadow:0 24px 48px -24px rgba(0,0,0,.78),0 2px 8px rgba(0,0,0,.35);
+}
+#sheet.is-music .sheet-cover::after{background:radial-gradient(120% 90% at 22% 0%,rgba(255,255,255,.18),transparent 56%)}
+#sheet.is-music .sheet-cover.has-photo::after{background:none}
+#sheet.is-music .sc-char{
+  font-family:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif;
+  font-size:clamp(56px,13vw,88px);
+  font-weight:600;
+  letter-spacing:.04em;
+  color:#f6f1e8;
+  text-shadow:0 8px 24px rgba(0,0,0,.35);
+}
+#sheet.is-music .sc-ring{display:none}
+#sheet.is-music .sheet-disc{display:none}
+#sheet.is-music .sheet-cover .cover-img{z-index:1}
+
+/* 歌曲信息 */
+#sheet.is-music .sheet-meta{
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:20px;
+  padding:0;
+  text-align:left;
+  align-self:auto;
+}
+#sheet.is-music .sheet-meta::before{display:none;content:none}
+#sheet.is-music #shTitle{
+  display:block;
+  margin:0;
+  font-size:24px;
+  line-height:1.3;
+  font-weight:600;
+  letter-spacing:.01em;
+  color:var(--mp-txt);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  -webkit-line-clamp:unset;
+}
+#sheet.is-music #shSub{
+  margin-top:4px;
+  height:auto;
+  min-height:24px;
+  display:flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  gap:8px;
+  overflow:hidden;
+  font-size:16px;
+  color:var(--mp-txt);
+}
+#sheet.is-music #shSubText{
+  flex:0 1 auto;
+  min-width:0;
+  max-width:62%;
+  font-size:16px;
+  line-height:1.5;
+  font-weight:500;
+  color:var(--mp-txt);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+#sheet.is-music .fav-tag,
+#sheet.is-music .sh-trial{display:none}
+#sheet.is-music .mp-tags{
+  display:flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  gap:4px;
+  flex:none;
+  min-width:0;
+  overflow:hidden;
+}
+.mp-tag{
+  display:inline-flex;
+  align-items:center;
+  height:20px;
+  padding:0 8px;
+  border-radius:2px;
+  background:rgba(255,255,255,.14);
+  color:rgba(255,255,255,.88);
+  font-size:12px;
+  line-height:1;
+  white-space:nowrap;
+}
+.mp-tag.is-vip{background:rgba(255,95,115,.2);color:#ffb3bd}
+
+/* 制作信息（专辑）行 */
+#sheet.is-music .mp-credit{
+  display:block;
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:12px;
+  padding:0;
+  font-size:12px;
+  line-height:1.5;
+  color:var(--mp-txt3);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+#sheet.is-music .mp-credit[hidden]{display:none}
+
+/* 操作行：喜欢 / 下载 / 歌曲信息 */
+#sheet.is-music .mp-actions{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:16px;
+  padding:0 12px;
+}
+#sheet.is-music .mp-act-btn{
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex:none;
+  width:40px;height:40px;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  background:none;
+  color:rgba(255,255,255,.88);
+  cursor:pointer;
+  transition:color .16s,background .16s,transform .12s;
+}
+#sheet.is-music .mp-act-btn .i{width:22px;height:22px}
+#sheet.is-music .mp-act-btn:hover{background:var(--mp-fill);color:#fff}
+#sheet.is-music .mp-act-btn:active{transform:scale(.94)}
+#sheet.is-music .mp-act-btn.liked{color:var(--mp-liked)}
+#sheet.is-music .mp-act-btn.liked .i{fill:currentColor}
+#sheet.is-music .mp-act-btn.done{color:var(--mp-cyan)}
+#sheet.is-music .mp-act-btn[hidden]{display:none}
+
+/* 进度行：时间 + 细进度条（复用 #shScrub，收起 ±15 秒按钮） */
+#sheet.is-music .sheet-scrub-row{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:12px;
+  padding:0;
+}
+#sheet.is-music .sheet-scrub-row .skip-btn{display:none}
+#sheet.is-music .sheet-scrub-row .tnum{
+  flex:none;
+  min-width:36px;
+  text-align:center;
+  font-size:12px;
+  line-height:1.4;
+  letter-spacing:.02em;
+  color:rgba(255,255,255,.62);
+  font-variant-numeric:tabular-nums;
+}
+#sheet.is-music #shScrub{
+  flex:1;
+  min-width:0;
+  width:auto;
+  height:24px;
+  grid-area:auto;
+}
+#sheet.is-music #shScrub .scrub-track{
+  height:4px;
+  border-radius:2px;
+  background:rgba(255,255,255,.18);
+}
+#sheet.is-music #shScrub .scrub-buf{display:none}
+#sheet.is-music #shScrub .scrub-fill{
+  border-radius:2px;
+  background:#f4f6fa;
+  box-shadow:none;
+}
+#sheet.is-music #shScrub .scrub-fill::after{
+  width:10px;height:10px;
+  background:#fff;
+  box-shadow:0 1px 4px rgba(0,0,0,.4);
+  transition:transform .12s;
+}
+#sheet.is-music #shScrub:hover .scrub-fill::after,
+#sheet.is-music #shScrub.dragging .scrub-fill::after{transform:translate(50%,-50%) scale(1)}
+#sheet.is-music #shScrub:not(:hover):not(.dragging) .scrub-fill::after{transform:translate(50%,-50%) scale(.72)}
+#sheet.is-music #shScrub .scrub-tip{display:none}
+
+/* 播放控制：播放模式 / 上一首 / 播放暂停 / 下一首 / 播放列表 */
+#sheet.is-music .sheet-controls{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:0;
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:8px;
+  padding:0 4px 0;
+}
+#sheet.is-music .sheet-controls .icon-btn.sm-only{display:none}
+#sheet.is-music .sheet-controls .icon-btn{
+  flex:none;
+  padding:0;
+  width:44px;height:44px;
+  border:0;
+  border-radius:6px;
+  background:none;
+  box-shadow:none;
+  color:rgba(255,255,255,.92);
+  opacity:1;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  position:relative;
+  cursor:pointer;
+  transition:background .16s,color .16s,transform .12s;
+}
+#sheet.is-music .sheet-controls .icon-btn:hover{background:var(--mp-fill);color:#fff;transform:none}
+#sheet.is-music .sheet-controls .icon-btn:active{transform:scale(.94)}
+#sheet.is-music .sheet-controls .icon-btn .i{width:26px;height:26px}
+#sheet.is-music .sheet-controls #mpLoop,
+#sheet.is-music .sheet-controls #mpQueue{color:rgba(255,255,255,.72)}
+#sheet.is-music .sheet-controls #mpLoop .i,
+#sheet.is-music .sheet-controls #mpQueue .i{width:22px;height:22px}
+#sheet.is-music .sheet-controls #mpLoop:hover,
+#sheet.is-music .sheet-controls #mpQueue:hover{color:#fff}
+#sheet.is-music .sheet-controls #mpLoop.on{color:var(--mp-cyan)}
+#sheet.is-music .sheet-controls #mpLoop.on .i{filter:none}
+#sheet.is-music #shPlay{
+  width:60px;height:60px;
+  border-radius:50%;
+  background:#f4f6fa;
+  color:#0b0c10;
+  box-shadow:0 8px 20px -10px rgba(0,0,0,.65);
+  transform:none;
+}
+#sheet.is-music #shPlay:hover{background:#fff;transform:scale(1.03);box-shadow:0 10px 22px -10px rgba(0,0,0,.7)}
+#sheet.is-music #shPlay:active{transform:scale(.95)}
+#sheet.is-music #shPlay .i{width:26px;height:26px;transform:none}
+#sheet.is-music #shPlay.is-loading::after{width:24px;height:24px;border-width:2px}
+.mp-q-badge{
+  position:absolute;top:1px;right:-1px;
+  min-width:16px;height:16px;padding:0 4px;
+  display:inline-flex;align-items:center;justify-content:center;
+  border-radius:2px;
+  background:rgba(7,8,12,.78);
+  color:var(--mp-cyan);
+  font-size:12px;line-height:1;font-weight:500;
+  font-variant-numeric:tabular-nums;
+  pointer-events:none;
+}
+
+/* 音量行 */
+#sheet.is-music .mp-volume{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  width:100%;
+  max-width:var(--mp-w);
+  margin-top:8px;
+  padding:0 4px 8px;
+  min-height:28px;
+}
+#sheet.is-music .mp-vol-btn{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:32px;height:32px;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  background:none;
+  color:var(--mp-txt);
+  opacity:.86;
+  cursor:pointer;
+  transition:background .16s,opacity .16s;
+}
+#sheet.is-music .mp-vol-btn:hover{background:var(--mp-fill);opacity:1}
+#sheet.is-music .mp-vol-btn .i{width:20px;height:20px}
+#sheet.is-music .mp-vol-slider{
+  position:relative;
+  flex:0 1 104px;
+  max-width:160px;
+  height:24px;
+  min-width:64px;
+  display:flex;
+  align-items:center;
+  cursor:pointer;
+  touch-action:none;
+  user-select:none;
+  border-radius:4px;
+  --p:0%;
+}
+#sheet.is-music .mp-vol-slider::before{
+  content:"";position:absolute;left:0;right:0;top:50%;height:3px;
+  transform:translateY(-50%);border-radius:2px;background:rgba(255,255,255,.18);
+}
+.mp-vol-fill{
+  position:absolute;left:0;top:50%;height:3px;width:var(--p,0%);
+  transform:translateY(-50%);border-radius:2px;background:#f4f6fa;pointer-events:none;
+}
+.mp-vol-thumb{
+  position:absolute;top:50%;left:var(--p,0%);width:8px;height:8px;border-radius:50%;
+  background:#fff;transform:translate(-50%,-50%);
+  box-shadow:0 1px 4px rgba(0,0,0,.4);pointer-events:none;
+  transition:transform .12s;
+}
+#sheet.is-music .mp-vol-slider:hover .mp-vol-thumb,
+#sheet.is-music .mp-vol-slider.dragging .mp-vol-thumb{transform:translate(-50%,-50%) scale(1.25)}
+#sheet.is-music .mp-vol-pct{
+  flex:none;min-width:36px;text-align:right;
+  font-size:12px;line-height:1.4;color:var(--mp-txt3);
+  font-variant-numeric:tabular-nums;
+}
+#sheet.is-music .mp-source-note{
+  margin-left:auto;min-width:0;text-align:right;
+  font-size:12px;line-height:1.5;color:var(--mp-txt3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+/* 非音乐区块在音乐模式下全部收起 */
+#sheet.is-music .sheet-actions.sm-only,
+#sheet.is-music .sheet-extra,
+#sheet.is-music .sheet-album-card{display:none}
+
+/* 焦点可见 */
+#sheet.is-music .mp-mode-tab:focus-visible,
+#sheet.is-music .mp-act-btn:focus-visible,
+#sheet.is-music .sheet-controls button:focus-visible,
+#sheet.is-music .mp-vol-btn:focus-visible,
+#sheet.is-music .mp-vol-slider:focus-visible,
+#sheet.is-music .mp-ptab:focus-visible,
+#sheet.is-music .mp-row-main:focus-visible,
+#sheet.is-music .mp-row-act:focus-visible,
+#sheet.is-music .mp-text-btn:focus-visible,
+#sheet.is-music .mp-panel-close:focus-visible,
+#sheet.is-music #shScrub:focus-visible,
+#sheet.is-music .mp-panel-close:focus-visible{
+  outline:2px solid var(--mp-cyan);outline-offset:2px;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   播放列表 / 曲库面板（手机：底部抽屉）
+   ══════════════════════════════════════════════════════════════ */
+#sheet.is-music .mp-scrim{
+  display:block;
+  position:absolute;inset:0;z-index:20;
+  background:rgba(3,5,9,.62);
+  opacity:0;pointer-events:none;
+  transition:opacity .24s ease;
+}
+#sheet.is-music.mp-open .mp-scrim{opacity:1;pointer-events:auto}
+#sheet.is-music .mp-drawer{
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  position:absolute;z-index:30;
+  left:0;right:0;bottom:0;height:84%;
+  background:rgba(13,16,23,.97);
+  border:1px solid rgba(255,255,255,.10);
+  border-bottom:0;
+  border-radius:8px 8px 0 0;
+  box-shadow:0 -16px 48px -20px rgba(0,0,0,.75);
+  transform:translateY(112%);
+  visibility:hidden;
+  transition:transform .28s cubic-bezier(.22,.9,.24,1),visibility .28s;
+  padding-bottom:env(safe-area-inset-bottom,0px);
+  color:var(--mp-txt);
+}
+#sheet.is-music.mp-open .mp-drawer{transform:translateY(0);visibility:visible}
+#sheet.is-music .mp-drawer-head{
+  flex:none;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:12px 16px 0;
+}
+#sheet.is-music .mp-panel-tabs{
+  display:flex;align-items:center;gap:20px;height:36px;min-width:0;
+}
+#sheet.is-music .mp-ptab{
+  position:relative;
+  display:inline-flex;align-items:center;gap:4px;
+  height:36px;padding:0 4px;
+  border:0;background:none;
+  font:inherit;font-size:14px;line-height:1.5;font-weight:400;
+  color:var(--mp-txt2);white-space:nowrap;cursor:pointer;
+  transition:color .16s;
+}
+#sheet.is-music .mp-ptab:hover{color:var(--mp-txt)}
+#sheet.is-music .mp-ptab[aria-selected="true"]{color:var(--mp-txt);font-weight:600}
+#sheet.is-music .mp-ptab[aria-selected="true"]::after{
+  content:"";position:absolute;left:50%;bottom:2px;width:16px;height:2px;border-radius:2px;
+  background:var(--mp-cyan);transform:translateX(-50%);
+}
+#sheet.is-music .mp-ptab-count{
+  font-size:12px;line-height:1;font-weight:400;color:var(--mp-txt3);
+  font-variant-numeric:tabular-nums;
+}
+#sheet.is-music .mp-panel-close{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:32px;height:32px;padding:0;
+  border:0;border-radius:6px;background:none;
+  color:var(--mp-txt);opacity:.86;cursor:pointer;
+  transition:background .16s,opacity .16s;
+}
+#sheet.is-music .mp-panel-close:hover{background:var(--mp-fill);opacity:1}
+#sheet.is-music .mp-panel-close .i{width:18px;height:18px}
+#sheet.is-music .mp-panel-tools{
+  flex:none;
+  display:flex;flex-direction:column;gap:8px;
+  padding:8px 16px;
+}
+#sheet.is-music .mp-searchbox{
+  display:flex;align-items:center;gap:8px;
+  height:36px;padding:0 4px 0 12px;
+  border-radius:4px;
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.10);
+  transition:border-color .16s,background .16s;
+}
+#sheet.is-music .mp-searchbox:focus-within{border-color:var(--mp-cyan-line);background:rgba(255,255,255,.08)}
+#sheet.is-music .mp-searchbox > .i{width:16px;height:16px;color:var(--mp-txt3);flex:none}
+#sheet.is-music .mp-searchbox input{
+  flex:1;min-width:0;height:100%;
+  border:0;background:none;outline:none;
+  font:inherit;font-size:14px;color:var(--mp-txt);
+}
+#sheet.is-music .mp-searchbox input::placeholder{color:var(--mp-txt3)}
+#sheet.is-music .mp-searchbox input::-webkit-search-cancel-button{display:none}
+#sheet.is-music .mp-search-clear{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:24px;height:24px;padding:0;
+  border:0;border-radius:4px;background:none;
+  color:var(--mp-txt3);cursor:pointer;
+  transition:background .16s,color .16s;
+}
+#sheet.is-music .mp-search-clear[hidden]{display:none}
+#sheet.is-music .mp-search-clear:hover{background:var(--mp-fill);color:var(--mp-txt)}
+#sheet.is-music .mp-search-clear .i{width:14px;height:14px}
+#sheet.is-music .mp-chips{
+  display:flex;align-items:center;gap:8px;
+  overflow-x:auto;scrollbar-width:none;
+  padding:4px 0 2px;
+}
+#sheet.is-music .mp-chips::-webkit-scrollbar{display:none}
+#sheet.is-music .mp-chip{
+  flex:none;
+  display:inline-flex;align-items:center;
+  height:28px;padding:0 12px;
+  border-radius:4px;
+  font:inherit;font-size:12px;line-height:1;
+  color:var(--mp-txt2);white-space:nowrap;
+  background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.08);
+  cursor:pointer;
+  transition:color .16s,background .16s,border-color .16s;
+}
+#sheet.is-music .mp-chip:hover{color:var(--mp-txt);border-color:rgba(255,255,255,.2)}
+#sheet.is-music .mp-chip[aria-pressed="true"]{
+  color:var(--mp-cyan);background:var(--mp-cyan-soft);border-color:var(--mp-cyan-line);
+}
+#sheet.is-music .mp-panel-body{
+  flex:1;min-height:0;overflow-y:auto;
+  padding:4px 8px 8px;
+  scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;
+}
+#sheet.is-music .mp-panel-body::-webkit-scrollbar{width:4px}
+#sheet.is-music .mp-panel-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:2px}
+#sheet.is-music .mp-track-list{display:flex;flex-direction:column}
+#sheet.is-music .mp-track-list[hidden]{display:none}
+
+/* 行 */
+#sheet.is-music .mp-song{
+  display:flex;align-items:center;gap:8px;
+  min-height:56px;padding:0 8px;
+  border-radius:6px;
+  transition:background .14s;
+}
+#sheet.is-music .mp-song:hover{background:rgba(255,255,255,.055)}
+#sheet.is-music .mp-song.on{background:var(--mp-cyan-soft)}
+#sheet.is-music .mp-row-main{
+  flex:1;min-width:0;min-height:56px;
+  display:flex;align-items:center;gap:12px;
+  padding:8px 0;
+  border:0;background:none;
+  font:inherit;color:inherit;text-align:left;cursor:pointer;
+}
+#sheet.is-music .mp-thumb{
+  position:relative;flex:none;
+  width:40px;height:40px;border-radius:4px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  background:#1a1d26;
+  color:#f3ede4;
+  font-family:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif;
+  font-size:20px;line-height:1;
+  --c1:#3a3028;--c2:#161310;
+}
+#sheet.is-music .mp-thumb.no-photo{background:linear-gradient(150deg,var(--c1),var(--c2))}
+#sheet.is-music .mp-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+#sheet.is-music .mp-row-text{flex:1;min-width:0;display:flex;flex-direction:column}
+#sheet.is-music .mp-row-title{
+  display:flex;align-items:center;gap:8px;
+  font-size:14px;line-height:1.5;font-weight:500;color:var(--mp-txt);
+}
+#sheet.is-music .mp-row-title .t{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#sheet.is-music .mp-song.on .mp-row-title{color:var(--mp-cyan)}
+#sheet.is-music .mp-row-sub{
+  font-size:12px;line-height:1.5;color:var(--mp-txt3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#sheet.is-music .mp-row-dur{
+  flex:none;min-width:36px;text-align:right;
+  font-size:12px;line-height:1.4;color:var(--mp-txt3);
+  font-variant-numeric:tabular-nums;
+}
+#sheet.is-music .mp-row-act{
+  flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  width:32px;height:32px;padding:0;
+  border:0;border-radius:4px;background:none;
+  color:var(--mp-txt3);opacity:.85;cursor:pointer;
+  transition:color .16s,background .16s,opacity .16s;
+}
+#sheet.is-music .mp-row-act:hover{color:var(--mp-txt);background:var(--mp-fill);opacity:1}
+#sheet.is-music .mp-row-act.remove:hover{color:var(--mp-danger)}
+#sheet.is-music .mp-row-act.add:hover{color:var(--mp-cyan)}
+#sheet.is-music .mp-row-act.in-list{opacity:.5}
+#sheet.is-music .mp-row-act.in-list:hover{opacity:1;color:var(--mp-cyan)}
+#sheet.is-music .mp-row-act .i{width:16px;height:16px}
+#sheet.is-music .mp-eq{
+  display:inline-flex;align-items:flex-end;gap:2px;height:12px;flex:none;
+}
+#sheet.is-music .mp-eq i{
+  width:2px;height:12px;border-radius:2px;background:var(--mp-cyan);
+  transform-origin:bottom;animation:mp-eq .9s ease-in-out infinite alternate;
+}
+#sheet.is-music .mp-eq i:nth-child(1){height:6px;animation-delay:0s}
+#sheet.is-music .mp-eq i:nth-child(2){height:12px;animation-delay:.2s}
+#sheet.is-music .mp-eq i:nth-child(3){height:8px;animation-delay:.4s}
+#sheet.is-music:not(.playing) .mp-eq i{animation-play-state:paused;opacity:.6}
+@keyframes mp-eq{from{transform:scaleY(.4)}to{transform:scaleY(1)}}
+
+/* 空态 */
+#sheet.is-music .mp-list-empty{
+  padding:48px 24px;
+  display:flex;flex-direction:column;align-items:center;gap:8px;
+  text-align:center;
+}
+#sheet.is-music .mp-list-empty[hidden]{display:none}
+#sheet.is-music .mp-list-empty > .i{width:32px;height:32px;color:rgba(255,255,255,.28)}
+#sheet.is-music .mp-list-empty strong{font-size:14px;line-height:1.5;font-weight:500;color:var(--mp-txt2)}
+#sheet.is-music .mp-list-empty p{font-size:12px;line-height:1.6;color:var(--mp-txt3);max-width:260px;margin:0}
+#sheet.is-music .mp-list-empty .mp-text-btn{margin-top:8px}
+
+/* 底栏 */
+#sheet.is-music .mp-panel-foot{
+  flex:none;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  min-height:44px;padding:8px 16px 12px;
+  border-top:1px solid var(--mp-line-soft);
+  font-size:12px;line-height:1.5;color:var(--mp-txt3);
+  font-variant-numeric:tabular-nums;
+}
+#sheet.is-music .mp-text-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;
+  height:28px;padding:0 8px;
+  border:0;border-radius:4px;background:none;
+  font:inherit;font-size:12px;line-height:1;color:var(--mp-cyan);cursor:pointer;
+  transition:background .16s,color .16s;
+}
+#sheet.is-music .mp-text-btn:hover{background:var(--mp-cyan-soft)}
+#sheet.is-music .mp-text-btn.danger{color:var(--mp-danger)}
+#sheet.is-music .mp-text-btn.danger:hover{background:rgba(255,122,134,.10)}
+#sheet.is-music .mp-text-btn[hidden]{display:none}
+
+/* ══════════════════════════════════════════════════════════════
+   平板（620 ~ 1023）：右侧抽屉
+   ══════════════════════════════════════════════════════════════ */
+@media (min-width:620px) and (max-width:1023.98px){
+  #sheet.is-music .sheet-inner{padding:12px 24px calc(16px + env(safe-area-inset-bottom,0px))}
+  #sheet.is-music .sheet-top{padding:calc(8px + env(safe-area-inset-top,0px)) 0 4px}
+  #sheet.is-music .mp-drawer{
+    left:auto;top:0;right:0;bottom:0;
+    width:min(400px,80vw);height:100%;
+    border-radius:8px 0 0 8px;
+    border-bottom:1px solid rgba(255,255,255,.10);
+    border-right:0;
+    box-shadow:-24px 0 48px -24px rgba(0,0,0,.75);
+    transform:translateX(104%);
+    padding-bottom:0;
+  }
+  #sheet.is-music.mp-open .mp-drawer{transform:translateX(0)}
+}
+
+/* ══════════════════════════════════════════════════════════════
+   桌面（≥1024）：舞台 + 右侧常驻侧栏
+   ══════════════════════════════════════════════════════════════ */
+@media (min-width:1024px){
+  #sheet.is-music{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) 400px;
+    column-gap:24px;
+    padding:24px 32px;
+    align-items:stretch;
+  }
+  #sheet.is-music .sheet-inner{
+    grid-column:1;
+    width:auto;
+    height:100%;
+    padding:0 8px 0 0;
+    margin:0;
+  }
+  #sheet.is-music .sheet-top{
+    position:static;
+    margin:0 0 0;
+    padding:0;
+    background:none;
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  #sheet.is-music .sheet-stage{margin-top:8px}
+  #sheet.is-music .mp-scrim{display:none}
+  #sheet.is-music .mp-drawer{
+    position:relative;
+    inset:auto;
+    grid-column:2;
+    width:auto;
+    height:100%;
+    max-height:752px;
+    align-self:center;
+    border-radius:8px;
+    border-bottom:1px solid rgba(255,255,255,.10);
+    transform:none;
+    visibility:visible;
+    opacity:1;
+    padding-bottom:0;
+    background:rgba(14,17,25,.95);
+    box-shadow:0 24px 48px -32px rgba(0,0,0,.7);
+    transition:none;
+  }
+  #sheet.is-music .mp-panel-close{display:none}
+}
+
+/* 手机横屏（矮屏）：封面在左、信息与控制区在右，两列并排，避免整张竖排被裁到看不见控制条 */
+@media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  #sheet.is-music .sheet-inner{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    grid-template-rows:auto auto auto auto auto auto 1fr;
+    grid-template-areas:
+      "top top"
+      "stage meta"
+      "stage credit"
+      "stage actions"
+      "stage scrub"
+      "stage controls"
+      "stage volume";
+    column-gap:28px;
+    row-gap:0;
+    align-content:start;
+    align-items:center;
+    padding:0 24px 6px;
+  }
+  #sheet.is-music .sheet-top{
+    grid-area:top;
+    position:static;
+    padding-top:4px;
+    background:none;
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  #sheet.is-music .sheet-inner > :not(.sheet-top){
+    width:100%;
+    max-width:none;
+    min-width:0;
+  }
+  #sheet.is-music .sheet-inner > .sheet-stage{
+    grid-area:stage;
+    align-self:center;
+    justify-self:center;
+    width:100%;
+    max-width:min(100%,54vh);
+    margin:4px 0 0;
+  }
+  #sheet.is-music .sheet-meta{grid-area:meta;align-self:end;margin-top:6px}
+  #sheet.is-music #shTitle{font-size:20px}
+  #sheet.is-music .mp-credit{grid-area:credit;margin-top:4px}
+  #sheet.is-music .mp-actions{grid-area:actions;margin-top:6px;padding:0 4px}
+  #sheet.is-music .sheet-scrub-row{grid-area:scrub;margin-top:8px}
+  #sheet.is-music .sheet-controls{grid-area:controls;margin-top:2px}
+  #sheet.is-music .mp-volume{grid-area:volume;margin-top:4px}
+  #sheet.is-music #shPlay{width:52px;height:52px}
+}
+
+/* ══════════════════════════════════════════════════════════════
+   歌曲信息弹窗（弹窗挂在 #modalRoot，不在 #sheet 内）
+   ══════════════════════════════════════════════════════════════ */
+.mp-info-list{
+  margin:0;
+  display:flex;flex-direction:column;
+  border-top:1px solid rgba(255,255,255,.08);
+}
+.mp-info-row{
+  display:flex;justify-content:space-between;gap:16px;
+  padding:8px 0;
+  border-bottom:1px solid rgba(255,255,255,.08);
+  font-size:14px;line-height:1.5;
+}
+.mp-info-row dt{flex:none;color:var(--dim);margin:0}
+.mp-info-row dd{color:var(--txt);text-align:right;word-break:break-all;margin:0}
