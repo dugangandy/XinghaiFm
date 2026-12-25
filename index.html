@@ -215,6 +215,11 @@
     <circle cx="42" cy="148" r="2" fill="#22d3ee" opacity=".75"/>
     <circle cx="188" cy="134" r="1.6" fill="#f472b6" opacity=".75"/>
   </symbol>
+  <!-- 音乐播放页「更多」抽屉专用 -->
+  <symbol id="i-queue-add" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10"/><path d="M4 12h10"/><path d="M4 18h10"/><path d="M18 5v6"/><path d="M15 8h6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10v4"/><path d="M8 6v12"/><path d="M12 9v6"/><path d="M16 5v14"/><path d="M20 10v4"/></symbol>
 </svg>
 
 <!-- ── 背景氛围 ─────────────────────────────────────────── -->
@@ -473,9 +478,12 @@
       <p id="shSub"><span id="shSubText">—</span><span class="mp-tags" id="mpTags"></span><span class="fav-tag" id="shFavTag" hidden>已收藏</span><span class="sh-trial" id="shTrialTag" hidden>试听</span></p>
     </div>
 
-    <!-- 音乐播放页（在线 / 本地）：制作信息（专辑）行 + 当前歌词行（点开完整歌词） -->
+    <!-- 音乐播放页（在线 / 本地）：专辑信息行 + 两行歌词预览（当前行 / 下一行，点开歌词页） -->
     <div class="mp-credit" id="mpCredit" hidden></div>
-    <button type="button" class="mp-lyric" id="mpLyric" hidden title="查看完整歌词"><span id="mpLyricText">暂无歌词</span></button>
+    <button type="button" class="mp-lyric" id="mpLyric" hidden title="查看歌词页">
+      <span class="mp-lrc-cur" id="mpLyricCur">暂无歌词</span>
+      <span class="mp-lrc-next" id="mpLyricNext"></span>
+    </button>
 
     <!-- 移动端操作行：下载 / 倍速 / 播放模式 / 收藏 / 更多（桌面端仍用下面的 .sheet-extra） -->
     <div class="sheet-actions sm-only">
@@ -496,7 +504,7 @@
     <div class="sheet-scrub-row">
       <button class="icon-btn skip-btn" id="shBack" title="后退 15 秒"><svg class="i"><use href="#i-back"/></svg></button>
       <span class="tnum" id="shCur">0:00</span>
-      <div class="scrub big" id="shScrub" role="slider" aria-label="播放进度" tabindex="0">
+      <div class="scrub big mp-scrub" id="shScrub" role="slider" aria-label="播放进度" tabindex="0">
         <div class="scrub-track"><div class="scrub-buf"></div><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>
         <div class="scrub-tip" id="shTip">0:00</div>
       </div>
@@ -511,7 +519,7 @@
       <button class="play-btn huge" id="shPlay"><svg class="i"><use href="#i-play"/></svg></button>
       <button class="icon-btn big" id="shNext" title="下一集"><svg class="i"><use href="#i-next"/></svg></button>
       <button class="icon-btn sm-only" id="shmSleep" title="定时关闭"><svg class="i"><use href="#i-moon"/></svg></button>
-      <button class="icon-btn mp-only mp-q-btn" id="mpQueue" title="播放列表" aria-label="打开播放列表"><svg class="i"><use href="#i-list"/></svg><span class="mp-q-badge" id="mpQueueBadge">0</span></button>
+      <button class="icon-btn mp-only mp-q-btn" id="mpQueue" title="播放列表" aria-label="打开播放列表"><svg class="i"><use href="#i-list"/></svg></button>
     </div>
 
     <div class="sheet-extra">
@@ -529,6 +537,34 @@
         <div class="ac-sub" id="shAlbumSub"></div>
       </div>
       <button class="icon-btn ac-fav" id="shAlbumFav" title="收藏专辑"><svg class="i"><use href="#i-heart"/></svg></button>
+    </div>
+
+    <!-- 音乐播放页专属：全屏歌词页（由封面 / 双行歌词点开，替换舞台内容） -->
+    <div class="mp-lrc-view" id="mpLrcView" aria-label="歌词页">
+      <div class="mp-lrc-head">
+        <div class="mp-lrc-title" id="mpLrcTitle">—</div>
+        <div class="mp-lrc-artist" id="mpLrcArtist">—</div>
+      </div>
+      <div class="mp-lrc-scroll" id="mpLrcList"></div>
+      <div class="mp-lrc-bottom">
+        <div class="sheet-scrub-row mp-lrc-scrub-row">
+          <span class="tnum" id="mpLrcCur">0:00</span>
+          <div class="scrub big mp-scrub" id="mpLrcScrub" role="slider" aria-label="播放进度" tabindex="0">
+            <div class="scrub-track"><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>
+          </div>
+          <span class="tnum" id="mpLrcDur">0:00</span>
+        </div>
+        <div class="mp-lrc-controls">
+          <div class="mp-lrc-left">
+            <button type="button" class="mp-act-btn" id="mpLrcLike" title="喜欢" aria-label="喜欢" aria-pressed="false"><svg class="i"><use href="#i-heart"/></svg></button>
+            <button type="button" class="mp-act-btn mp-lrc-back" id="mpLrcBack" title="返回封面" aria-label="返回封面播放页"><svg class="i"><use href="#i-music"/></svg></button>
+          </div>
+          <div class="mp-lrc-pill">
+            <button type="button" class="mp-lrc-tr" id="mpLrcPlay" title="播放 / 暂停"><svg class="i"><use href="#i-play"/></svg></button>
+            <button type="button" class="mp-lrc-tr" id="mpLrcNext" title="下一首" aria-label="下一首"><svg class="i"><use href="#i-next"/></svg></button>
+          </div>
+        </div>
+      </div>
     </div>
 
   </div>
