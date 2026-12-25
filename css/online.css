@@ -1,0 +1,590 @@
+/* ── 星海 FM · 在线音乐（网易云）─────────────────────────────
+ * 音乐 Tab 的「在线音乐」模式：发现 / 歌单详情 / 搜索 / 扫码弹窗 / 在线音乐设置。
+ * 页面在 #view 内，走 body.catalog-route 的 --cat-* 令牌（深色青 / 浅色红自动切换）；
+ * 弹窗挂在 #modalRoot，可能从电台页打开（无 --cat-*），一律带 --mx-*/根令牌兜底。
+ * 结构参考 jianyin：胶囊搜索框、封面货架、歌单网格、56dp 列表行、音质单选。
+ */
+
+/* ── 音乐来源切换：本地音乐 / 在线音乐 ── */
+.music-mode-switch{
+  display:inline-flex;align-items:center;gap:2px;flex:none;
+  padding:3px;border-radius:999px;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  box-shadow:var(--cat-chip-shadow);
+}
+body.catalog-route #view .music-mode-switch .chip.music-mode-chip{
+  height:28px;padding:0 14px;border-radius:999px;
+  background:transparent;border-color:transparent;box-shadow:none;
+  color:var(--cat-sub);font-size:12.5px;font-weight:500;white-space:nowrap;
+  transition:background .16s var(--ease),color .16s var(--ease);
+}
+body.catalog-route #view .music-mode-switch .chip.music-mode-chip:hover{
+  color:var(--cat-title);background:var(--cat-hover);
+}
+body.catalog-route #view .music-mode-switch .chip.music-mode-chip.on,
+body.catalog-route #view .music-mode-switch .chip.music-mode-chip.on:hover{
+  background:var(--cat-accent);color:var(--cat-on-accent);font-weight:600;
+}
+
+/* ── 视图外壳 ── */
+.online-view{min-width:0}
+.online-head{flex-wrap:nowrap}
+.online-head > div{min-width:0;flex:1}
+.online-dock{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  flex-wrap:wrap;padding:0 2px 14px;
+}
+.ol-subtabs{
+  display:inline-flex;align-items:center;gap:2px;flex:none;
+  padding:3px;border-radius:999px;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  box-shadow:var(--cat-chip-shadow);
+}
+.ol-subtab{
+  height:28px;padding:0 15px;border-radius:999px;
+  font-size:13px;font-weight:500;color:var(--cat-sub);white-space:nowrap;
+  transition:background .16s var(--ease),color .16s var(--ease);
+}
+.ol-subtab:hover{color:var(--cat-title);background:var(--cat-hover)}
+.ol-subtab.on{background:var(--cat-accent);color:var(--cat-on-accent);font-weight:600}
+.ol-subtab:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+
+.ol-account{
+  display:flex;align-items:center;gap:8px;
+  margin-left:auto;min-width:0;flex:1 1 auto;justify-content:flex-end;
+}
+.ol-acct-av{
+  flex:none;width:28px;height:28px;border-radius:50%;overflow:hidden;
+  display:grid;place-items:center;
+  background:var(--cat-accent-soft);color:var(--cat-accent);
+  border:1px solid var(--cat-line);
+}
+.ol-acct-av .i{width:15px;height:15px}
+.ol-acct-av.has-photo{background:var(--cat-chip-bg)}
+.ol-acct-av img{display:block;width:100%;height:100%;object-fit:cover}
+.ol-acct-txt{
+  min-width:0;font-size:12.5px;line-height:1.3;color:var(--cat-sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-acct-txt b{color:var(--cat-title);font-weight:600}
+.ol-acct-txt.muted{color:var(--cat-sub)}
+.ol-vip{
+  display:inline-flex;align-items:center;height:16px;padding:0 5px;
+  margin-left:5px;border-radius:99px;vertical-align:1px;
+  font-size:9.5px;font-weight:700;letter-spacing:.04em;
+  color:#f8cf8a;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.34);
+}
+.ol-acct-tip{
+  min-width:0;font-size:11px;line-height:1.3;color:var(--cat-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-acct-btn{
+  flex:none;height:28px;padding:0 12px;border-radius:999px;
+  font-size:12px;font-weight:600;white-space:nowrap;
+  color:var(--cat-sub);background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  transition:background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
+}
+.ol-acct-btn:hover{color:var(--cat-title);background:var(--cat-hover);border-color:var(--cat-line-2)}
+.ol-acct-btn.primary{
+  color:var(--cat-on-accent);background:var(--cat-accent);border-color:transparent;
+  box-shadow:var(--cat-play-shadow);
+}
+.ol-acct-btn.primary:hover{color:var(--cat-on-accent);background:var(--cat-accent);filter:brightness(1.06)}
+.ol-acct-btn:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+
+.online-body{min-width:0;padding-bottom:12px}
+
+/* ── 状态（加载 / 空 / 失败重试）── */
+.ol-state{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;min-height:200px;padding:28px 16px;
+  text-align:center;font-size:13px;line-height:1.6;color:var(--cat-sub);
+}
+.ol-state.err{color:var(--cat-danger)}
+.ol-spin{
+  display:inline-block;flex:none;width:20px;height:20px;border-radius:50%;
+  border:2px solid var(--cat-line-2);border-top-color:var(--cat-accent);
+  animation:olSpin .8s linear infinite;
+}
+@keyframes olSpin{to{transform:rotate(360deg)}}
+body.catalog-route #view .btn.ol-retry{flex:none;height:32px;padding:0 16px;font-size:12.5px}
+
+/* ── 发现页 ── */
+.ol-discover{display:flex;flex-direction:column;gap:16px}
+.ol-discover-top{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px}
+.ol-discover-tip{
+  display:flex;align-items:center;gap:7px;min-width:0;
+  font-size:12.5px;line-height:1.4;color:var(--cat-sub);
+}
+.ol-discover-tip .i{width:15px;height:15px;color:var(--cat-accent)}
+.ol-discover-tip span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.catalog-route #view .btn.ol-refresh-btn{
+  flex:none;height:32px;padding:0 12px;gap:5px;font-size:12px;
+}
+body.catalog-route #view .btn.ol-refresh-btn .i{width:13px;height:13px}
+body.catalog-route #view .btn.ol-refresh-btn.is-busy .i{animation:olSpin 1s linear infinite}
+body.catalog-route #view .btn.ol-refresh-btn:disabled{opacity:.6}
+
+.ol-sec{
+  position:relative;padding:14px;border-radius:16px;
+  background:var(--cat-card);border:1px solid var(--cat-line);
+  box-shadow:var(--cat-shadow);
+}
+.ol-sec-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-bottom:12px;
+}
+.ol-sec-title{
+  display:inline-flex;align-items:center;gap:8px;min-width:0;color:var(--cat-title);
+}
+.ol-sec-title .i{width:17px;height:17px;color:var(--cat-accent)}
+.ol-sec-title b{
+  font-size:16px;font-weight:700;line-height:1.3;letter-spacing:.01em;
+  color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-sec-empty{
+  padding:20px 10px;text-align:center;font-size:12.5px;line-height:1.6;color:var(--cat-dim);
+}
+.ol-sec-empty.err{color:var(--cat-danger)}
+
+/* 通用封面占位（无图时用平台渐变 + 首字） */
+.ol-shelf-cover,.ol-pl-cover,.ol-hero-cover,.ol-cover{
+  background:linear-gradient(150deg,var(--c1,#1f4e5f),var(--c2,#0b1f2d));
+  color:#f3f7ff;
+}
+.ol-shelf-cover img,.ol-pl-cover img,.ol-hero-cover img,.ol-cover img{
+  display:block;width:100%;height:100%;object-fit:cover;
+}
+
+/* 封面货架：桌面铺满换行，手机横向滑动（参考 jianyin 的横排卡片） */
+.ol-shelf{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(116px,1fr));
+  gap:14px 10px;padding:2px 0;
+}
+.ol-shelf.hot{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
+.ol-shelf-card{
+  position:relative;display:block;width:100%;min-width:0;padding:0;
+  border-radius:12px;text-align:left;color:#fff;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:transform .18s var(--ease);
+}
+.ol-shelf-card:hover{transform:translateY(-2px)}
+.ol-shelf-card:active{transform:scale(.97)}
+.ol-shelf-card:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:2px}
+.ol-shelf-cover{
+  display:flex;align-items:center;justify-content:center;
+  width:100%;aspect-ratio:1/1;border-radius:12px;overflow:hidden;
+  font-size:19px;font-weight:700;line-height:1;letter-spacing:.02em;
+  box-shadow:var(--cat-cover-shadow);
+}
+.ol-shelf-card:hover .ol-shelf-cover{box-shadow:var(--cat-cover-shadow)}
+.ol-shelf-shade{
+  position:absolute;left:0;right:0;top:0;aspect-ratio:1/1;border-radius:12px;
+  background:linear-gradient(180deg,rgba(0,0,0,0) 46%,rgba(0,0,0,.72) 100%);
+  pointer-events:none;
+}
+.ol-shelf-meta{
+  position:absolute;left:10px;right:10px;bottom:8px;z-index:1;
+  display:flex;flex-direction:column;gap:2px;min-width:0;
+  pointer-events:none;
+}
+.ol-shelf-name{
+  font-size:13px;font-weight:600;line-height:1.3;color:#fff;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  text-shadow:0 1px 2px rgba(0,0,0,.5);
+}
+.ol-shelf-sub{
+  font-size:11px;line-height:1.3;color:rgba(255,255,255,.78);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+/* 推荐歌单网格 */
+.ol-pl-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));
+  gap:16px 12px;
+}
+.ol-pl-card{
+  display:flex;flex-direction:column;gap:6px;min-width:0;padding:0;
+  text-align:left;color:var(--cat-title);cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:transform .18s var(--ease);
+}
+.ol-pl-card:hover{transform:translateY(-2px)}
+.ol-pl-card:active{transform:scale(.98)}
+.ol-pl-card:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:2px;border-radius:14px}
+.ol-pl-cover-wrap{
+  position:relative;display:block;width:100%;aspect-ratio:1/1;
+  border-radius:12px;overflow:hidden;
+}
+.ol-pl-cover{
+  display:flex;align-items:center;justify-content:center;
+  width:100%;height:100%;font-size:22px;font-weight:700;line-height:1;letter-spacing:.02em;
+}
+.ol-pl-play{
+  position:absolute;right:8px;bottom:8px;z-index:1;
+  width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(8,12,22,.58);color:#fff;
+  border:1px solid rgba(255,255,255,.2);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  transition:background .18s var(--ease),color .18s var(--ease),border-color .18s var(--ease);
+}
+.ol-pl-play .i{width:15px;height:15px;margin-left:1px}
+.ol-pl-card:hover .ol-pl-play{
+  background:var(--cat-accent);color:var(--cat-on-accent);border-color:transparent;
+}
+.ol-pl-name{
+  font-size:13px;font-weight:600;line-height:1.4;color:var(--cat-title);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  min-height:2.8em;word-break:break-word;
+}
+.ol-pl-count{
+  font-size:11.5px;line-height:1.3;color:var(--cat-sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+/* ── 歌单详情 ── */
+.ol-detail{display:flex;flex-direction:column;gap:14px}
+body.catalog-route #view .link-btn.ol-back{
+  align-self:flex-start;display:inline-flex;align-items:center;
+  height:30px;padding:0 10px 0 2px;font-size:12.5px;color:var(--cat-sub);
+}
+.ol-pl-hero{
+  display:flex;align-items:flex-start;gap:18px;
+  padding:16px;border-radius:16px;
+  background:var(--cat-card);border:1px solid var(--cat-line);
+  box-shadow:var(--cat-shadow);
+}
+.ol-hero-cover{
+  flex:none;width:152px;height:152px;border-radius:14px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  font-size:30px;font-weight:700;line-height:1;letter-spacing:.02em;
+  box-shadow:var(--cat-cover-shadow);
+}
+.ol-pl-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.ol-kicker{
+  font-size:11.5px;font-weight:600;letter-spacing:.08em;
+  color:var(--cat-accent);text-transform:uppercase;
+}
+.ol-pl-title{
+  margin:0;font-size:20px;font-weight:700;line-height:1.35;color:var(--cat-title);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  word-break:break-word;
+}
+.ol-pl-meta{font-size:12.5px;line-height:1.4;color:var(--cat-sub)}
+.ol-pl-actions{display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap}
+body.catalog-route #view .btn.ol-playall{
+  height:38px;padding:0 18px;gap:6px;font-size:13.5px;
+}
+body.catalog-route #view .btn.ol-playall .i{width:15px;height:15px}
+body.catalog-route #view .btn.ol-playall:disabled{opacity:.5}
+.ol-detail-list{padding-bottom:12px}
+
+/* ── 曲目行（搜索 / 歌单）：沿用历史列表行的卡片语言 ── */
+.ol-list{display:flex;flex-direction:column;gap:8px;padding:0 0 12px}
+.ol-row{
+  position:relative;display:flex;align-items:center;gap:12px;
+  width:100%;min-width:0;padding:9px 12px 9px 16px;border-radius:14px;
+  background:var(--cat-row-bg);border:1px solid var(--cat-row-line);
+  box-shadow:var(--cat-row-shadow);
+  color:var(--cat-title);text-align:left;cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .18s var(--ease),border-color .18s var(--ease),box-shadow .18s var(--ease);
+}
+.ol-row:hover{background:var(--cat-row-hover);border-color:var(--cat-row-hover-line)}
+.ol-row:active{background:var(--cat-row-active)}
+.ol-row.playing{
+  background:var(--cat-row-on-bg);border-color:var(--cat-accent-line);
+  box-shadow:var(--cat-row-on-shadow);
+}
+.ol-row.playing:hover{background:var(--cat-row-on-bg)}
+.ol-row.playing .ol-name{color:var(--cat-on-text)}
+.ol-row:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+.ol-row-bar{
+  position:absolute;left:5px;top:50%;transform:translateY(-50%);
+  width:3px;height:20px;border-radius:99px;background:transparent;
+  transition:background .18s var(--ease),opacity .18s var(--ease);
+}
+.ol-row.playing .ol-row-bar{
+  background:var(--cat-accent);box-shadow:0 0 8px var(--cat-accent-line);
+}
+.ol-row.playing.paused .ol-row-bar{opacity:.45;box-shadow:none}
+.ol-cover{
+  flex:none;width:46px;height:46px;border-radius:11px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  font-size:13px;font-weight:700;line-height:1;letter-spacing:.02em;
+  box-shadow:var(--cat-cover-shadow);
+}
+.ol-cover.has-photo{
+  background:linear-gradient(148deg,#141b2b,#0d1220);
+}
+.ol-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ol-title-line{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.ol-name{
+  min-width:0;font-size:14.5px;font-weight:600;line-height:1.35;
+  color:var(--cat-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-sub{
+  font-size:12px;line-height:1.35;color:var(--cat-sub);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-dur{flex:none;font-size:11.5px;color:var(--cat-dim);padding-left:2px}
+.ol-badge{
+  flex:none;display:inline-flex;align-items:center;height:17px;padding:0 5px;
+  border-radius:5px;font-size:9.5px;font-weight:600;line-height:1;letter-spacing:.02em;
+  white-space:nowrap;
+}
+.ol-badge.src{
+  color:var(--cat-danger);background:var(--cat-danger-soft);
+  border:1px solid var(--cat-danger-line);
+}
+.ol-badge.trial{
+  color:var(--cat-warn);background:rgba(245,158,11,.12);
+  border:1px solid rgba(245,158,11,.32);
+}
+
+/* ── 搜索页 ── */
+.ol-search-page{display:flex;flex-direction:column;gap:12px}
+.ol-search-box{
+  display:flex;align-items:center;gap:8px;height:46px;
+  padding:0 6px 0 15px;border-radius:999px;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  box-shadow:var(--cat-chip-shadow);
+  transition:border-color .18s var(--ease),box-shadow .18s var(--ease);
+}
+.ol-search-box:focus-within{
+  border-color:var(--cat-accent-line);
+  box-shadow:0 0 0 3px var(--cat-accent-soft);
+}
+.ol-search-ic{flex:none;display:grid;place-items:center;color:var(--cat-sub)}
+.ol-search-ic .i{width:17px;height:17px}
+.ol-search-input{
+  flex:1;min-width:0;height:100%;
+  font-size:14px;color:var(--cat-title);
+}
+.ol-search-input::placeholder{color:var(--cat-dim)}
+.ol-search-send{
+  flex:none;width:34px;height:34px;border-radius:50%;
+  display:grid;place-items:center;
+  background:var(--cat-accent);color:var(--cat-on-accent);
+  transition:filter .16s var(--ease),transform .16s var(--ease);
+}
+.ol-search-send .i{width:16px;height:16px}
+.ol-search-send:hover{filter:brightness(1.06)}
+.ol-search-send:active{transform:scale(.94)}
+.ol-search-send:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+.ol-search-results{min-height:120px}
+
+.ol-suggest{display:flex;flex-direction:column;gap:10px;padding:4px 2px 12px}
+.ol-sug-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  font-size:12.5px;line-height:1.4;color:var(--cat-sub);
+}
+.ol-sug-head b{font-weight:600;color:var(--cat-sub)}
+body.catalog-route #view .ol-sug-head .link-btn{font-size:12px;color:var(--cat-dim);padding:2px 4px}
+body.catalog-route #view .ol-sug-head .link-btn:hover{color:var(--cat-accent)}
+.ol-chips{display:flex;flex-wrap:wrap;gap:8px}
+.ol-chip{
+  display:inline-flex;align-items:center;height:30px;padding:0 12px;border-radius:999px;
+  font-size:12.5px;line-height:1;color:var(--cat-sub);
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  box-shadow:var(--cat-chip-shadow);
+  transition:background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
+}
+.ol-chip:hover{color:var(--cat-title);background:var(--cat-hover);border-color:var(--cat-line-2)}
+.ol-chip:active{transform:scale(.97)}
+.ol-chip:focus-visible{outline:2px solid var(--cat-accent-line);outline-offset:1px}
+.ol-result-head{padding:2px 2px 8px;font-size:12px;line-height:1.4;color:var(--cat-sub)}
+
+/* ── 扫码登录弹窗 ── */
+.modal.mx-modal.ol-qr-modal{width:min(360px,100%)}
+.ol-qr{
+  display:flex;flex-direction:column;align-items:center;gap:12px;
+  padding:6px 0 4px;text-align:center;
+}
+.ol-qr-box{
+  width:212px;height:212px;padding:10px;border-radius:14px;
+  display:grid;place-items:center;background:#fff;color:#111;
+  border:1px solid var(--cat-line,var(--mx-line));
+  box-shadow:0 10px 26px -18px rgba(0,0,0,.45);
+}
+.ol-qr-box svg{display:block;width:100%;height:100%}
+.ol-qr-box .ol-spin{
+  border-color:rgba(15,23,42,.14);border-top-color:#333;
+}
+.ol-qr-tip{font-size:13px;line-height:1.5;color:var(--cat-title,var(--txt))}
+.ol-qr-status{
+  min-height:18px;font-size:12.5px;line-height:1.4;
+  color:var(--cat-sub,var(--txt-2));
+}
+.ol-qr-status.ok{color:var(--cat-ok,var(--ok-ink))}
+.ol-qr-status.err{color:var(--cat-danger,var(--danger-ink))}
+.ol-qr-status.scanned{color:var(--cat-accent,var(--accent-ink))}
+/* 在音乐页（body.catalog-route）打开弹窗时，components.css 里
+   body.catalog-route #modalRoot .modal.mx-modal .btn 的特异性高于这里的类选择器，
+   会把这些自定义按钮盖成普通胶囊；补一条同前缀的高优先级选择器。 */
+.ol-qr-modal .ol-qr-refresh,
+body.catalog-route #modalRoot .modal.mx-modal.ol-qr-modal .btn.ol-qr-refresh{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:34px;padding:0 16px;border-radius:999px;
+  font-size:13px;font-weight:600;white-space:nowrap;
+  color:var(--cat-accent,var(--accent-ink));
+  background:var(--cat-accent-soft,rgba(34,211,238,.1));
+  border:1px solid var(--cat-accent-line,var(--mx-line-strong));
+  transition:filter .16s var(--ease),background .16s var(--ease);
+}
+.ol-qr-modal .ol-qr-refresh:hover,
+body.catalog-route #modalRoot .modal.mx-modal.ol-qr-modal .btn.ol-qr-refresh:hover{filter:brightness(1.06)}
+
+/* ── 在线音乐设置弹窗 ── */
+.modal.mx-modal.ol-settings-modal{width:min(460px,100%)}
+.ol-settings{display:flex;flex-direction:column;gap:16px;padding-bottom:2px}
+.ol-set-sec h4{
+  margin:0 0 8px;font-size:12px;font-weight:600;letter-spacing:.02em;
+  color:var(--cat-sub,var(--txt-2));
+}
+.ol-set-acct{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
+  background:var(--cat-tip-bg,var(--panel-2));
+  border:1px solid var(--cat-line,var(--mx-line));
+}
+.ol-set-av{
+  flex:none;width:40px;height:40px;border-radius:50%;overflow:hidden;
+  display:grid;place-items:center;
+  background:var(--cat-accent-soft,rgba(34,211,238,.1));color:var(--cat-accent,var(--cyan));
+  border:1px solid var(--cat-line,var(--mx-line));
+}
+.ol-set-av .i{width:20px;height:20px}
+.ol-set-av.has-photo{background:var(--cat-chip-bg,var(--panel-2))}
+.ol-set-av img{display:block;width:100%;height:100%;object-fit:cover}
+.ol-set-acct-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ol-set-acct-txt b{
+  font-size:14px;font-weight:600;line-height:1.35;color:var(--cat-title,var(--txt));
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ol-set-acct-txt small{font-size:11.5px;line-height:1.45;color:var(--cat-sub,var(--txt-2))}
+.ol-settings-modal .ol-btn-danger,
+body.catalog-route #modalRoot .modal.mx-modal.ol-settings-modal .btn.ol-btn-danger{
+  flex:none;height:32px;padding:0 12px;border-radius:999px;
+  font-size:12.5px;font-weight:600;white-space:nowrap;
+  color:var(--cat-danger,var(--danger-ink));
+  background:transparent;
+  border:1px solid var(--cat-danger-line,var(--mx-line-strong));
+  transition:background .16s var(--ease);
+}
+.ol-settings-modal .ol-btn-danger:hover,
+body.catalog-route #modalRoot .modal.mx-modal.ol-settings-modal .btn.ol-btn-danger:hover{
+  background:var(--cat-danger-soft,rgba(255,110,130,.08));
+}
+.ol-settings-modal .ol-btn-login,
+body.catalog-route #modalRoot .modal.mx-modal.ol-settings-modal .btn.ol-btn-login{
+  flex:none;height:32px;padding:0 14px;border-radius:999px;
+  font-size:12.5px;font-weight:600;white-space:nowrap;
+  color:var(--cat-on-accent,#04070d);background:var(--cat-accent,var(--cyan));
+  border:1px solid transparent;
+  transition:filter .16s var(--ease);
+}
+.ol-settings-modal .ol-btn-login:hover,
+body.catalog-route #modalRoot .modal.mx-modal.ol-settings-modal .btn.ol-btn-login:hover{filter:brightness(1.06)}
+
+.ol-q-list{
+  display:flex;flex-direction:column;overflow:hidden;border-radius:12px;
+  background:var(--cat-chip-bg,var(--panel-2));
+  border:1px solid var(--cat-line,var(--mx-line));
+}
+.ol-q-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;min-height:50px;padding:8px 12px;text-align:left;
+  color:var(--cat-title,var(--txt));
+  border-bottom:1px solid var(--cat-line,var(--mx-line));
+  transition:background .16s var(--ease);
+}
+.ol-q-row:last-child{border-bottom:0}
+.ol-q-row:hover{background:var(--cat-hover,var(--panel-3))}
+.ol-q-row:focus-visible{outline:2px solid var(--cat-accent-line,var(--mx-line-strong));outline-offset:-2px}
+.ol-q-txt{display:flex;align-items:baseline;gap:8px;min-width:0}
+.ol-q-txt b{font-size:13.5px;font-weight:600;line-height:1.4;color:inherit}
+.ol-q-txt small{font-size:11.5px;line-height:1.4;color:var(--cat-sub,var(--txt-2));font-variant-numeric:tabular-nums}
+.ol-q-row.on .ol-q-txt b{color:var(--cat-accent,var(--accent-ink))}
+.ol-radio{
+  flex:none;width:20px;height:20px;border-radius:50%;
+  display:grid;place-items:center;
+  border:1.5px solid var(--cat-line-2,var(--mx-line-strong));
+  transition:border-color .16s var(--ease);
+}
+.ol-q-row.on .ol-radio{border-color:var(--cat-accent,var(--accent-ink))}
+.ol-radio i{display:block;width:10px;height:10px;border-radius:50%;background:var(--cat-accent,var(--accent-ink))}
+.ol-set-note{
+  margin:8px 0 0;font-size:11.5px;line-height:1.65;
+  color:var(--cat-sub,var(--txt-2));
+}
+
+/* ── 全屏播放页：在线曲目（试听标签 / 非资源库曲目去掉收藏与更多）── */
+.sh-trial{
+  display:inline-flex;align-items:center;height:18px;padding:0 7px;flex:none;
+  margin-left:8px;border-radius:99px;vertical-align:middle;
+  font-size:10px;font-weight:600;letter-spacing:.02em;
+  color:#f8cf8a;background:rgba(245,158,11,.15);border:1px solid rgba(245,158,11,.34);
+}
+html.fm-light .sheet .sh-trial{
+  color:#f8cf8a;background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.34);
+}
+
+/* ── 手机端 ── */
+@media (max-width:760px){
+  .music-mode-switch{padding:2px}
+  body.catalog-route #view .music-mode-switch .chip.music-mode-chip{height:26px;padding:0 12px;font-size:12px}
+  .online-head{flex-wrap:wrap}
+  .online-dock{gap:8px;padding-bottom:10px}
+  .ol-subtab{height:26px;padding:0 13px;font-size:12.5px}
+  .ol-account{flex:1 1 0;justify-content:flex-end}
+  .ol-acct-av{width:26px;height:26px}
+  .ol-acct-btn{height:26px;padding:0 10px}
+  .ol-acct-tip{max-width:140px}
+
+  .ol-discover{gap:12px}
+  .ol-sec{padding:12px;border-radius:14px}
+  .ol-sec-head{margin-bottom:10px}
+  .ol-sec-title b{font-size:15px}
+
+  /* 货架：手机横滑，不显示滚动条 */
+  .ol-shelf{
+    display:flex;gap:10px;padding:2px 2px 4px;
+    overflow-x:auto;overflow-y:hidden;
+    scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;
+    scrollbar-width:none;
+  }
+  .ol-shelf::-webkit-scrollbar{display:none}
+  .ol-shelf.newsong .ol-shelf-card{flex:0 0 112px;width:112px}
+  .ol-shelf.hot .ol-shelf-card{flex:0 0 124px;width:124px}
+  .ol-shelf-card{scroll-snap-align:start}
+  .ol-shelf-name{font-size:12.5px}
+  .ol-shelf-sub{font-size:10.5px}
+
+  .ol-pl-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px}
+  .ol-pl-name{font-size:12.5px}
+  .ol-pl-count{font-size:10.5px}
+  .ol-pl-play{width:28px;height:28px;right:6px;bottom:6px}
+  .ol-pl-play .i{width:12px;height:12px}
+
+  .ol-pl-hero{flex-direction:column;align-items:center;gap:12px;padding:14px;text-align:center}
+  .ol-hero-cover{width:132px;height:132px;font-size:26px}
+  .ol-pl-info{align-items:center;width:100%}
+  .ol-pl-title{font-size:17px}
+  .ol-pl-actions{justify-content:center;margin-top:2px}
+  body.catalog-route #view .btn.ol-playall{height:36px;padding:0 16px;font-size:13px}
+
+  .ol-row{gap:10px;padding:8px 10px 8px 14px;border-radius:13px}
+  .ol-cover{width:44px;height:44px;border-radius:10px}
+  .ol-name{font-size:14px}
+  .ol-sub{font-size:11.5px}
+  .ol-dur{font-size:11px}
+
+  .ol-search-box{height:44px}
+  .ol-search-input{font-size:13.5px}
+  .ol-chip{height:28px;padding:0 11px;font-size:12px}
+  .ol-qr-box{width:196px;height:196px}
+  .ol-q-row{min-height:48px}
+
+  .sheet.is-music .sheet-actions{justify-content:center;gap:28px}
+  .sh-trial{margin-left:0}
+}

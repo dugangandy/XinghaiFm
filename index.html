@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="css/mobile.css?v=0">
 <link rel="stylesheet" href="css/me.css?v=0">
 <link rel="stylesheet" href="css/radio.css?v=0">
+<link rel="stylesheet" href="css/online.css?v=0">
 </head>
 <body>
 
@@ -33,6 +34,8 @@
   <symbol id="i-fwd" viewBox="0 0 38 38" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M32.23 25.17A14.6 14.6 0 1 1 26.3 6.36"/><path d="M22.2 8.6 29.1 8.0 26.2 1.7"/><text x="19" y="23.9" font-size="13.6" font-weight="700" font-family="Arial,Helvetica,sans-serif" text-anchor="middle" fill="currentColor" stroke="none">15S</text></symbol>
   <symbol id="i-fwd30" viewBox="0 0 38 38" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M32.23 25.17A14.6 14.6 0 1 1 26.3 6.36"/><path d="M22.2 8.6 29.1 8.0 26.2 1.7"/><text x="19" y="23.9" font-size="13.6" font-weight="700" font-family="Arial,Helvetica,sans-serif" text-anchor="middle" fill="currentColor" stroke="none">30S</text></symbol>
   <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="m16 16 4 4"/></symbol>
+  <!-- 在线音乐搜索框右侧的提交按钮 -->
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 3.4 10.4 13.6"/><path d="M20.6 3.4 14.2 20.6l-3.8-7-7-3.8z"/></symbol>
   <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 20s-7.5-4.6-7.5-9.6A4.4 4.4 0 0 1 12 7.5a4.4 4.4 0 0 1 7.5 2.9C19.5 15.4 12 20 12 20Z"/></symbol>
   <symbol id="i-heart-fill" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-9.6A4.4 4.4 0 0 1 12 7.5a4.4 4.4 0 0 1 7.5 2.9C19.5 15.4 12 20 12 20Z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="18.5" cy="12" r="1.7" fill="currentColor"/></symbol>
@@ -469,7 +472,7 @@
 
     <div class="sheet-meta">
       <h2 id="shTitle">—</h2>
-      <p id="shSub"><span id="shSubText">—</span><span class="fav-tag" id="shFavTag" hidden>已收藏</span></p>
+      <p id="shSub"><span id="shSubText">—</span><span class="fav-tag" id="shFavTag" hidden>已收藏</span><span class="sh-trial" id="shTrialTag" hidden>试听</span></p>
     </div>
 
     <!-- 移动端操作行：下载 / 倍速 / 播放模式 / 收藏 / 更多（桌面端仍用下面的 .sheet-extra） -->
@@ -587,6 +590,7 @@
 <script src="js/native-audio.js?v=0"></script>
 <script src="js/hls.js?v=0"></script>
 <script src="js/ytradio.js?v=0"></script>
+<script src="js/online.js?v=0"></script>
 <script src="js/player.js?v=0"></script>
 <script src="js/radiopage.js?v=0"></script>
 <script src="js/stats.js?v=0"></script>

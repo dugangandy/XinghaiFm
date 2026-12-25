@@ -84,7 +84,7 @@
       volNum: $('volNum'), vVolNum: $('vVolNum'), btnLogout: $('btnLogout'),
       sheet: $('sheet'), sheetArt: $('sheetArt'), sheetArtImg: $('sheetArtImg'), btnCollapse: $('btnCollapse'),
       sheetCover: $('sheetCover'), sheetDisc: $('sheetDisc'), shTitle: $('shTitle'), shSub: $('shSub'),
-      shSubText: $('shSubText'), shFavTag: $('shFavTag'),
+      shSubText: $('shSubText'), shFavTag: $('shFavTag'), shTrialTag: $('shTrialTag'),
       shCur: $('shCur'), shDur: $('shDur'), shScrub: $('shScrub'), shTip: $('shTip'),
       shPlay: $('shPlay'), shPrev: $('shPrev'), shNext: $('shNext'), shBack: $('shBack'), shFwd: $('shFwd'),
       shRate: $('shRate'), shSleep: $('shSleep'), shLoop: $('shLoop'), shFav: $('shFav'),
@@ -1622,7 +1622,7 @@
     if (state.view === 'home' && !state.q) {
       /* 首页不再看活动库是否为空：完全没有任何资源库才走欢迎页，其余交给 viewHome 显示来源区块 / 占位 */
       if (!(FM.fs.libs() || []).length) { v.classList.remove('dl-view'); renderWelcome(); return; }
-    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio') {
+    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio' && state.view !== 'music') {
       v.classList.remove('dl-view'); renderWelcome(); return;
     }
     v.classList.toggle('dl-view', state.view === 'dlMore' || state.view === 'dlRemove');
@@ -2520,8 +2520,12 @@
       });
     }
 
+    const music = [
+      { key: 'online', label: '在线音乐设置', icon: 'music', sub: '网易云账号 / 播放音质', onClick: openOnlineSettings }
+    ];
     return [
       { id: 'general', title: '通用', items: general },
+      { id: 'music', title: '音乐', items: music },
       { id: 'resource', title: '资源管理', items: resource },
       { id: 'maintenance', title: '维护', items: maintenance },
       { id: 'other', title: '关于', items: other },
@@ -3043,11 +3047,834 @@
     return wrap;
   }
 
+  /* ── 在线音乐（网易云）：音乐 Tab 的「在线音乐」模式 ─────────────────
+     管理员扫码登录一次，Cookie 存在服务端，全站用户共用（见 js/online.js / tools/netease.js）。
+     页面参考 jianyin：发现（今日推荐 / 热歌推荐 / 推荐歌单 + 歌单详情）、搜索（胶囊输入框 +
+     实时搜索 + 历史/推荐 chips + 结果行）、扫码登录、退出确认、音乐设置。 */
+  const onlineState = {
+    wrap: null,             /* 当前在线视图根节点：首次绘制时还没挂进 #view，不能靠 querySelector 找 */
+    tab: 'discover',        /* discover | search */
+    status: null,
+    statusAt: 0,
+    statusLoading: false,
+    home: null,
+    homeAt: 0,
+    homeLoading: false,
+    homeError: '',
+    searchInput: '',
+    searchQ: '',
+    searchItems: [],
+    searchTotal: 0,
+    searchLoading: false,
+    searchError: '',
+    searchSeq: 0,
+    searchTimer: 0,
+    playlistId: '',
+    playlist: null,
+    playlistLoading: false,
+    playlistError: '',
+    playlistSeq: 0
+  };
+
+  function musicMode() {
+    return FM.store.read('music.mode', 'local') === 'online' ? 'online' : 'local';
+  }
+  function musicModeChips(active) {
+    function btn(mode, label) {
+      const on = active === mode;
+      return '<button type="button" class="chip music-mode-chip' + (on ? ' on' : '') + '" data-act="music-mode" data-id="' + mode + '"' +
+        ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+    }
+    return '<div class="music-mode-switch" role="tablist" aria-label="音乐来源">' +
+      btn('local', '本地音乐') + btn('online', '在线音乐') + '</div>';
+  }
+  function setMusicMode(mode) {
+    const m = mode === 'online' ? 'online' : 'local';
+    FM.store.write('music.mode', m);
+    FM.store.touch('music.mode');
+    renderMain();
+    if (refs.view) refs.view.scrollTop = 0;
+  }
+
+  /* 管理员判定：桌面本地单机固定视为管理员；网页 / APK / 桌面远程看服务端角色 */
+  function onlineCanManage() {
+    if (FM.fs.desktop && !FM.fs.remote) return true;
+    return !!FM.fs.isAdmin;
+  }
+
+  function onlineFmtCount(n) {
+    n = Number(n) || 0;
+    if (n >= 100000000) return (n / 100000000).toFixed(1).replace(/\.0$/, '') + '亿';
+    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
+    return String(n);
+  }
+  function onlineFmtDur(ms) {
+    const s = Math.round((Number(ms) || 0) / 1000);
+    return s > 0 ? fmtT(s) : '';
+  }
+  function onlineSeed(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+    return h;
+  }
+  function onlineCoverHtml(item, cls) {
+    const pic = (item && (item.pic || item.image)) || '';
+    const name = (item && (item.name || item.title)) || '音';
+    if (pic) {
+      return '<span class="' + cls + ' has-photo"><img loading="lazy" decoding="async" src="' + esc(pic) + '" alt=""></span>';
+    }
+    const c = U.coverColors(onlineSeed(name));
+    return '<span class="' + cls + '" style="--c1:' + c[0] + ';--c2:' + c[1] + '">' + esc(U.initials(name, true)) + '</span>';
+  }
+
+  function onlineRowHtml(item, idx, listKey) {
+    const name = String(item.name || '');
+    const artists = (item.artist || []).join(' / ');
+    const sub = [artists, String(item.album || '')].filter(Boolean).join(' · ');
+    return '<button type="button" class="ol-row" data-ol-row="' + listKey + '" data-ol-idx="' + idx + '" data-ol-id="music:netease:' + esc(String(item.id)) + '">' +
+      '<span class="ol-row-bar" aria-hidden="true"></span>' +
+      onlineCoverHtml(item, 'ol-cover') +
+      '<span class="ol-meta">' +
+        '<span class="ol-title-line"><span class="ol-name" title="' + esc(name) + '">' + esc(name) + '</span>' +
+          '<span class="ol-badge src">网易云</span><span class="ol-badge trial ol-trial" hidden>试听</span></span>' +
+        '<span class="ol-sub" title="' + esc(sub) + '">' + esc(sub || '未知歌手') + '</span>' +
+      '</span>' +
+      (item.duration ? '<span class="ol-dur tnum">' + onlineFmtDur(item.duration) + '</span>' : '') +
+    '</button>';
+  }
+
+  function onlineSecHead(title, iconName, actionHtml) {
+    return '<div class="ol-sec-head"><span class="ol-sec-title">' + icon(iconName || 'music') + '<b>' + esc(title) + '</b></span>' +
+      (actionHtml || '') + '</div>';
+  }
+  function onlineSecBody(key, list, bodyHtml, emptyText) {
+    if (Array.isArray(list) && list.length) return bodyHtml;
+    const failed = onlineState.home && Array.isArray(onlineState.home.failed) ? onlineState.home.failed : [];
+    if (failed.indexOf(key) >= 0) return '<div class="ol-sec-empty err">加载失败</div>';
+    return '<div class="ol-sec-empty">' + esc(emptyText) + '</div>';
+  }
+  function onlineShelfHtml(list, listKey, sizeCls) {
+    return '<div class="ol-shelf ' + sizeCls + '">' + list.map(function (item, i) {
+      const artists = (item.artist || []).join(' / ');
+      return '<button type="button" class="ol-shelf-card ' + sizeCls + '" data-ol-play="' + listKey + '" data-ol-idx="' + i + '" title="' + esc(item.name) + '">' +
+        onlineCoverHtml(item, 'ol-shelf-cover') +
+        '<span class="ol-shelf-shade" aria-hidden="true"></span>' +
+        '<span class="ol-shelf-meta"><span class="ol-shelf-name">' + esc(item.name) + '</span>' +
+        '<span class="ol-shelf-sub">' + esc(artists || item.album || '') + '</span></span>' +
+      '</button>';
+    }).join('') + '</div>';
+  }
+  function onlinePlaylistCardHtml(pl) {
+    return '<button type="button" class="ol-pl-card" data-ol-playlist="' + esc(String(pl.id)) + '" title="' + esc(pl.name) + '">' +
+      '<span class="ol-pl-cover-wrap">' + onlineCoverHtml(pl, 'ol-pl-cover') +
+        '<span class="ol-pl-play" aria-hidden="true">' + icon('play') + '</span></span>' +
+      '<span class="ol-pl-name">' + esc(pl.name) + '</span>' +
+      '<span class="ol-pl-count">' + esc(onlineFmtCount(pl.playCount)) + ' 播放</span>' +
+    '</button>';
+  }
+
+  function onlineDiscoverHtml() {
+    const H = onlineState.home;
+    if (onlineState.homeLoading && !H) {
+      return '<div class="ol-state"><i class="ol-spin" aria-hidden="true"></i><span>正在加载推荐内容…</span></div>';
+    }
+    if (onlineState.homeError && !H) {
+      return '<div class="ol-state err"><span>加载失败：' + esc(onlineState.homeError) + '</span>' +
+        '<button type="button" class="btn ol-retry" data-ol-retry="home">重试</button></div>';
+    }
+    if (!H) return '<div class="ol-state"><i class="ol-spin" aria-hidden="true"></i><span>正在加载推荐内容…</span></div>';
+    let html = '<div class="ol-discover">' +
+      '<div class="ol-discover-top">' +
+        '<div class="ol-discover-tip">' + icon('music') + '<span>网易云音乐推荐 · 点封面即可播放</span></div>' +
+        '<button type="button" class="btn ol-refresh-btn' + (onlineState.homeLoading ? ' is-busy' : '') + '" data-ol-refresh="1"' + (onlineState.homeLoading ? ' disabled' : '') + '>' +
+          icon('refresh') + '<span>' + (onlineState.homeLoading ? '刷新中…' : '刷新') + '</span></button>' +
+      '</div>';
+    html += '<section class="ol-sec">' + onlineSecHead('今日推荐', 'music') +
+      onlineSecBody('newsong', H.newsong, onlineShelfHtml(H.newsong || [], 'newsong', 'newsong'), '暂无今日推荐') + '</section>';
+    html += '<section class="ol-sec">' + onlineSecHead('热歌推荐', 'chart') +
+      onlineSecBody('hotSongs', H.hotSongs, onlineShelfHtml(H.hotSongs || [], 'hot', 'hot'), '暂无热歌推荐') + '</section>';
+    html += '<section class="ol-sec">' + onlineSecHead('推荐歌单', 'playlist') +
+      onlineSecBody('playlists', H.playlists,
+        '<div class="ol-pl-grid">' + (H.playlists || []).map(onlinePlaylistCardHtml).join('') + '</div>',
+        '暂无推荐歌单') + '</section>';
+    html += '</div>';
+    return html;
+  }
+
+  function onlinePlaylistDetailHtml() {
+    if (onlineState.playlistLoading && !onlineState.playlist) {
+      return '<div class="ol-detail"><button type="button" class="link-btn ol-back" data-ol-back="1">← 返回</button>' +
+        '<div class="ol-state"><i class="ol-spin" aria-hidden="true"></i><span>正在加载歌单…</span></div></div>';
+    }
+    if (onlineState.playlistError && !onlineState.playlist) {
+      return '<div class="ol-detail"><button type="button" class="link-btn ol-back" data-ol-back="1">← 返回</button>' +
+        '<div class="ol-state err"><span>加载失败：' + esc(onlineState.playlistError) + '</span>' +
+        '<button type="button" class="btn ol-retry" data-ol-retry="playlist">重试</button></div></div>';
+    }
+    const pl = onlineState.playlist;
+    if (!pl) {
+      return '<div class="ol-detail"><button type="button" class="link-btn ol-back" data-ol-back="1">← 返回</button>' +
+        '<div class="ol-state"><i class="ol-spin" aria-hidden="true"></i><span>正在加载歌单…</span></div></div>';
+    }
+    const tracks = pl.tracks || [];
+    return '<div class="ol-detail">' +
+      '<button type="button" class="link-btn ol-back" data-ol-back="1">← 返回</button>' +
+      '<div class="ol-pl-hero">' + onlineCoverHtml(pl, 'ol-hero-cover') +
+        '<div class="ol-pl-info">' +
+          '<div class="ol-kicker">歌单</div>' +
+          '<h2 class="ol-pl-title" title="' + esc(pl.name) + '">' + esc(pl.name) + '</h2>' +
+          '<div class="ol-pl-meta">' + tracks.length + ' 首歌曲 · ' + esc(onlineFmtCount(pl.playCount)) + ' 播放</div>' +
+          '<div class="ol-pl-actions"><button type="button" class="btn btn-primary ol-playall" data-ol-playall="1"' + (tracks.length ? '' : ' disabled') + '>' + icon('play') + '<span>播放全部</span></button></div>' +
+        '</div>' +
+      '</div>' +
+      (tracks.length
+        ? '<div class="ol-list ol-detail-list">' + tracks.map(function (it, i) { return onlineRowHtml(it, i, 'playlist'); }).join('') + '</div>'
+        : '<div class="ol-state"><span>这个歌单里还没有歌曲</span></div>') +
+    '</div>';
+  }
+
+  function onlineHistoryHtml() {
+    const hist = FM.online.history();
+    const recs = FM.online.RECOMMEND_WORDS || [];
+    let html = '<div class="ol-suggest">';
+    if (hist.length) {
+      html += '<div class="ol-sug-head"><b>搜索历史</b><button type="button" class="link-btn" data-ol-clear-history="1">清空</button></div>' +
+        '<div class="ol-chips">' + hist.map(function (w) {
+          return '<button type="button" class="ol-chip" data-ol-word="' + esc(w) + '">' + esc(w) + '</button>';
+        }).join('') + '</div>';
+    }
+    html += '<div class="ol-sug-head"><b>推荐搜索</b></div>' +
+      '<div class="ol-chips">' + recs.map(function (w) {
+        return '<button type="button" class="ol-chip" data-ol-word="' + esc(w) + '">' + esc(w) + '</button>';
+      }).join('') + '</div>';
+    html += '</div>';
+    return html;
+  }
+
+  function onlineSearchResultsHtml() {
+    if (!onlineState.searchQ) return onlineHistoryHtml();
+    if (onlineState.searchLoading && !onlineState.searchItems.length) {
+      return '<div class="ol-state"><i class="ol-spin" aria-hidden="true"></i><span>正在搜索…</span></div>';
+    }
+    if (onlineState.searchError) {
+      return '<div class="ol-state err"><span>搜索失败：' + esc(onlineState.searchError) + '</span>' +
+        '<button type="button" class="btn ol-retry" data-ol-retry="search">重试</button></div>';
+    }
+    if (!onlineState.searchItems.length) {
+      return '<div class="ol-state"><span>没有找到相关歌曲，换个关键词试试</span></div>';
+    }
+    const total = Number(onlineState.searchTotal) || onlineState.searchItems.length;
+    return '<div class="ol-result-head">找到约 ' + esc(onlineFmtCount(total)) + ' 首歌曲' +
+      (onlineState.searchLoading ? ' · 搜索中…' : '') + '</div>' +
+      '<div class="ol-list">' + onlineState.searchItems.map(function (it, i) { return onlineRowHtml(it, i, 'search'); }).join('') + '</div>';
+  }
+
+  function onlineSearchPageHtml() {
+    return '<div class="ol-search-page">' +
+      '<div class="ol-search-box">' +
+        '<span class="ol-search-ic" aria-hidden="true">' + icon('search') + '</span>' +
+        '<input class="ol-search-input" data-ol-search-input type="text" placeholder="搜索音乐/歌手" autocomplete="off" spellcheck="false" value="' + esc(onlineState.searchInput) + '">' +
+        '<button type="button" class="ol-search-send" data-ol-send="1" title="搜索" aria-label="搜索">' + icon('send') + '</button>' +
+      '</div>' +
+      '<div class="ol-search-results" data-ol-results>' + onlineSearchResultsHtml() + '</div>' +
+    '</div>';
+  }
+
+  /* 在线视图根节点：只在「音乐 Tab + 在线模式」下有效；viewOnlineMusic 创建时就写入，
+     首次渲染（还没 append 进 #view）也能直接操作自己的 DOM */
+  function onlineRoot() {
+    if (state.view !== 'music' || musicMode() !== 'online') return null;
+    return onlineState.wrap;
+  }
+
+  function onlineRenderTabs() {
+    const wrap = onlineRoot();
+    if (!wrap) return;
+    U.$$('[data-online-tab]', wrap).forEach(function (b) {
+      const on = b.dataset.onlineTab === onlineState.tab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function onlineRenderAccount() {
+    const wrap = onlineRoot();
+    if (!wrap) return;
+    const el = wrap.querySelector('[data-oa]');
+    if (!el) return;
+    const st = onlineState.status;
+    const admin = onlineCanManage();
+    let html = '';
+    if (!st) {
+      html = '<span class="ol-acct-txt muted">正在读取账号…</span>';
+    } else if (st.loggedIn) {
+      const av = st.avatar
+        ? '<span class="ol-acct-av has-photo"><img src="' + esc(st.avatar) + '" alt=""></span>'
+        : '<span class="ol-acct-av">' + icon('music') + '</span>';
+      html = av + '<span class="ol-acct-txt">已登录：<b>' + esc(st.nickname || '网易云用户') + '</b>' +
+        (Number(st.vipType) > 0 ? '<span class="ol-vip">VIP</span>' : '') + '</span>' +
+        (admin ? '<button type="button" class="ol-acct-btn" data-ol-logout="1">退出</button>' : '');
+    } else {
+      html = '<span class="ol-acct-txt muted">未登录（部分歌曲不可听）</span>' +
+        (admin ? '<button type="button" class="ol-acct-btn primary" data-ol-qr="1">扫码登录</button>'
+          : '<span class="ol-acct-tip">等管理员登录网易云后可用更多</span>');
+    }
+    el.innerHTML = html;
+  }
+
+  function onlinePaintResults() {
+    const root = onlineRoot();
+    const host = root && root.querySelector('[data-ol-results]');
+    if (!host) return;
+    host.innerHTML = onlineSearchResultsHtml();
+    syncOnlineRows(host);
+  }
+
+  function onlineRenderBody(force) {
+    const wrap = onlineRoot();
+    if (!wrap) return;
+    const body = wrap.querySelector('[data-obody]');
+    if (!body) return;
+    if (onlineState.tab === 'search') {
+      const hasPage = !!body.querySelector('.ol-search-page');
+      if (!hasPage || force) body.innerHTML = onlineSearchPageHtml();
+      else onlinePaintResults();
+      const inp = body.querySelector('[data-ol-search-input]');
+      if (inp && document.activeElement !== inp) inp.value = onlineState.searchInput;
+      syncOnlineRows(body);
+      return;
+    }
+    if (onlineState.playlistId) body.innerHTML = onlinePlaylistDetailHtml();
+    else body.innerHTML = onlineDiscoverHtml();
+    syncOnlineRows(body);
+  }
+
+  function onlinePaintAll(forceBody) {
+    onlineRenderTabs();
+    onlineRenderAccount();
+    onlineRenderBody(forceBody);
+  }
+
+  let onlineStatusSeq = 0;
+  let onlineStatusInflight = null;
+  async function onlineLoadStatus(force) {
+    const now = Date.now();
+    if (!force && onlineState.status && now - onlineState.statusAt < 30 * 1000) return onlineState.status;
+    if (onlineStatusInflight) {
+      if (!force) return onlineStatusInflight;
+      /* 强制刷新（扫码成功 / 退出后）：等在途的那次结束再重新拉一遍，
+         别把登录前发出的旧结果当成最新状态写回去；期间又有新请求就继续等 */
+      try { await onlineStatusInflight; } catch (e) {}
+      if (onlineStatusInflight) return onlineLoadStatus(force);
+    }
+    const my = ++onlineStatusSeq;
+    onlineState.statusLoading = true;
+    onlineRenderAccount();
+    const p = (async function () {
+      try {
+        const st = await FM.online.status();
+        if (my !== onlineStatusSeq) return onlineState.status;
+        onlineState.status = st || { loggedIn: false, nickname: '', avatar: '', vipType: 0 };
+        onlineState.statusAt = Date.now();
+      } catch (e) {
+        if (my !== onlineStatusSeq) return onlineState.status;
+        if (!onlineState.status) {
+          onlineState.status = { loggedIn: false, nickname: '', avatar: '', vipType: 0, error: (e && e.message) || '' };
+        }
+      } finally {
+        if (my === onlineStatusSeq) {
+          onlineState.statusLoading = false;
+          onlineStatusInflight = null;
+          onlineRenderAccount();
+        }
+      }
+      return onlineState.status;
+    })();
+    onlineStatusInflight = p;
+    return p;
+  }
+
+  async function onlineLoadHome(force) {
+    if (onlineState.homeLoading) return;
+    if (!force && onlineState.home && Date.now() - onlineState.homeAt < 60 * 1000) return;
+    onlineState.homeLoading = true;
+    onlineState.homeError = '';
+    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId) onlineRenderBody(true);
+    try {
+      const H = await FM.online.home({ refresh: !!force });
+      onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], failed: [] };
+      onlineState.homeAt = Date.now();
+    } catch (e) {
+      const msg = (e && e.message) || '网络异常';
+      onlineState.homeError = msg;
+      if (onlineState.home) toast('刷新推荐失败：' + msg, 'warn');
+    } finally {
+      onlineState.homeLoading = false;
+      if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId) onlineRenderBody(true);
+    }
+  }
+
+  async function onlineLoadPlaylist(pid, force) {
+    const id = String(pid || '');
+    if (!id) return;
+    if (onlineState.playlistLoading && onlineState.playlistId === id && !force) return;
+    onlineState.playlistId = id;
+    onlineState.playlistLoading = true;
+    onlineState.playlistError = '';
+    if (!force) onlineState.playlist = null;
+    const seq = ++onlineState.playlistSeq;
+    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover') onlineRenderBody(true);
+    if (refs.view) refs.view.scrollTop = 0;
+    try {
+      const pl = await FM.online.playlist(id);
+      if (seq !== onlineState.playlistSeq) return;
+      onlineState.playlist = pl;
+    } catch (e) {
+      if (seq !== onlineState.playlistSeq) return;
+      onlineState.playlistError = (e && e.message) || '网络异常';
+    } finally {
+      if (seq === onlineState.playlistSeq) {
+        onlineState.playlistLoading = false;
+        if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && onlineState.playlistId === id) {
+          onlineRenderBody(true);
+        }
+      }
+    }
+  }
+
+  async function onlineDoSearch(q, opts) {
+    const o = opts || {};
+    const kw = String(q || '').trim();
+    if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+    onlineState.searchInput = kw;
+    /* 防抖触发的实时搜索不回写输入框：否则用户刚敲的空格会被 trim 掉，没法输入「歌手 歌名」 */
+    if (!o.typing) {
+      const inp = refs.view && refs.view.querySelector('.online-view [data-ol-search-input]');
+      if (inp && inp.value !== kw) inp.value = kw;
+    }
+    if (!kw) {
+      onlineState.searchQ = '';
+      onlineState.searchItems = [];
+      onlineState.searchTotal = 0;
+      onlineState.searchError = '';
+      onlineState.searchLoading = false;
+      onlineState.searchSeq++;
+      onlinePaintResults();
+      return;
+    }
+    if (o.history) FM.online.pushHistory(kw);
+    const seq = ++onlineState.searchSeq;
+    onlineState.searchQ = kw;
+    onlineState.searchLoading = true;
+    onlineState.searchError = '';
+    onlineState.searchItems = [];
+    onlineState.searchTotal = 0;
+    onlinePaintResults();
+    try {
+      const r = await FM.online.search(kw, { page: 1, limit: 50 });
+      if (seq !== onlineState.searchSeq) return;
+      onlineState.searchItems = (r && r.items) || [];
+      onlineState.searchTotal = Number((r && r.total) || 0) || onlineState.searchItems.length;
+    } catch (e) {
+      if (seq !== onlineState.searchSeq) return;
+      onlineState.searchError = (e && e.message) || '网络异常';
+      onlineState.searchItems = [];
+    } finally {
+      if (seq === onlineState.searchSeq) {
+        onlineState.searchLoading = false;
+        if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'search') onlinePaintResults();
+      }
+    }
+  }
+
+  function onlineScheduleSearch() {
+    if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+    const kw = String(onlineState.searchInput || '').trim();
+    if (!kw) {
+      onlineState.searchQ = '';
+      onlineState.searchItems = [];
+      onlineState.searchTotal = 0;
+      onlineState.searchError = '';
+      onlineState.searchLoading = false;
+      onlineState.searchSeq++;
+      onlinePaintResults();
+      return;
+    }
+    onlineState.searchTimer = setTimeout(function () {
+      onlineState.searchTimer = 0;
+      onlineDoSearch(onlineState.searchInput, { history: false, typing: true });
+    }, 350);
+  }
+
+  function playOnlineItems(items, idx) {
+    const list = (items || []).map(function (it) { return FM.online.buildTrack(it); }).filter(function (t) { return t.mid; });
+    if (!list.length) return;
+    const i = Math.max(0, Math.min(list.length - 1, Number(idx) || 0));
+    const want = list[i];
+    /* 只有「当前曲目 + 音频确实挂的是这首歌的直链（且没出错）」才当暂停/继续切换；
+       上一次取链失败时 media.src 可能还是上一首的地址，不能误判成同曲在播 */
+    const cur = P.current;
+    const curUrl = (cur && (cur.directUrl || (cur.urls && cur.urls[0]))) || '';
+    const same = !!(cur && cur.music && want.mid && cur.mid === want.mid && P.media && P.media.src &&
+      curUrl && P.media.src === curUrl && !P.media.error);
+    if (same) { P.toggle(); return; }
+    P.setQueue(list, i, { autoplay: true });
+    if (isPhone()) openSheet();
+    syncOnlineRows(refs.view || document);
+  }
+
+  /* 在线曲目行高亮：只在在线视图内按 id 同步，不碰本地库行 */
+  function syncOnlineRows(root) {
+    const host = root || document;
+    if (!host || !host.querySelectorAll) return;
+    const rows = U.$$('[data-ol-row]', host);
+    if (!rows.length) return;
+    const cur = P.current;
+    rows.forEach(function (row) {
+      const on = !!(cur && cur.music && row.dataset.olId === cur.id);
+      row.classList.toggle('playing', on);
+      row.classList.toggle('paused', on && !P.playing);
+      const trial = row.querySelector('.ol-trial');
+      if (trial) trial.hidden = !(on && cur && cur.trial);
+      if (on) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
+    });
+  }
+
+  /* 登录态变化后（扫码成功 / 退出）：重绘账号并让发现页按新会话重新拉推荐 */
+  function onlineReloadAfterAuthChange() {
+    if (state.view !== 'music' || musicMode() !== 'online') return;
+    onlinePaintAll(false);
+    if (onlineState.tab === 'discover' && !onlineState.playlistId && !onlineState.home && !onlineState.homeLoading) {
+      onlineLoadHome(false);
+    }
+  }
+
+  function openOnlineQr() {
+    let stopped = false;
+    let timer = 0;
+    let seq = 0;
+    let key = '';
+    let done = false;
+    const body = U.el('div', { class: 'ol-qr' });
+    body.innerHTML =
+      '<div class="ol-qr-box" data-oqr-box><i class="ol-spin" aria-hidden="true"></i></div>' +
+      '<div class="ol-qr-tip">打开网易云音乐 App，扫一扫登录</div>' +
+      '<div class="ol-qr-status" data-oqr-status>正在获取二维码…</div>' +
+      '<button type="button" class="btn ol-qr-refresh" data-oqr-refresh hidden>刷新二维码</button>';
+    let m = null;
+    function stop() {
+      stopped = true;
+      if (timer) { clearTimeout(timer); timer = 0; }
+    }
+    function setStatus(text, kind) {
+      const el = body.querySelector('[data-oqr-status]');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'ol-qr-status' + (kind ? ' ' + kind : '');
+    }
+    function setRefresh(on) {
+      const b = body.querySelector('[data-oqr-refresh]');
+      if (b) b.hidden = !on;
+    }
+    function schedule(my) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { timer = 0; poll(my); }, 2000);
+    }
+    async function poll(my) {
+      if (stopped || done || my !== seq || !key) return;
+      try {
+        const r = await FM.online.qrCheck(key);
+        if (stopped || done || my !== seq) return;
+        const code = Number(r && r.code);
+        if (code === 803) {
+          done = true;
+          stop();
+          setStatus('登录成功', 'ok');
+          const nick = (r && r.nickname) || '';
+          onlineState.status = { loggedIn: true, nickname: nick, avatar: '', vipType: 0 };
+          onlineState.statusAt = Date.now();
+          onlineState.home = null;
+          onlineState.homeAt = 0;
+          if (m && m.mask.isConnected) m.close();
+          toast('已登录' + (nick ? '：' + nick : '网易云'));
+          onlineLoadStatus(true).then(onlineReloadAfterAuthChange);
+          return;
+        }
+        if (code === 800) {
+          key = '';
+          setStatus((r && r.message) || '二维码已过期，请点击刷新', 'err');
+          setRefresh(true);
+          return;
+        }
+        setStatus((r && r.message) || (code === 802 ? '已扫码，请在手机上确认' : '等待扫码'), code === 802 ? 'scanned' : '');
+        schedule(my);
+      } catch (e) {
+        if (stopped || done || my !== seq) return;
+        setStatus((e && e.message) || '查询登录状态失败', 'err');
+        schedule(my);
+      }
+    }
+    async function create() {
+      const my = ++seq;
+      key = '';
+      done = false;
+      setRefresh(false);
+      setStatus('正在获取二维码…', '');
+      const box = body.querySelector('[data-oqr-box]');
+      if (box) box.innerHTML = '<i class="ol-spin" aria-hidden="true"></i>';
+      try {
+        const r = await FM.online.qrCreate();
+        if (stopped || my !== seq) return;
+        if (!r || !r.key) throw new Error('获取网易云登录二维码失败');
+        key = String(r.key);
+        if (box) box.innerHTML = r.svg || '';
+        setStatus('等待扫码', '');
+        schedule(my);
+      } catch (e) {
+        if (stopped || my !== seq) return;
+        setStatus((e && e.message) || '获取二维码失败', 'err');
+        setRefresh(true);
+      }
+    }
+    body.addEventListener('click', function (e) {
+      if (e.target.closest('[data-oqr-refresh]')) create();
+    });
+    m = openModal({
+      title: '登录网易云音乐',
+      cls: 'ol-qr-modal',
+      body: body,
+      actions: [{ label: '关闭', cls: 'btn-ghost' }],
+      onClose: stop
+    });
+    create();
+  }
+
+  function openOnlineLogout() {
+    confirmModal({
+      title: '网易云账号',
+      message: '确定要退出网易云登录吗？',
+      icon: 'logout',
+      danger: true,
+      okText: '退出',
+      cancelText: '取消'
+    }).then(function (ok) {
+      if (!ok) return;
+      FM.online.logout().then(function () {
+        toast('已退出网易云登录');
+        onlineState.status = { loggedIn: false, nickname: '', avatar: '', vipType: 0 };
+        onlineState.statusAt = Date.now();
+        onlineState.home = null;
+        onlineState.homeAt = 0;
+        onlineReloadAfterAuthChange();
+      }).catch(function (e) {
+        toast((e && e.message) || '退出失败，请稍后重试', 'warn');
+      });
+    });
+  }
+
+  function openOnlineSettings() {
+    const body = U.el('div', { class: 'ol-settings' });
+    let m = null;
+    function paint() {
+      const st = onlineState.status;
+      const admin = onlineCanManage();
+      let acct = '';
+      if (!st) {
+        acct = '<div class="ol-set-acct"><span class="ol-set-av">' + icon('music') + '</span>' +
+          '<div class="ol-set-acct-txt"><b>' + (onlineState.statusLoading ? '正在读取账号…' : '未登录网易云') + '</b></div></div>';
+      } else if (st.loggedIn) {
+        const av = st.avatar ? '<img src="' + esc(st.avatar) + '" alt="">' : icon('music');
+        acct = '<div class="ol-set-acct"><span class="ol-set-av has-photo">' + av + '</span>' +
+          '<div class="ol-set-acct-txt"><b>' + esc(st.nickname || '网易云用户') + '</b>' +
+          '<small>' + (Number(st.vipType) > 0 ? '黑胶会员' : '已登录网易云') + (admin ? '' : ' · 由管理员维护') + '</small></div>' +
+          (admin ? '<button type="button" class="btn ol-btn-danger" data-ol-logout="1">退出登录</button>' : '') +
+          '</div>';
+      } else {
+        acct = '<div class="ol-set-acct"><span class="ol-set-av">' + icon('music') + '</span>' +
+          '<div class="ol-set-acct-txt"><b>未登录网易云</b>' +
+          '<small>' + (admin ? '扫码登录后全站用户可听 VIP / 更高音质曲目' : '需管理员登录网易云') + '</small></div>' +
+          (admin ? '<button type="button" class="btn btn-primary ol-btn-login" data-ol-qr="1">扫码登录</button>' : '') +
+          '</div>';
+      }
+      const cur = FM.online.quality();
+      const radios = FM.online.QUALITIES.map(function (q) {
+        const on = q.key === cur;
+        return '<button type="button" class="ol-q-row' + (on ? ' on' : '') + '" data-ol-quality="' + q.key + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '">' +
+          '<span class="ol-q-txt"><b>' + esc(q.label) + '</b><small>' + esc(q.sub) + '</small></span>' +
+          '<span class="ol-radio" aria-hidden="true">' + (on ? '<i></i>' : '') + '</span>' +
+        '</button>';
+      }).join('');
+      body.innerHTML =
+        '<section class="ol-set-sec"><h4>网易云账号</h4>' + acct + '</section>' +
+        '<section class="ol-set-sec"><h4>播放音质</h4>' +
+          '<div class="ol-q-list" role="radiogroup" aria-label="播放音质">' + radios + '</div>' +
+          '<p class="ol-set-note">高音质需登录网易云账号，部分歌曲可能因版权或会员限制而降级</p></section>' +
+        '<section class="ol-set-sec"><h4>说明</h4>' +
+          '<p class="ol-set-note">全站共用一个网易云登录会话，Cookie 只保存在服务端；非官方接口可能随时变化。</p></section>';
+    }
+    body.addEventListener('click', function (e) {
+      const qbtn = e.target.closest('[data-ol-quality]');
+      if (qbtn) {
+        const key = FM.online.setQuality(qbtn.dataset.olQuality);
+        paint();
+        const q = FM.online.QUALITIES.filter(function (x) { return x.key === key; })[0];
+        toast('播放音质：' + (q ? q.label : key));
+        return;
+      }
+      if (e.target.closest('[data-ol-qr]')) {
+        if (m && m.mask.isConnected) m.close();
+        openOnlineQr();
+        return;
+      }
+      if (e.target.closest('[data-ol-logout]')) {
+        if (m && m.mask.isConnected) m.close();
+        openOnlineLogout();
+      }
+    });
+    m = openModal({ title: '在线音乐设置', cls: 'ol-settings-modal', body: body, actions: [{ label: '完成', cls: 'btn-primary' }] });
+    if (!onlineState.status) onlineLoadStatus(true).then(function () { if (body.isConnected) paint(); });
+    paint();
+  }
+
+  function viewOnlineMusic() {
+    const wrap = U.el('div', { class: 'online-view' });
+    onlineState.wrap = wrap;
+    wrap.innerHTML =
+      '<div class="view-head online-head">' +
+        '<div>' +
+          '<div class="page-title">音乐</div>' +
+          '<div class="page-sub">在线音乐 · 网易云</div>' +
+        '</div>' +
+        musicModeChips('online') +
+      '</div>' +
+      '<div class="online-dock">' +
+        '<div class="ol-subtabs" role="tablist" aria-label="在线音乐">' +
+          '<button type="button" class="ol-subtab" data-online-tab="discover" role="tab" aria-selected="true">发现</button>' +
+          '<button type="button" class="ol-subtab" data-online-tab="search" role="tab" aria-selected="false">搜索</button>' +
+        '</div>' +
+        '<div class="ol-account" data-oa></div>' +
+      '</div>' +
+      '<div class="online-body" data-obody></div>';
+
+    wrap.addEventListener('click', function (e) {
+      const tabBtn = e.target.closest('[data-online-tab]');
+      if (tabBtn) {
+        const next = tabBtn.dataset.onlineTab === 'search' ? 'search' : 'discover';
+        if (next !== onlineState.tab) {
+          if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+          onlineState.tab = next;
+          onlineRenderTabs();
+          onlineRenderBody(true);
+          if (next === 'search') {
+            const inp = wrap.querySelector('[data-ol-search-input]');
+            if (inp && !isPhone()) { try { inp.focus(); } catch (err) {} }
+          } else if (!onlineState.home && !onlineState.homeLoading) {
+            onlineLoadHome(false);
+          }
+        }
+        return;
+      }
+      if (e.target.closest('[data-ol-refresh]')) { onlineLoadHome(true); return; }
+      const retry = e.target.closest('[data-ol-retry]');
+      if (retry) {
+        const kind = retry.dataset.olRetry;
+        if (kind === 'home') onlineLoadHome(true);
+        else if (kind === 'search') onlineDoSearch(onlineState.searchQ || onlineState.searchInput, { history: false });
+        else if (kind === 'playlist') onlineLoadPlaylist(onlineState.playlistId, true);
+        return;
+      }
+      if (e.target.closest('[data-ol-back]')) {
+        onlineState.playlistId = '';
+        onlineState.playlist = null;
+        onlineState.playlistError = '';
+        onlineState.playlistSeq++;
+        onlineRenderBody(true);
+        return;
+      }
+      if (e.target.closest('[data-ol-playall]')) {
+        if (onlineState.playlist) playOnlineItems(onlineState.playlist.tracks, 0);
+        return;
+      }
+      const pcard = e.target.closest('[data-ol-playlist]');
+      if (pcard) {
+        if (pcard.dataset.olPlaylist) onlineLoadPlaylist(pcard.dataset.olPlaylist, false);
+        return;
+      }
+      const shelf = e.target.closest('[data-ol-play]');
+      if (shelf) {
+        const kind = shelf.dataset.olPlay;
+        const idx = Number(shelf.dataset.olIdx) || 0;
+        const H = onlineState.home || {};
+        if (kind === 'newsong') playOnlineItems(H.newsong, idx);
+        else if (kind === 'hot') playOnlineItems(H.hotSongs, idx);
+        return;
+      }
+      const row = e.target.closest('[data-ol-row]');
+      if (row) {
+        const kind = row.dataset.olRow;
+        const idx = Number(row.dataset.olIdx) || 0;
+        if (kind === 'search') playOnlineItems(onlineState.searchItems, idx);
+        else if (kind === 'playlist' && onlineState.playlist) playOnlineItems(onlineState.playlist.tracks, idx);
+        return;
+      }
+      const wordBtn = e.target.closest('[data-ol-word]');
+      if (wordBtn) {
+        const w = wordBtn.dataset.olWord || '';
+        onlineState.searchInput = w;
+        const inp = wrap.querySelector('[data-ol-search-input]');
+        if (inp) inp.value = w;
+        onlineDoSearch(w, { history: true });
+        return;
+      }
+      if (e.target.closest('[data-ol-clear-history]')) {
+        FM.online.clearHistory();
+        onlinePaintResults();
+        return;
+      }
+      if (e.target.closest('[data-ol-send]')) {
+        const inp = wrap.querySelector('[data-ol-search-input]');
+        onlineDoSearch(inp ? inp.value : onlineState.searchInput, { history: true });
+        return;
+      }
+      if (e.target.closest('[data-ol-qr]')) { openOnlineQr(); return; }
+      if (e.target.closest('[data-ol-logout]')) { openOnlineLogout(); return; }
+    });
+    wrap.addEventListener('input', function (e) {
+      if (!e.target.matches || !e.target.matches('[data-ol-search-input]')) return;
+      onlineState.searchInput = e.target.value;
+      onlineScheduleSearch();
+    });
+    wrap.addEventListener('keydown', function (e) {
+      if (e.target.matches && e.target.matches('[data-ol-search-input]') && e.key === 'Enter') {
+        /* 中文输入法选字时的回车只是上屏，不触发搜索（否则会拿半截拼音去搜） */
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        onlineDoSearch(e.target.value, { history: true });
+      }
+    });
+
+    onlinePaintAll(true);
+    if (!onlineState.status) {
+      onlineLoadStatus(false).then(function () { if (wrap.isConnected) onlineRenderAccount(); });
+    }
+    if (onlineState.tab === 'discover') {
+      if (onlineState.playlistId) {
+        if (!onlineState.playlist && !onlineState.playlistLoading && !onlineState.playlistError) onlineLoadPlaylist(onlineState.playlistId, false);
+      } else if (!onlineState.home && !onlineState.homeLoading) {
+        onlineLoadHome(false);
+      }
+    }
+    syncOnlineRows(wrap);
+    return wrap;
+  }
+
   /* ── 有声书 / 影视 / 音乐：按固定来源库渲染（别的库走只读快照，不切活动库、不断播）；
      影视与音乐的来源不在本页切换，页头不提供「选择资源库」 ── */
   function viewKind(kind) {
     const isV = kind === 'video';
     const isM = kind === 'music';
+    if (isM && musicMode() === 'online') return viewOnlineMusic();
     const title = isV ? '影视' : (isM ? '音乐' : '有声书');
     const artIcon = isV ? 'video' : (isM ? 'music' : 'headphones');
     const B = kindBrowse(kind);
@@ -3057,7 +3884,8 @@
         '<div class="page-title">' + title + '</div>' +
         '<div class="page-sub">' + esc(name) + '</div>' +
       '</div>' +
-      (isV || isM ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
+      (isM ? musicModeChips('local')
+        : (isV ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>')) +
       '</div>';
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
@@ -6245,6 +7073,7 @@
           break;
         case 'home-shuffle': shuffleHomeSection(actEl); break;
         case 'nav': if (actEl.dataset.hash) go(actEl.dataset.hash); break;
+        case 'music-mode': setMusicMode(id); break;
         case 'open-downloads': if (FM.android) FM.android.openDownloads(); break;
         case 'back': history.back(); break;
         case 'resume': { const t = L.track(id); if (t) P.playTrack(t); break; }
@@ -6358,6 +7187,7 @@
       const foreign = !!(card.dataset.lib || (card.closest && card.closest('[data-browse]')));
       card.classList.toggle('playing', !!(cur && !foreign && cur.albumId === card.dataset.id));
     });
+    syncOnlineRows(root || document);
   }
 
   /* 卡片入场：全站共用一个 observer（以前每次渲染都新建一个、观察一整屏卡片，
@@ -7581,6 +8411,11 @@
      切收藏绝不能走整个 paintTrack —— 那里会重画封面/标题/进度整块，看着像被刷了一遍。 */
   function paintFavState(t) {
     if (!t) return;
+    /* 在线音乐不在资源库里、没有收藏概念：隐藏播放条/播放页的心、收藏与更多 */
+    if (refs.pbFav) refs.pbFav.hidden = !!t.music;
+    if (refs.shFav) refs.shFav.hidden = !!t.music;
+    if (refs.shmFav) refs.shmFav.hidden = !!t.music;
+    if (refs.shmMore) refs.shmMore.hidden = !!t.music;
     /* 收藏态以库里那份为准：播放队列可能还攥着重新扫描前的旧对象，只读 t.fav 会点了不刷新 */
     const fresh = L.track(t.id) || t;
     if (fresh !== t) t.fav = fresh.fav;
@@ -7662,16 +8497,19 @@
     if (!t) return;
     const a = L.album(t.albumId);
     const isRadio = !!t.radio;
+    const isMusic = !!t.music;
     const isLiveRadio = isRadio && !!t.live;
     const music = isMusicLib(FM.fs.activeId);
     if (refs.sheet) {
       refs.sheet.classList.toggle('is-radio', isRadio);
       refs.sheet.classList.toggle('is-radio-live', isLiveRadio);
+      refs.sheet.classList.toggle('is-music', isMusic);
     }
     if (refs.playerbar) {
       refs.playerbar.classList.toggle('is-radio', isRadio);
       refs.playerbar.classList.toggle('is-radio-live', isLiveRadio);
       refs.playerbar.classList.toggle('is-radio-back', isRadio && !t.live);
+      refs.playerbar.classList.toggle('is-music', isMusic);
     }
     if (refs.pbRadio) {
       refs.pbRadio.hidden = !isRadio;
@@ -7702,17 +8540,20 @@
       : '';
     refs.pbSub.textContent = t.radio
       ? radioSub
-      : (a ? a.title : '') + (a ? ' · 第 ' + (t.order + 1) + (music ? ' 首' : ' 集') : '');
+      : (isMusic ? (t.sub || '网易云音乐')
+        : (a ? a.title : '') + (a ? ' · 第 ' + (t.order + 1) + (music ? ' 首' : ' 集') : ''));
     paintCover(refs.pbCover, a, t);
     paintCover(refs.sheetCover, a, t);
-    if (t.radio && t.image) {
+    if ((t.radio || t.music) && t.image) {
       paintPhoto(refs.pbCover, t.image);
       paintPhoto(refs.sheetCover, t.image);
       if (refs.sheet) refs.sheet.classList.remove('no-cover');
     }
     /* 换台/换封面时让圆盘从头转：paintPhoto 复用同一个 img，不重置会接着上一张图的角度转 */
     if (refs.pbCover) {
-      const discKey = isRadio ? (String((t.station && t.station.id) || '') + '|' + String(t.image || '')) : '';
+      const discKey = isRadio
+        ? (String((t.station && t.station.id) || '') + '|' + String(t.image || ''))
+        : (isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || '')) : '');
       if (refs.pbCover.dataset.discKey !== discKey) {
         refs.pbCover.dataset.discKey = discKey;
         const disc = refs.pbCover.querySelector('.cover-img');
@@ -7727,9 +8568,11 @@
     refs.shTitle.textContent = t.title;
     const shSub = t.radio
       ? radioSub
-      : (a ? a.title : '') + ' · ' + (t.ext || '').toUpperCase();
+      : (isMusic ? (t.sub || '网易云音乐')
+        : (a ? a.title : '') + ' · ' + (t.ext || '').toUpperCase());
     if (refs.shSubText) refs.shSubText.textContent = shSub;
     else refs.shSub.textContent = shSub;
+    if (refs.shTrialTag) refs.shTrialTag.hidden = !(isMusic && t.trial);
     refs.vTitle.textContent = t.title;
     refs.vSub.textContent = videoSub(a, t);
     if (refs.pbKind) refs.pbKind.hidden = P.kind !== 'video';
@@ -7742,12 +8585,12 @@
     /* 收藏态（单集心 + 专辑「已收藏」tag + 卡片上的心） */
     paintFavState(t);
     paintAlbumCard(a, t, !!(a && a.fav));
-    /* 广播曲目不在资源库里，不能「下载」（空 rel 发起下载只会报错） */
-    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio;
+    /* 广播 / 在线音乐曲目不在资源库里，不能「下载」 */
+    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio || isMusic;
     const dur = paintTrackTime(t);
     /* 这一集从来没有时长（没播过、列表页也没探过）：单独补探一次，
-       否则底栏总时长会一直停在 0:00。广播自带时长/直播无时长，别去资源库探 */
-    if (!(dur > 0) && !t.radio) probeBarDuration(t);
+       否则底栏总时长会一直停在 0:00。广播自带时长/直播无时长、在线音乐自带时长，别去资源库探 */
+    if (!(dur > 0) && !t.radio && !isMusic) probeBarDuration(t);
     applyPlayingState();
     renderNav();
   }
@@ -7790,9 +8633,10 @@
     const el = refs.sheetArt;
     if (!el) return;
     const radio = !!(track && track.radio);
+    const direct = !!(track && (track.radio || track.music));
     let seed = album && album.seed != null ? album.seed : 0;
-    if (!album && radio) {
-      /* 用台名散列一个种子，不同电台的兜底渐变不重样 */
+    if (!album && direct) {
+      /* 用台名/歌名散列一个种子，不同电台/歌曲的兜底渐变不重样 */
       const s = String(track.title || '');
       for (let i = 0; i < s.length; i++) seed = (seed * 31 + s.charCodeAt(i)) % 360;
     }
@@ -7800,7 +8644,7 @@
     el.style.backgroundImage = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
     const img = refs.sheetArtImg;
     if (!img) return;
-    const cover = (album && album.cover) || (radio ? track.image : '') || '';
+    const cover = (album && album.cover) || (direct ? track.image : '') || '';
     if (cover) {
       img.onerror = function () { img.style.display = 'none'; };
       if (img.getAttribute('src') !== cover) img.src = cover;
@@ -8000,6 +8844,8 @@
       if (code === 'no-hls') { toast(m || '当前 App 版本不支持电台直播，请更新 App 后再试', 'warn'); return; }
       /* 广播直播线路都不可用 */
       if (code === 'radio') { toast(m || '该台暂不可播，请稍后再试', 'warn'); return; }
+      /* 在线音乐：后端给的中文结论（未登录 / 需要会员 / 接口异常）原样提示 */
+      if (code === 'online') { toast(m || '在线音乐播放失败，请稍后重试', 'warn'); return; }
       /* 转码相关：格式本身没错，缺的是 ffmpeg 或文件坏了，给的提示要有指向性 */
       if (code === 'no-ffmpeg') {
         if (!ffmpegWarned) {
@@ -8028,6 +8874,12 @@
     });
     P.on('sleepend', function () { toast('定时关闭已生效'); });
     P.on('rewind', function (sec) { toast('已回退 ' + Math.round(sec) + ' 秒'); });
+    /* 在线曲目取到直链后才确定是不是试听片段：补画试听角标与行内标记 */
+    P.on('trial', function (t) {
+      if (!t || !P.current || P.current.id !== t.id) return;
+      if (refs.shTrialTag) refs.shTrialTag.hidden = !t.trial;
+      syncOnlineRows(refs.view || document);
+    });
     P.on('queue', function () { if (queueOpen) renderQueue(); });
     /* 切资源库时播放器被清空：播放条收起、播放页关掉 */
     P.on('stop', function () {
@@ -8456,17 +9308,20 @@
     refs.sheetQueue.innerHTML = q.map(function (t, i) {
       const on = i === P.index;
       const a = t.albumId ? L.album(t.albumId) : null;
-      const cover = a ? a.cover : '';
+      const cover = a ? a.cover : (t.music ? (t.image || t.pic || '') : '');
       const seedStyle = (a && a.seed != null) ? ' style="' + U.coverVars(a.seed) + '"' : '';
       const initial = U.initials(a ? a.title : (t.title || ''), true);
       const art = cover
         ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
         : (t.radio ? icon('radio')
           : (t.kind === 'video' ? icon('video')
-            : '<span class="q-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>'));
+            : (t.music && !t.title ? icon('music')
+              : '<span class="q-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>')));
       const isIco = !cover && (t.radio || t.kind === 'video');
       const albumTitle = a ? a.title
-        : (t.radio ? (t.sub ? radioSubText({ sub: t.sub }) : '电台') : (t.kind === 'video' ? '视频' : ''));
+        : (t.radio ? (t.sub ? radioSubText({ sub: t.sub }) : '电台')
+          : (t.music ? (t.sub || '网易云音乐')
+            : (t.kind === 'video' ? '视频' : '')));
       const durTxt = t.duration ? fmtT(t.duration) : '';
       const subline = [albumTitle, durTxt].filter(Boolean).join(' · ');
       const vid = t.kind === 'video' ? '<span class="tk-flag vid">' + icon('video') + '视频</span>' : '';

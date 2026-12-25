@@ -1,0 +1,197 @@
+/* 网易云在线接口层（tools/netease.js）单测：eapi 加密格式、Cookie 工具、数据归一化、
+   二维码状态机与 803 落库、直链回落与空直链提示、搜索封面补全。全部 mock fetch，不打真实网络。
+   跑法：node --test test/netease.test.js */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+
+const N = require('../tools/netease');
+
+function memStore(init) {
+  const data = Object.assign({}, init || {});
+  return {
+    data: data,
+    get(k, d) { return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : d; },
+    set(k, v) { data[k] = v; }
+  };
+}
+
+function res(json, setCookies) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      getSetCookie() { return setCookies || []; },
+      get() { return null; }
+    },
+    async text() { return JSON.stringify(json); }
+  };
+}
+
+test('eapiEncrypt：十六进制大写密文，/eapi 与 /api 路径等价，载荷不同密文不同', () => {
+  const a = N._internals.eapiEncrypt('/eapi/search/get', { s: 'a', limit: 1 });
+  const b = N._internals.eapiEncrypt('/api/search/get', { s: 'a', limit: 1 });
+  const c = N._internals.eapiEncrypt('/eapi/search/get', { s: 'b', limit: 1 });
+  assert.match(a, /^[0-9A-F]+$/);
+  assert.equal(a.length % 32, 0);
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+});
+
+test('Cookie：解析、默认匿名值、补 os/appver、透传 MUSIC_U', () => {
+  const map = N._internals.parseCookieHeader('MUSIC_U=abc%3D; Path=/; __csrf=xyz');
+  assert.equal(map.MUSIC_U, 'abc%3D');
+  assert.equal(map.__csrf, 'xyz');
+  assert.equal(map.Path, undefined);
+  const header = N._internals.cookieHeaderFromAuth({ cookies: { MUSIC_U: 'u123' } });
+  assert.match(header, /MUSIC_U=u123/);
+  assert.match(header, /os=pc/);
+  assert.match(header, /appver=8\.10\.35/);
+  const str = N._internals.parseSetCookies({
+    getSetCookie() { return ['MUSIC_U=xyz; Max-Age=1; Path=/', 'NMTID=n1; Path=/']; }
+  });
+  assert.equal(str.MUSIC_U, 'xyz');
+  assert.equal(str.NMTID, 'n1');
+});
+
+test('归一化：搜索/详情/歌单曲目字段统一、直链升 https', () => {
+  const s = N._internals.normalizeSong({ id: 1, name: 'A', artists: [{ name: 'X' }], album: { name: 'Al' }, duration: 1000, fee: 8 }, {
+    id: 1, name: 'A', ar: [{ name: 'X' }], al: { name: 'Al', picUrl: 'http://p1.music.126.net/x.jpg' }, dt: 2000
+  });
+  assert.equal(s.id, '1');
+  assert.deepEqual(s.artist, ['X']);
+  assert.equal(s.album, 'Al');
+  assert.equal(s.pic, 'https://p1.music.126.net/x.jpg');
+  assert.equal(s.duration, 2000);
+  const t = N._internals.normalizeTrack({ id: 2, name: 'B', ar: [{ name: 'Y' }], al: { name: 'Al2', picUrl: 'http://p2/x.jpg' }, dt: 3000 });
+  assert.equal(t.pic, 'https://p2/x.jpg');
+  assert.deepEqual(t.artist, ['Y']);
+});
+
+test('qrCreate / qrCheck：801 → 803 合并 Set-Cookie 并保存账号资料', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let call = 0;
+  const fetchImpl = async function (url, init) {
+    call++;
+    if (call === 1) return res({ code: 200, unikey: 'key-1' });
+    if (call === 2) return res({ code: 801, message: '等待扫码' });
+    if (call === 3) return res({ code: 803, message: '登录成功' }, ['MUSIC_U=token-1; Path=/', '__csrf=c1; Path=/']);
+    if (call === 4) return res({ code: 200, account: { id: 9, vipType: 11 }, profile: { nickname: '管理员云', avatarUrl: 'http://p/a.jpg', userId: 9 } });
+    return res({ code: 500 });
+  };
+  const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 1000 });
+  assert.equal(qr.key, 'key-1');
+  assert.match(qr.url, /codekey=key-1/);
+  assert.match(qr.svg, /^<svg/);
+  const r1 = await N.qrCheck(store, 'key-1', { fetchImpl: fetchImpl, now: () => 2000 });
+  assert.equal(r1.code, 801);
+  assert.equal(r1.loggedIn, false);
+  /* 二维码 key 只能由本进程生成过的 pending 表查验 */
+  const bad = await N.qrCheck(store, 'unknown-key', { fetchImpl: fetchImpl, now: () => 2000 });
+  assert.equal(bad.code, 800);
+
+  const r2 = await N.qrCheck(store, 'key-1', { fetchImpl: fetchImpl, now: () => 3000 });
+  assert.equal(r2.code, 803);
+  assert.equal(r2.loggedIn, true);
+  assert.equal(r2.nickname, '管理员云');
+  const saved = JSON.parse(store.data[N.KEY_AUTH]);
+  assert.equal(saved.cookies.MUSIC_U, 'token-1');
+  assert.equal(saved.cookies.__csrf, 'c1');
+  assert.equal(saved.nickname, '管理员云');
+  assert.equal(saved.avatar, 'https://p/a.jpg');
+});
+
+test('qrCheck：800 清除 pending，过期也返回 800', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let call = 0;
+  const fetchImpl = async function () {
+    call++;
+    if (call === 1) return res({ code: 200, unikey: 'key-exp' });
+    if (call === 3) return res({ code: 200, unikey: 'key-exp-2' });
+    return res({ code: 800, message: '二维码已过期' });
+  };
+  const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 0 });
+  const r1 = await N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: () => 1000 });
+  assert.equal(r1.code, 800);
+  const r2 = await N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: () => 2000 });
+  assert.equal(r2.code, 800);
+  const qr2 = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 0 });
+  const r3 = await N.qrCheck(store, qr2.key, { fetchImpl: fetchImpl, now: () => 10 * 60 * 1000 });
+  assert.equal(r3.code, 800);
+});
+
+test('search：搜索 + v3 详情补封面，总数取 songCount', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let n = 0;
+  const fetchImpl = async function () {
+    n++;
+    if (n === 1) return res({ code: 200, result: { songCount: 99, songs: [{ id: 11, name: '歌', artists: [{ name: '甲' }], album: { name: '专' }, duration: 1000, fee: 8 }] } });
+    return res({ code: 200, songs: [{ id: 11, name: '歌', ar: [{ name: '甲' }], al: { name: '专', picUrl: 'http://p/x.jpg' }, dt: 1500 }] });
+  };
+  const r = await N.search(store, '歌', 1, 20, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(r.total, 99);
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].pic, 'https://p/x.jpg');
+  assert.equal(r.items[0].duration, 1500);
+  assert.equal(n, 2);
+});
+
+test('status：无 MUSIC_U 为未登录；有凭证时读账号', async () => {
+  N._internals.clearCaches();
+  const empty = memStore();
+  assert.equal((await N.status(empty)).loggedIn, false);
+  const store = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', updatedAt: 1 }) });
+  const fetchImpl = async function () {
+    return res({ code: 200, account: { id: 1, vipType: 0 }, profile: { nickname: '小星', avatarUrl: 'http://p/a.png', userId: 1 } });
+  };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(st.loggedIn, true);
+  assert.equal(st.nickname, '小星');
+  assert.equal(st.avatar, 'https://p/a.png');
+});
+
+test('status：账号失效（301）清空共享 Cookie', async () => {
+  N._internals.clearCaches();
+  const store = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '旧', avatar: '', updatedAt: 1 }) });
+  const fetchImpl = async function () { return res({ code: 301, account: null, profile: null }); };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(st.loggedIn, false);
+  assert.equal(st.expired, true);
+  const saved = JSON.parse(store.data[N.KEY_AUTH]);
+  assert.deepEqual(saved.cookies, {});
+});
+
+test('songUrl：空 url 回落标准音质；全程空给出未登录/会员提示', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const seen = [];
+  const fetchImpl = async function (url, init) {
+    seen.push(String(init && init.body || ''));
+    if (seen.length === 1) return res({ code: 200, data: [{ id: 1, url: '', level: 'exhigh' }] });
+    if (seen.length === 2) return res({ code: 200, data: [{ id: 1, url: 'http://m7/x.mp3', br: 128000, level: 'standard' }] });
+    return res({ code: 200, data: [{ id: 2, url: '', level: 'standard' }] });
+  };
+  const u = await N.songUrl(store, 1, 'exhigh', { fetchImpl: fetchImpl });
+  assert.equal(u.url, 'https://m7/x.mp3');
+  assert.equal(u.level, 'standard');
+  assert.equal(u.trial, false);
+  const v = await N.songUrl(store, 2, 'exhigh', { fetchImpl: fetchImpl });
+  assert.equal(v.url, '');
+  assert.match(v.message, /登录网易云/);
+});
+
+test('songUrl：试听曲标记 trial，非法参数报错', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const fetchImpl = async function () {
+    return res({ code: 200, data: [{ id: 3, url: 'http://m8/t.m4a', br: 256000, level: 'exhigh', freeTrialInfo: { start: 0, end: 30 } }] });
+  };
+  const r = await N.songUrl(store, 3, 'exhigh', { fetchImpl: fetchImpl });
+  assert.equal(r.url, 'https://m8/t.m4a');
+  assert.equal(r.trial, true);
+  await assert.rejects(N.songUrl(store, 'abc', 'exhigh'), function (e) { assert.equal(e.status, 400); return true; });
+  await assert.rejects(N.search(store, '   '), function (e) { assert.equal(e.status, 400); return true; });
+});

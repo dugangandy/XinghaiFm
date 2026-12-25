@@ -62,6 +62,8 @@ const ASSUBS = require('./subs');
 const YT = require('./yt');
 
 const GEO = require('./geo');
+/* 在线音乐（网易云）：管理员扫码登录，Cookie 存 fm.db，全站用户共用 */
+const NETEASE = require('./netease');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -2629,6 +2631,57 @@ const server = http.createServer(async function (req, res) {
       'last-modified': new Date(st.mtimeMs).toUTCString(),
       'content-disposition': 'attachment; filename="' + f + '"'
     });
+  }
+
+  /* ── 在线音乐（/api/online/<name>）：网易云 eapi 代理，Cookie 只在服务端使用 ──
+     读接口（status/home/search/playlist/url）所有已登录用户可用；
+     登录相关（qr / qr/check / logout）只有管理员能调，管理员扫码一次全站共享。
+     响应原样回 JSON；错误回纯文本中文，前端直接展示。 */
+  if (p.indexOf('/api/online/') === 0) {
+    const sub = p.slice('/api/online/'.length);
+    const store = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (e) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (e) {} }
+    };
+    const adminOnly = function (msg) {
+      if (!me || me.role !== 'admin') { send(res, 403, msg, { 'content-type': 'text/plain; charset=utf-8' }); return false; }
+      return true;
+    };
+    try {
+      if (sub === 'status') return json(res, await NETEASE.status(store));
+      if (sub === 'home') return json(res, await NETEASE.home(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      if (sub === 'search') {
+        return json(res, await NETEASE.search(
+          store,
+          u.searchParams.get('q') || u.searchParams.get('kw') || '',
+          Number(u.searchParams.get('page')) || 1,
+          Number(u.searchParams.get('limit')) || 50
+        ));
+      }
+      if (sub === 'playlist') return json(res, await NETEASE.playlist(store, u.searchParams.get('id') || ''));
+      if (sub === 'url') {
+        return json(res, await NETEASE.songUrl(store, u.searchParams.get('id') || '', u.searchParams.get('level') || ''));
+      }
+      if (sub === 'qr') {
+        if (req.method !== 'POST') return send(res, 405, 'method not allowed', { 'content-type': 'text/plain; charset=utf-8' });
+        if (!adminOnly('只有管理员可以登录网易云')) return;
+        return json(res, await NETEASE.qrCreate(store));
+      }
+      if (sub === 'qr/check') {
+        if (!adminOnly('只有管理员可以登录网易云')) return;
+        return json(res, await NETEASE.qrCheck(store, u.searchParams.get('key') || ''));
+      }
+      if (sub === 'logout') {
+        if (req.method !== 'POST') return send(res, 405, 'method not allowed', { 'content-type': 'text/plain; charset=utf-8' });
+        if (!adminOnly('只有管理员可以退出网易云')) return;
+        await NETEASE.logout(store);
+        return json(res, { loggedIn: false });
+      }
+      return send(res, 404, 'not found', { 'content-type': 'text/plain; charset=utf-8' });
+    } catch (e) {
+      console.warn('[online] ' + sub + ' 失败：' + (e && e.message));
+      return send(res, (e && e.status) || 502, (e && e.message) || '网易云接口失败', { 'content-type': 'text/plain; charset=utf-8' });
+    }
   }
 
   /* ── 云听广播（/api/yt/<name>）：目录/节目单/回听，服务端签名转发 ──

@@ -1,0 +1,572 @@
+'use strict';
+/* ── netease.js · 网易云音乐在线接口（eapi）────────────────────────────────
+ *
+ * 参考 jianyin 的 netease-api（NeteaseCrypto / NeteaseClient / NeteaseWebLoginActivity）：
+ *   - 请求走 interface.music.163.com/eapi/*（AES-128-ECB + MD5 salt，与 jianyin EAPI 一致）；
+ *   - Cookie 头沿用 jianyin 的桌面 Headers 与默认匿名 Cookie，登录判定看 MUSIC_U；
+ *   - jianyin 用 Android WebView 打开 music.163.com 抓 CookieManager；网页/多用户服务端
+ *     读不到第三方域 Cookie，改为二维码登录：服务端在 803 响应里抓 Set-Cookie 保存。
+ * 管理员扫码登录后 Cookie 存 fm.db settings（online:netease:auth），所有 fm 用户共用。
+ *
+ * 接口函数都接受 store = { get(key, def), set(key, val) }；opts 可注入 fetchImpl/now/
+ * skipCache 供单测使用。所有网络与上游错误转成带 status 的中文 Error。
+ */
+
+const crypto = require('node:crypto');
+const qrcode = require('qrcode-generator');
+
+const EAPI_HOST = 'https://interface.music.163.com';
+const EAPI_KEY = 'e82ckenh8dichen8';
+const EAPI_SEP = '-36cd479b6b5-';
+/* 默认匿名 Cookie（与服务端请求头一致；不含登录凭证，仅用于通过网关基础校验） */
+const DEFAULT_COOKIE = 'os=pc; appver=8.10.35';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const KEY_AUTH = 'online:netease:auth';
+const QR_TTL = 5 * 60 * 1000;
+const TIMEOUT_MS = 8000;
+const LEVELS = ['standard', 'higher', 'exhigh', 'lossless'];
+const DEFAULT_LEVEL = 'exhigh';
+const HOT_PLAYLIST_ID = 3778678;   /* 热歌榜 */
+
+const statusCache = { key: '', at: 0, value: null };
+const homeCache = { at: 0, value: null };
+const searchCache = new Map();
+const playlistCache = new Map();
+const pending = new Map();
+
+function makeErr(msg, status) {
+  const e = new Error(msg);
+  e.status = status || 502;
+  return e;
+}
+
+function md5(s) {
+  return crypto.createHash('md5').update(String(s), 'utf8').digest('hex');
+}
+
+/* eapi 密文：apiPath(把 /eapi 换成 /api) + 分隔 + JSON + 分隔 + md5(salt 拼接) */
+function eapiEncrypt(apiPath, payload) {
+  const data = JSON.stringify(payload == null ? {} : payload);
+  const path = String(apiPath).replace(/^\/eapi\//, '/api/');
+  const digest = md5('nobody' + path + 'use' + data + 'md5forencrypt');
+  const message = path + EAPI_SEP + data + EAPI_SEP + digest;
+  const cipher = crypto.createCipheriv('aes-128-ecb', Buffer.from(EAPI_KEY, 'utf8'), null);
+  return Buffer.concat([cipher.update(message, 'utf8'), cipher.final()]).toString('hex').toUpperCase();
+}
+
+function httpsUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  return /^http:\/\//i.test(s) ? 'https://' + s.slice(7) : s;
+}
+
+/* ── Cookie 工具 ── */
+const COOKIE_ATTRS = { path: 1, domain: 1, expires: 1, 'max-age': 1, httponly: 1, secure: 1, samesite: 1, priority: 1 };
+
+function parseCookieHeader(raw) {
+  const out = {};
+  String(raw || '').split(';').forEach(function (part) {
+    const s = part.trim();
+    if (!s) return;
+    const i = s.indexOf('=');
+    if (i <= 0) return;
+    const k = s.slice(0, i).trim();
+    const v = s.slice(i + 1).trim();
+    if (!k || /[\r\n;]/.test(k) || /[\r\n;]/.test(v)) return;
+    if (COOKIE_ATTRS[k.toLowerCase()]) return;
+    out[k] = v;
+  });
+  return out;
+}
+
+function parseSetCookies(headers, res) {
+  let list = [];
+  if (headers && typeof headers.getSetCookie === 'function') list = headers.getSetCookie() || [];
+  else if (res && res.headers && typeof res.headers.raw === 'function') list = res.headers.raw()['set-cookie'] || [];
+  else if (headers && typeof headers.get === 'function') {
+    const one = headers.get('set-cookie');
+    if (one) list = [one];
+  }
+  const out = {};
+  list.forEach(function (line) {
+    const first = String(line || '').split(';')[0].trim();
+    if (!first) return;
+    const i = first.indexOf('=');
+    if (i <= 0) return;
+    out[first.slice(0, i).trim()] = first.slice(i + 1).trim();
+  });
+  return out;
+}
+
+function cookieHeaderFromAuth(auth) {
+  const map = Object.assign({}, parseCookieHeader(DEFAULT_COOKIE), (auth && auth.cookies) || {});
+  if (!map.os) map.os = 'pc';
+  if (!map.appver) map.appver = '8.10.35';
+  return Object.keys(map).map(function (k) { return k + '=' + map[k]; }).join('; ');
+}
+
+/* ── 存储 ── */
+function readAuth(store) {
+  let raw = '';
+  try { raw = store && typeof store.get === 'function' ? (store.get(KEY_AUTH, '') || '') : ''; } catch (e) { raw = ''; }
+  if (!raw) return { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 };
+  try {
+    const j = JSON.parse(raw);
+    const cookies = (j && typeof j.cookies === 'object' && j.cookies) || {};
+    return {
+      cookies: cookies,
+      nickname: String((j && j.nickname) || ''),
+      avatar: String((j && j.avatar) || ''),
+      vipType: Number((j && j.vipType) || 0),
+      updatedAt: Number((j && j.updatedAt) || 0)
+    };
+  } catch (e) {
+    return { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 };
+  }
+}
+
+function writeAuth(store, auth) {
+  if (!store || typeof store.set !== 'function') return;
+  try { store.set(KEY_AUTH, JSON.stringify(auth)); } catch (e) {}
+}
+
+function hasLogin(auth) {
+  return !!(auth && auth.cookies && String(auth.cookies.MUSIC_U || '').trim());
+}
+
+/* ── 网络 ── */
+async function eapiRequest(path, payload, cookieHeader, deps) {
+  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw makeErr('当前环境不支持网络请求', 500);
+  const body = new URLSearchParams({ params: eapiEncrypt(path, payload) }).toString();
+  let res;
+  try {
+    const init = {
+      method: 'POST',
+      headers: {
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Referer': 'https://music.163.com',
+        'Origin': 'https://music.163.com',
+        'User-Agent': UA,
+        'Cookie': cookieHeader || cookieHeaderFromAuth(null)
+      },
+      body: body
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') init.signal = AbortSignal.timeout(TIMEOUT_MS);
+    res = await fetchImpl(EAPI_HOST + path, init);
+  } catch (e) {
+    if (e && e.status) throw e;
+    throw makeErr('网易云接口请求超时或网络不可用', 502);
+  }
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch (e) { throw makeErr('网易云接口返回无法解析', 502); }
+  if (res && res.status && !res.ok) {
+    throw makeErr('网易云接口响应异常 (HTTP ' + res.status + ')', 502);
+  }
+  const setCookie = parseSetCookies(res && res.headers, res);
+  return { json: json || {}, setCookie: setCookie };
+}
+
+function depsOf(opts) {
+  const o = opts || {};
+  return {
+    fetchImpl: o.fetchImpl || globalThis.fetch,
+    now: typeof o.now === 'function' ? o.now : Date.now,
+    skipCache: !!o.skipCache
+  };
+}
+
+/* ── 归一化 ── */
+function normArtist(v) {
+  if (Array.isArray(v)) return v.map(function (a) { return (a && (a.name || a)) || ''; }).filter(Boolean);
+  if (typeof v === 'string' && v) return [v];
+  return [];
+}
+
+function normalizeSong(src, detail) {
+  const s = src || {};
+  const d = detail || null;
+  const ar = (d && d.ar) || s.ar || s.artists || [];
+  const al = (d && d.al) || s.al || s.album || {};
+  return {
+    id: String((d && d.id) || s.id || ''),
+    name: String((d && d.name) || s.name || ''),
+    artist: normArtist(ar),
+    album: String(al.name || ''),
+    pic: httpsUrl((d && d.al && d.al.picUrl) || al.picUrl || (s.album && s.album.picUrl) || ''),
+    duration: Number((d && d.dt) || s.dt || s.duration || 0),
+    fee: Number(s.fee != null ? s.fee : ((d && d.fee) || 0))
+  };
+}
+
+function normalizeTrack(t) {
+  const s = t || {};
+  return {
+    id: String(s.id || ''),
+    name: String(s.name || ''),
+    artist: normArtist(s.ar || s.artists || []),
+    album: String((s.al && s.al.name) || (s.album && s.album.name) || ''),
+    pic: httpsUrl((s.al && s.al.picUrl) || (s.album && s.album.picUrl) || s.picUrl || ''),
+    duration: Number(s.dt || s.duration || 0),
+    fee: Number(s.fee != null ? s.fee : 0)
+  };
+}
+
+/* ── 账号 ── */
+async function fetchAccount(auth, deps) {
+  const res = await eapiRequest('/eapi/w/nuser/account/get', {}, cookieHeaderFromAuth(auth), deps);
+  const j = res.json || {};
+  const p = j.profile;
+  const a = j.account;
+  if (j.code === 200 && p && a && !a.anonimousUser) {
+    return {
+      ok: true,
+      profile: {
+        nickname: String(p.nickname || ''),
+        avatar: httpsUrl(p.avatarUrl || ''),
+        userId: Number(p.userId || a.id || 0),
+        vipType: Number(a.vipType || p.vipType || 0)
+      }
+    };
+  }
+  return { ok: false, code: Number(j.code || 0) };
+}
+
+function invalidateStatusCache() {
+  statusCache.key = '';
+  statusCache.at = 0;
+  statusCache.value = null;
+}
+
+async function status(store, opts) {
+  const deps = depsOf(opts);
+  const auth = readAuth(store);
+  if (!hasLogin(auth)) {
+    return { loggedIn: false, nickname: '', avatar: '', vipType: 0, updatedAt: auth.updatedAt || 0 };
+  }
+  const ck = cookieHeaderFromAuth(auth);
+  if (!deps.skipCache && statusCache.value && statusCache.key === ck && deps.now() - statusCache.at < 30 * 1000) {
+    return statusCache.value;
+  }
+  try {
+    const acc = await fetchAccount(auth, deps);
+    if (acc.ok) {
+      auth.nickname = acc.profile.nickname;
+      auth.avatar = acc.profile.avatar;
+      auth.vipType = acc.profile.vipType;
+      auth.updatedAt = auth.updatedAt || deps.now();
+      writeAuth(store, auth);
+      const val = {
+        loggedIn: true, nickname: auth.nickname, avatar: auth.avatar,
+        vipType: auth.vipType, updatedAt: auth.updatedAt || 0
+      };
+      statusCache.key = ck; statusCache.at = deps.now(); statusCache.value = val;
+      return val;
+    }
+    /* 明确失效（code 301 / 账号为空）：清掉共享 Cookie，提示管理员重新扫码 */
+    invalidateStatusCache();
+    writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
+    return { loggedIn: false, nickname: '', avatar: '', vipType: 0, updatedAt: 0, expired: true };
+  } catch (e) {
+    /* 网络异常时退回本地保存的资料，别让整页闪成未登录 */
+    if (statusCache.value && statusCache.key === ck) return statusCache.value;
+    return {
+      loggedIn: true, nickname: auth.nickname, avatar: auth.avatar,
+      vipType: auth.vipType, updatedAt: auth.updatedAt || 0, stale: true
+    };
+  }
+}
+
+/* ── 二维码登录 ── */
+function cleanupPending(now) {
+  pending.forEach(function (v, k) {
+    if (now - v.at > QR_TTL + 60 * 1000) pending.delete(k);
+  });
+  if (pending.size > 64) {
+    const keys = Array.from(pending.keys());
+    for (let i = 0; i < keys.length - 64; i++) pending.delete(keys[i]);
+  }
+}
+
+function makeQrSvg(url) {
+  const qr = qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
+}
+
+async function qrCreate(store, opts) {
+  const deps = depsOf(opts);
+  const res = await eapiRequest('/eapi/login/qrcode/unikey', { type: 1 }, cookieHeaderFromAuth(null), deps);
+  const j = res.json || {};
+  if (Number(j.code) !== 200 || !j.unikey) throw makeErr('获取网易云登录二维码失败', 502);
+  const key = String(j.unikey);
+  const url = 'https://music.163.com/login?codekey=' + encodeURIComponent(key);
+  pending.set(key, { at: deps.now() });
+  cleanupPending(deps.now());
+  return { key: key, url: url, svg: makeQrSvg(url) };
+}
+
+async function qrCheck(store, key, opts) {
+  const deps = depsOf(opts);
+  const k = String(key || '').trim();
+  if (!k) throw makeErr('缺少二维码 key', 400);
+  const p = pending.get(k);
+  if (!p || deps.now() - p.at > QR_TTL) {
+    pending.delete(k);
+    return { code: 800, message: '二维码已过期，请点击刷新', loggedIn: false, nickname: '' };
+  }
+  const res = await eapiRequest('/eapi/login/qrcode/client/login', { key: k, type: 1 }, cookieHeaderFromAuth(null), deps);
+  const j = res.json || {};
+  const code = Number(j.code) || 0;
+  if (code === 803) {
+    const old = readAuth(store);
+    const merged = Object.assign({}, old.cookies || {}, res.setCookie || {});
+    if (!merged.MUSIC_U) {
+      pending.delete(k);
+      throw makeErr('网易云登录未返回登录凭证，请重试', 502);
+    }
+    const auth = { cookies: merged, nickname: '', avatar: '', vipType: 0, updatedAt: deps.now() };
+    let nick = '';
+    try {
+      const acc = await fetchAccount(auth, deps);
+      if (acc.ok) {
+        auth.nickname = acc.profile.nickname;
+        auth.avatar = acc.profile.avatar;
+        auth.vipType = acc.profile.vipType;
+        nick = auth.nickname;
+      }
+    } catch (e) {}
+    writeAuth(store, auth);
+    invalidateStatusCache();
+    homeCache.at = 0;
+    searchCache.clear();
+    pending.delete(k);
+    return { code: 803, message: '登录成功', loggedIn: true, nickname: nick };
+  }
+  if (code === 800) pending.delete(k);
+  const msg = String(j.message || '');
+  const fallback = code === 801 ? '等待扫码' : (code === 802 ? '已扫码，请在手机上确认' : (code === 800 ? '二维码已过期，请点击刷新' : '登录状态未知'));
+  return { code: code, message: msg || fallback, loggedIn: false, nickname: '' };
+}
+
+async function logout(store) {
+  invalidateStatusCache();
+  homeCache.at = 0;
+  searchCache.clear();
+  playlistCache.clear();
+  pending.clear();
+  writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
+  return { ok: true };
+}
+
+/* ── 发现页：今日推荐 / 热歌推荐 / 推荐歌单 ── */
+async function home(store, opts) {
+  const deps = depsOf(opts);
+  if (!deps.skipCache && homeCache.value && deps.now() - homeCache.at < 5 * 60 * 1000) return homeCache.value;
+  const auth = readAuth(store);
+  const cookie = cookieHeaderFromAuth(auth);
+
+  async function newsong() {
+    const r = await eapiRequest('/eapi/personalized/newsong', { limit: 8 }, cookie, deps);
+    const arr = Array.isArray(r.json.result) ? r.json.result : [];
+    return arr.slice(0, 8).map(function (it) {
+      const s = (it && it.song) || {};
+      return {
+        id: String((it && it.id) || s.id || ''),
+        name: String((it && it.name) || s.name || ''),
+        artist: normArtist(s.artists || s.ar || []),
+        album: String((s.album && s.album.name) || ''),
+        pic: httpsUrl((it && it.picUrl) || s.picUrl || (s.album && s.album.picUrl) || ''),
+        duration: Number(s.duration || s.dt || 0),
+        fee: Number(s.fee != null ? s.fee : 0)
+      };
+    }).filter(function (x) { return x.id && x.name; });
+  }
+  async function hot() {
+    const r = await eapiRequest('/eapi/v6/playlist/detail', { id: HOT_PLAYLIST_ID, n: 10, s: 0 }, cookie, deps);
+    const tracks = (r.json.playlist && r.json.playlist.tracks) || [];
+    return tracks.slice(0, 10).map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+  }
+  async function playlists() {
+    const r = await eapiRequest('/eapi/personalized/playlist', { limit: 12, offset: 0, total: true }, cookie, deps);
+    const arr = Array.isArray(r.json.result) ? r.json.result : [];
+    return arr.slice(0, 12).map(function (it) {
+      return {
+        id: String((it && it.id) || ''),
+        name: String((it && it.name) || ''),
+        pic: httpsUrl((it && it.picUrl) || ''),
+        playCount: Number((it && it.playCount) || 0),
+        trackCount: Number((it && it.trackCount) || 0)
+      };
+    }).filter(function (x) { return x.id && x.name; });
+  }
+
+  const settled = await Promise.allSettled([newsong(), hot(), playlists()]);
+  const parts = settled.map(function (s) { return s.status === 'fulfilled' ? s.value : null; });
+  if (parts.every(function (v) { return v === null; })) {
+    const firstErr = settled.find(function (s) { return s.status === 'rejected'; });
+    throw (firstErr && firstErr.reason) || makeErr('网易云首页加载失败', 502);
+  }
+  const val = {
+    newsong: parts[0] || [],
+    hotSongs: parts[1] || [],
+    playlists: parts[2] || [],
+    failed: settled.map(function (s, i) { return s.status === 'rejected' ? ['newsong', 'hotSongs', 'playlists'][i] : ''; }).filter(Boolean)
+  };
+  homeCache.at = deps.now();
+  homeCache.value = val;
+  return val;
+}
+
+/* ── 搜索 ── */
+async function search(store, keyword, page, limit, opts) {
+  const deps = depsOf(opts);
+  const q = String(keyword || '').trim();
+  if (!q) throw makeErr('请输入搜索关键词', 400);
+  const pg = Math.max(1, parseInt(page, 10) || 1);
+  const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 50));
+  const cacheKey = q + '|' + pg + '|' + lim;
+  if (!deps.skipCache) {
+    const hit = searchCache.get(cacheKey);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/search/get', {
+    s: q, type: 1, limit: lim, offset: (pg - 1) * lim, total: true
+  }, cookie, deps);
+  const j = r.json || {};
+  const res = j.result || {};
+  const songs = Array.isArray(res.songs) ? res.songs : [];
+  const total = Number(res.songCount || 0) || songs.length;
+
+  let detailMap = new Map();
+  const ids = songs.map(function (s) { return s && s.id; }).filter(function (x) { return x != null && x !== ''; });
+  if (ids.length) {
+    try {
+      const d = await eapiRequest('/eapi/v3/song/detail', { c: JSON.stringify(ids.map(function (id) { return { id: id }; })) }, cookie, deps);
+      const arr = Array.isArray(d.json.songs) ? d.json.songs : [];
+      arr.forEach(function (s) { if (s && s.id != null) detailMap.set(String(s.id), s); });
+    } catch (e) { /* 详情失败仍返回搜索结果，只是没封面 */ }
+  }
+  const items = songs.map(function (s) {
+    return normalizeSong(s, detailMap.get(String(s.id)));
+  }).filter(function (x) { return x.id && x.name; });
+  const val = { items: items, total: total, page: pg };
+  searchCache.set(cacheKey, { v: val, t: deps.now() + 2 * 60 * 1000 });
+  if (searchCache.size > 100) searchCache.delete(searchCache.keys().next().value);
+  return val;
+}
+
+/* ── 歌单 ── */
+async function playlist(store, id, opts) {
+  const deps = depsOf(opts);
+  const pid = String(id || '').trim();
+  if (!/^\d+$/.test(pid)) throw makeErr('歌单 id 不合法', 400);
+  if (!deps.skipCache) {
+    const hit = playlistCache.get(pid);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/v6/playlist/detail', { id: Number(pid), n: 100000, s: 0 }, cookie, deps);
+  const j = r.json || {};
+  const pl = j.playlist;
+  if (!pl || (j.code != null && Number(j.code) !== 200)) throw makeErr('歌单不存在或无法访问', 404);
+  const tracks = (Array.isArray(pl.tracks) ? pl.tracks : []).map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+  const val = {
+    id: String(pl.id || pid),
+    name: String(pl.name || ''),
+    pic: httpsUrl(pl.coverImgUrl || ''),
+    playCount: Number(pl.playCount || 0),
+    trackCount: Number(pl.trackCount || tracks.length),
+    tracks: tracks
+  };
+  playlistCache.set(pid, { v: val, t: deps.now() + 2 * 60 * 1000 });
+  if (playlistCache.size > 30) playlistCache.delete(playlistCache.keys().next().value);
+  return val;
+}
+
+/* ── 播放直链 ── */
+async function songUrl(store, id, level, opts) {
+  const deps = depsOf(opts);
+  const sid = String(id || '').trim();
+  if (!/^\d+$/.test(sid)) throw makeErr('歌曲 id 不合法', 400);
+  const reqLevel = LEVELS.indexOf(String(level || '')) >= 0 ? String(level) : DEFAULT_LEVEL;
+  const auth = readAuth(store);
+  const loggedIn = hasLogin(auth);
+  const cookie = cookieHeaderFromAuth(auth);
+
+  async function callLevel(lv) {
+    let r = await eapiRequest('/eapi/song/enhance/player/url/v1', {
+      ids: '[' + sid + ']', level: lv, encodeType: 'aac'
+    }, cookie, deps);
+    if (Number(r.json.code) === 301 && loggedIn) {
+      /* 对齐 jianyin getSongUrl：会话可能被网关判过期，先刷一次账号会话再重试 */
+      try { await eapiRequest('/eapi/w/nuser/account/get', {}, cookie, deps); } catch (e) {}
+      r = await eapiRequest('/eapi/song/enhance/player/url/v1', {
+        ids: '[' + sid + ']', level: lv, encodeType: 'aac'
+      }, cookie, deps);
+    }
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('获取播放地址失败（网易云 code ' + j.code + '）', 502);
+    return (Array.isArray(j.data) && j.data[0]) || {};
+  }
+
+  const order = [];
+  [reqLevel, 'exhigh', 'standard'].forEach(function (lv) { if (order.indexOf(lv) < 0) order.push(lv); });
+  let last = {};
+  for (let i = 0; i < order.length; i++) {
+    const d = await callLevel(order[i]);
+    last = d;
+    const url = httpsUrl(d.url || '');
+    if (url) {
+      return {
+        url: url,
+        br: Number(d.br || 0),
+        level: String(d.level || order[i]),
+        trial: !!(d.freeTrialInfo),
+        message: ''
+      };
+    }
+  }
+  const msg = loggedIn
+    ? '这首歌暂无可用音源（可能需要网易云会员）'
+    : '这首歌暂无可用音源（需要登录网易云，请联系管理员扫码登录）';
+  return { url: '', br: 0, level: reqLevel, trial: false, message: msg };
+}
+
+module.exports = {
+  KEY_AUTH,
+  LEVELS,
+  DEFAULT_LEVEL,
+  status,
+  qrCreate,
+  qrCheck,
+  logout,
+  home,
+  search,
+  playlist,
+  songUrl,
+  _internals: {
+    eapiEncrypt,
+    parseCookieHeader,
+    parseSetCookies,
+    cookieHeaderFromAuth,
+    normalizeSong,
+    normalizeTrack,
+    readAuth,
+    writeAuth,
+    clearCaches: function () {
+      invalidateStatusCache();
+      homeCache.at = 0;
+      homeCache.value = null;
+      searchCache.clear();
+      playlistCache.clear();
+      pending.clear();
+    },
+    pending
+  }
+};

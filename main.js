@@ -19,6 +19,7 @@ const TC = require('./transcode');
 const { createWatcher } = require('./watch');
 const YT = require('./tools/yt');
 const GEO = require('./tools/geo');
+const NETEASE = require('./tools/netease');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -942,6 +943,33 @@ function bindIpc() {
       return { ok: true, data: await YT.ytGet(String(name), params || {}) };
     } catch (err) {
       return { ok: false, error: (err && err.message) || '云听接口失败' };
+    }
+  });
+
+  /* 在线音乐（网易云）：桌面本地模式走主进程（网页/远程走 tools/serve.js 的 /api/online/*）。
+     桌面端固定 admin 用户，扫码登录的 Cookie 存本机 fm.db，桌面与本地服务共用。 */
+  ipcMain.handle('fm:online', async function (e, name, params) {
+    const store = {
+      get: function (k, d) { try { return DB.getSetting(getDb(), k, d); } catch (err) { return d; } },
+      set: function (k, v) { try { DB.setSetting(getDb(), k, v); } catch (err) {} }
+    };
+    const P = params || {};
+    try {
+      let data;
+      switch (String(name)) {
+        case 'status': data = await NETEASE.status(store); break;
+        case 'home': data = await NETEASE.home(store, { skipCache: !!P.refresh }); break;
+        case 'search': data = await NETEASE.search(store, String(P.q || P.kw || ''), Number(P.page) || 1, Number(P.limit) || 50); break;
+        case 'playlist': data = await NETEASE.playlist(store, String(P.id || '')); break;
+        case 'url': data = await NETEASE.songUrl(store, String(P.id || ''), String(P.level || '')); break;
+        case 'qr': data = await NETEASE.qrCreate(store); break;
+        case 'qrCheck': data = await NETEASE.qrCheck(store, String(P.key || '')); break;
+        case 'logout': await NETEASE.logout(store); data = { loggedIn: false }; break;
+        default: return { ok: false, error: '未知的在线音乐接口：' + name, status: 404 };
+      }
+      return { ok: true, data: data };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '网易云接口失败', status: (err && err.status) || 502 };
     }
   });
 
