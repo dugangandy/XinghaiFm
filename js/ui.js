@@ -10565,8 +10565,12 @@
     }
     refs.pbCur.textContent = fmtT(cur);
     refs.pbDur.textContent = fmtT(dur);
-    /* 手机端播放条第二行时间：电台保留节目时段，点播显示当前/总时长 */
-    if (!P.current || !P.current.radio) refs.pbTime.textContent = fmtT(cur) + '/' + fmtT(dur);
+    /* 手机端播放条第二行时间：电台有节目时段时保留时段，没有时补上回放进度；
+       点播（音乐 / 有声书 / 影视）显示当前/总时长，统一跟在副标题后面 */
+    if (!P.current || !P.current.radio || refs.pbTime.hidden) {
+      refs.pbTime.textContent = fmtT(cur) + '/' + fmtT(dur);
+      refs.pbTime.hidden = false;
+    }
     refs.shCur.textContent = fmtT(cur);
     refs.shDur.textContent = fmtT(dur);
     refs.vCur.textContent = fmtT(cur);
