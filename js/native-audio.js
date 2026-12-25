@@ -161,6 +161,9 @@
     const d = state || nativeState();
     if (!d || !d.id) return null;
     const id = String(d.id);
+    /* 在线音乐（music:*）不在资源库里：原生也会为它落盘进度，但不能把这种假 id
+       写进本地库进度或推到服务端 meta，否则活动库会攒一堆听不到的脏记录 */
+    if (id.indexOf('music:') === 0) return d;
     /* 原生记录带资源库上下文：切库后别把别的库的曲目进度并进当前库 / 推到当前库的 meta。
        老记录没有 libId 时无法校验，按旧行为兼容 */
     const curLib = (FM.lib && FM.lib.libId) || '';

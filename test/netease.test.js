@@ -195,3 +195,84 @@ test('songUrl：试听曲标记 trial，非法参数报错', async () => {
   await assert.rejects(N.songUrl(store, 'abc', 'exhigh'), function (e) { assert.equal(e.status, 400); return true; });
   await assert.rejects(N.search(store, '   '), function (e) { assert.equal(e.status, 400); return true; });
 });
+
+test('parseSetCookies：没有 getSetCookie 的老运行时按逗号拆多条 Set-Cookie', () => {
+  const got = N._internals.parseSetCookies({
+    get: function () {
+      return 'MUSIC_U=u1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/, __csrf=c1; Path=/';
+    }
+  });
+  assert.equal(got.MUSIC_U, 'u1');
+  assert.equal(got.__csrf, 'c1');
+});
+
+test('status：上游临时错误码保留登录态并返回 stale，不清共享 Cookie', async () => {
+  N._internals.clearCaches();
+  const store = memStore({
+    [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '旧昵称', avatar: '', vipType: 1, updatedAt: 5 })
+  });
+  const fetchImpl = async function () { return res({ code: -460, message: 'Cheating' }); };
+  const st = await N.status(store, { fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(st.loggedIn, true);
+  assert.equal(st.stale, true);
+  assert.equal(st.nickname, '旧昵称');
+  const saved = JSON.parse(store.data[N.KEY_AUTH]);
+  assert.equal(saved.cookies.MUSIC_U, 'u1');
+});
+
+test('qrCheck：803 没返回 MUSIC_U 时报错且不写登录态', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let n = 0;
+  const fetchImpl = async function () {
+    n++;
+    if (n === 1) return res({ code: 200, unikey: 'k-no-token' });
+    return res({ code: 803, message: '登录成功' }, ['NMTID=only-other; Path=/']);
+  };
+  const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: () => 0 });
+  await assert.rejects(N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: () => 1000 }), /未返回登录凭证/);
+  assert.equal(store.data[N.KEY_AUTH], undefined);
+});
+
+test('songUrl：某档音质返回错误码会回落下一档；登录态 301 重试仍失败时给中文失效提示', async () => {
+  N._internals.clearCaches();
+  const store = memStore({
+    [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '', avatar: '', vipType: 0, updatedAt: 1 })
+  });
+  let n = 0;
+  const fetchImpl = async function () {
+    n++;
+    if (n === 1) return res({ code: 403, message: 'level error' });
+    if (n === 2) return res({ code: 200, data: [{ id: 7, url: 'https://m8/ok.mp3', br: 320000, level: 'exhigh' }] });
+    return res({ code: 301, message: 'not login' });
+  };
+  const ok = await N.songUrl(store, 7, 'lossless', { fetchImpl: fetchImpl });
+  assert.equal(ok.url, 'https://m8/ok.mp3');
+  assert.equal(ok.level, 'exhigh');
+  const bad = await N.songUrl(store, 8, 'exhigh', { fetchImpl: fetchImpl });
+  assert.equal(bad.url, '');
+  assert.match(bad.message, /登录已失效/);
+});
+
+test('home：部分失败不写缓存，下一次请求会重试失败的推荐位', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let failHot = true;
+  const fetchImpl = async function (url) {
+    if (url.indexOf('/personalized/newsong') >= 0) {
+      return res({ code: 200, result: [{ id: 1, name: '新歌', song: { id: 1, name: '新歌', artists: [{ name: 'A' }], duration: 1000 } }] });
+    }
+    if (url.indexOf('/personalized/playlist') >= 0) return res({ code: 200, result: [] });
+    if (url.indexOf('/v6/playlist/detail') >= 0) {
+      if (failHot) throw new Error('network down');
+      return res({ code: 200, playlist: { tracks: [{ id: 2, name: '热歌', ar: [{ name: 'B' }], al: { name: 'AL' }, dt: 1000 }] } });
+    }
+    return res({ code: 500 });
+  };
+  const a = await N.home(store, { fetchImpl: fetchImpl });
+  assert.ok(a.failed.indexOf('hotSongs') >= 0);
+  failHot = false;
+  const b = await N.home(store, { fetchImpl: fetchImpl });
+  assert.equal(b.failed.length, 0);
+  assert.equal(b.hotSongs.length, 1);
+});

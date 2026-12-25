@@ -51,11 +51,17 @@
     };
   }
 
+  /* 通知栏 / 锁屏第二行（副标题）：在线音乐用歌手，其余沿用专辑名 */
+  function trackSubOf(t, a) {
+    if (t && t.music) return String(t.sub || '网易云音乐');
+    return a ? a.title : '';
+  }
+
   /* 和下面 push() 推的内容一一对应：标题 / 专辑 / 封面 / 能否上下一集 / 是否在播 */
   function keyOf(e) {
     return [
       e.t ? e.t.title : '',
-      e.a ? e.a.title : '',
+      trackSubOf(e.t, e.a),
       /* 封面用同一套解析：电台是台标/节目图，不是专辑封面。
          这里必须和 push() 推给壳的地址同源，否则换台标时指纹不变、回前台的重推会被跳过 */
       coverFor(e.t, e.a),
@@ -87,6 +93,11 @@
       const st = t.station || null;
       if (st && st.image) return absolute(String(st.image));
       return '';
+    }
+    /* 在线音乐（网易云）没有专辑：封面直接挂在 track.image / pic 上，已是远端绝对地址 */
+    if (t && t.music) {
+      const img = String(t.image || t.pic || '');
+      return img ? absolute(img) : '';
     }
     return coverUrl(a);
   }
@@ -162,7 +173,7 @@
     const a = e.a;
     const key = keyOf(e);
     try {
-      NATIVE.setTrack(t ? t.title : '', a ? a.title : '', coverFor(t, a));
+      NATIVE.setTrack(t ? t.title : '', trackSubOf(t, a), coverFor(t, a));
       NATIVE.setNav(e.hasPrev, e.hasNext);
       NATIVE.setPlaying(e.playing);
       const pg = e.nativeOwns
@@ -400,6 +411,8 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
     }
+    /* 在线音乐内部层级（歌单详情 / 搜索页签）先让界面自己退一层，再退历史 */
+    if (FM.ui && typeof FM.ui.onlineBack === 'function' && FM.ui.onlineBack()) return true;
     if (location.hash && location.hash !== '#/' && history.length > 1) {
       history.back();
       return true;

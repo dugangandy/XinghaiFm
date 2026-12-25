@@ -1518,6 +1518,7 @@
   function goBack() {
     if (navLocked()) { toast(NAV_LOCK_TIP); return; }
     if (state.q) { route(); return; }
+    if (onlineBack()) return;
     if (location.hash && location.hash !== '#/' && history.length > 1) { history.back(); return; }
     /* 冷启动直接落在电台播放页（#/radio/<id>）时没有上一页可退，兜底回电台列表 */
     if (state.view === 'radio' && state.radioId) { go('#/radio'); return; }
@@ -3288,6 +3289,28 @@
     return onlineState.wrap;
   }
 
+  /* 在线音乐内部返回（Android 实体返回键 / 顶栏返回箭头共用）：
+     搜索页签 → 发现；歌单详情 → 发现。返回 true 表示这次返回已被在线页消费，外层别再退路由 */
+  function onlineBack() {
+    if (state.q || state.view !== 'music' || musicMode() !== 'online') return false;
+    if (onlineState.tab === 'search') {
+      if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+      onlineState.tab = 'discover';
+      onlineRenderTabs();
+      onlineRenderBody(true);
+      return true;
+    }
+    if (onlineState.playlistId) {
+      onlineState.playlistId = '';
+      onlineState.playlist = null;
+      onlineState.playlistError = '';
+      onlineState.playlistSeq++;
+      onlineRenderBody(true);
+      return true;
+    }
+    return false;
+  }
+
   function onlineRenderTabs() {
     const wrap = onlineRoot();
     if (!wrap) return;
@@ -3556,6 +3579,7 @@
     let seq = 0;
     let key = '';
     let done = false;
+    let fails = 0;
     const body = U.el('div', { class: 'ol-qr' });
     body.innerHTML =
       '<div class="ol-qr-box" data-oqr-box><i class="ol-spin" aria-hidden="true"></i></div>' +
@@ -3607,10 +3631,26 @@
           setRefresh(true);
           return;
         }
+        /* 非 801/802 的异常码别再按 2 秒无限轮询：停下来让用户刷新 */
+        if (code !== 801 && code !== 802) {
+          key = '';
+          setStatus((r && r.message) || '二维码状态异常，请点击刷新', 'err');
+          setRefresh(true);
+          return;
+        }
+        fails = 0;
         setStatus((r && r.message) || (code === 802 ? '已扫码，请在手机上确认' : '等待扫码'), code === 802 ? 'scanned' : '');
         schedule(my);
       } catch (e) {
         if (stopped || done || my !== seq) return;
+        fails++;
+        /* 连续失败 3 次就停：别在服务不可用时无限轮询 */
+        if (fails >= 3) {
+          key = '';
+          setStatus((e && e.message) || '查询登录状态失败，请点击刷新二维码', 'err');
+          setRefresh(true);
+          return;
+        }
         setStatus((e && e.message) || '查询登录状态失败', 'err');
         schedule(my);
       }
@@ -3619,6 +3659,7 @@
       const my = ++seq;
       key = '';
       done = false;
+      fails = 0;
       setRefresh(false);
       setStatus('正在获取二维码…', '');
       const box = body.querySelector('[data-oqr-box]');
@@ -3733,7 +3774,7 @@
       }
     });
     m = openModal({ title: '在线音乐设置', cls: 'ol-settings-modal', body: body, actions: [{ label: '完成', cls: 'btn-primary' }] });
-    if (!onlineState.status) onlineLoadStatus(true).then(function () { if (body.isConnected) paint(); });
+    onlineLoadStatus(false).then(function () { if (body.isConnected) paint(); });
     paint();
   }
 
@@ -3767,6 +3808,10 @@
           onlineRenderTabs();
           onlineRenderBody(true);
           if (next === 'search') {
+            /* 输入框里已有未提交搜索的文字（如防抖期间切走页签）时补触发一次，别让结果还停在历史/旧查询 */
+            if (String(onlineState.searchInput || '').trim() !== onlineState.searchQ) {
+              onlineDoSearch(onlineState.searchInput, { history: false });
+            }
             const inp = wrap.querySelector('[data-ol-search-input]');
             if (inp && !isPhone()) { try { inp.focus(); } catch (err) {} }
           } else if (!onlineState.home && !onlineState.homeLoading) {
@@ -3855,9 +3900,8 @@
     });
 
     onlinePaintAll(true);
-    if (!onlineState.status) {
-      onlineLoadStatus(false).then(function () { if (wrap.isConnected) onlineRenderAccount(); });
-    }
+    /* 每次进入都按 30 秒节流刷新一次账号态：管理员在别处登录/退出后，这里的头像与按钮不能一直停在旧状态 */
+    onlineLoadStatus(false).then(function () { if (wrap.isConnected) onlineRenderAccount(); });
     if (onlineState.tab === 'discover') {
       if (onlineState.playlistId) {
         if (!onlineState.playlist && !onlineState.playlistLoading && !onlineState.playlistError) onlineLoadPlaylist(onlineState.playlistId, false);
@@ -11647,6 +11691,7 @@
     init, renderAll, flushBootRender, paintTrack, syncMode, downloadsChanged,
     closeTopLayer,
     backFallback,
+    onlineBack,
     autoRescan, runScan, enterLib, switchLib, addLibFlow, needRescan, syncScanIfNewer,
     isLibSwitching: function () { return libSwitchDepth > 0; },
     openLibMenu, openLibDrawer, renderStat, renderWelcome, renderBrokenLib,

@@ -541,6 +541,19 @@
         ev.emit('error', e);
         return;
       }
+      /* 在线曲目直链加载/播放失败（CDN 403、签名过期等）：丢掉直链的「新鲜」标记，
+         重新取一次新链再试；仍失败就给在线音乐专用提示，不透出「重新扫描」那类本地库文案 */
+      if (track.music && e && e.code === 'media') {
+        track.urlAt = 0;
+        if (!o.onlineRetry) {
+          load(track, { seek: o.seek, autoplay: o.autoplay, restored: !!o.restored, refresh: true, onlineRetry: true });
+          return;
+        }
+        ev.emit('loading', false);
+        ev.emit('state', false);
+        ev.emit('error', onlineErr('在线音乐加载失败，可能直链已过期，请稍后重试'));
+        return;
+      }
       /* 直播自动重连的这一次也失败了：继续退避重试，重试用尽再报错 */
       if (isRadioLive(track) && o.radioRetry) {
         if (scheduleRadioRecover()) return;
@@ -1310,12 +1323,22 @@
     });
     el.addEventListener('error', function () {
       if (el !== media || !el.src) return;
+      /* 在线曲目加载阶段的失败由 load() 的 catch 统一重试与提示，这里别重复弹 */
+      if (cur && cur.music && mediaTrackId !== cur.id) return;
       if (isRadioLive(cur)) {
         /* 载入阶段（含自动重连的探测）由 once()/load 的 catch 统一处理，别重复报错 */
         if (mediaTrackId !== cur.id) return;
         /* 已建立播放后断流：自动换新线路重连，重试用尽才报错停播 */
         if (scheduleRadioRecover()) return;
         radioAutoRecover = false;
+      }
+      /* 在线曲目播放中断（直链过期 / 网络断开）：清掉直链时效，下次播放自动重新取链 */
+      if (cur && cur.music) {
+        cur.urlAt = 0;
+        ev.emit('loading', false);
+        ev.emit('state', false);
+        ev.emit('error', onlineErr('在线音乐播放中断，可能直链已过期，请重新播放'));
+        return;
       }
       ev.emit('error', new Error('音频无法播放'));
     });

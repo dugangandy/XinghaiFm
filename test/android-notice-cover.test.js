@@ -103,3 +103,23 @@ test('没有任何封面时推空串（壳那边退回应用图标）', () => {
   FM.android.syncMedia(true);
   assert.equal(pushed[0].cover, '');
 });
+
+test('在线音乐：封面用歌曲图、副标题用歌手', () => {
+  pushed.length = 0;
+  cur = {
+    id: 'music:netease:186016', title: '晴天', music: true, sub: '周杰伦',
+    image: 'https://p1.music.126.net/x.jpg', albumId: ''
+  };
+  FM.android.syncMedia(true);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].sub, '周杰伦');
+  assert.equal(pushed[0].cover, 'https://p1.music.126.net/x.jpg');
+});
+
+test('在线音乐没封面时推空串、副标题退回默认文案', () => {
+  pushed.length = 0;
+  cur = { id: 'music:netease:2', title: '无图歌', music: true, sub: '', image: '' };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, '');
+  assert.equal(pushed[0].sub, '网易云音乐');
+});

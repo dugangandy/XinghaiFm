@@ -13,7 +13,9 @@
  */
 
 const crypto = require('node:crypto');
-const qrcode = require('qrcode-generator');
+/* qrcode-generator 延迟加载：服务端更新后万一还没 npm install，也不能让整个进程起不来，
+   只有真正生成二维码时才报缺依赖 */
+let qrcodeLib = null;
 
 const EAPI_HOST = 'https://interface.music.163.com';
 const EAPI_KEY = 'e82ckenh8dichen8';
@@ -85,7 +87,9 @@ function parseSetCookies(headers, res) {
   else if (res && res.headers && typeof res.headers.raw === 'function') list = res.headers.raw()['set-cookie'] || [];
   else if (headers && typeof headers.get === 'function') {
     const one = headers.get('set-cookie');
-    if (one) list = [one];
+    /* 老运行时（Node 18）没有 getSetCookie，多条 Set-Cookie 会按 ", " 并成一条：
+       按「逗号 + 下一个 name=」拆开，别被 Expires=Wed, 21 Oct… 里的逗号骗了 */
+    if (one) list = String(one).split(/,(?=\s*[^;,=\s]+=)/);
   }
   const out = {};
   list.forEach(function (line) {
@@ -266,7 +270,15 @@ async function status(store, opts) {
       statusCache.key = ck; statusCache.at = deps.now(); statusCache.value = val;
       return val;
     }
-    /* 明确失效（code 301 / 账号为空）：清掉共享 Cookie，提示管理员重新扫码 */
+    /* 明确失效（code 301 / 200 但账号为匿名或缺资料）：清掉共享 Cookie，提示管理员重新扫码。
+       风控、限流等其他返回码先保留登录态按旧资料返回 stale，别因一次上游抖动把全站登录清掉 */
+    const code = Number(acc.code || 0);
+    if (code !== 301 && code !== 200) {
+      return {
+        loggedIn: true, nickname: auth.nickname, avatar: auth.avatar,
+        vipType: auth.vipType, updatedAt: auth.updatedAt || 0, stale: true
+      };
+    }
     invalidateStatusCache();
     writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
     return { loggedIn: false, nickname: '', avatar: '', vipType: 0, updatedAt: 0, expired: true };
@@ -292,7 +304,11 @@ function cleanupPending(now) {
 }
 
 function makeQrSvg(url) {
-  const qr = qrcode(0, 'M');
+  if (!qrcodeLib) {
+    try { qrcodeLib = require('qrcode-generator'); }
+    catch (e) { throw makeErr('缺少二维码依赖 qrcode-generator，请先执行 npm install 后重试', 500); }
+  }
+  const qr = qrcodeLib(0, 'M');
   qr.addData(url);
   qr.make();
   return qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
@@ -417,8 +433,11 @@ async function home(store, opts) {
     playlists: parts[2] || [],
     failed: settled.map(function (s, i) { return s.status === 'rejected' ? ['newsong', 'hotSongs', 'playlists'][i] : ''; }).filter(Boolean)
   };
-  homeCache.at = deps.now();
-  homeCache.value = val;
+  /* 有分区失败就不写缓存：下一次请求会重试失败的接口，别让「加载失败」挂满 5 分钟 */
+  if (!val.failed.length) {
+    homeCache.at = deps.now();
+    homeCache.value = val;
+  }
   return val;
 }
 
@@ -499,6 +518,8 @@ async function songUrl(store, id, level, opts) {
   const loggedIn = hasLogin(auth);
   const cookie = cookieHeaderFromAuth(auth);
 
+  let sessionExpired = false;
+  let lastErr = null;
   async function callLevel(lv) {
     let r = await eapiRequest('/eapi/song/enhance/player/url/v1', {
       ids: '[' + sid + ']', level: lv, encodeType: 'aac'
@@ -511,16 +532,22 @@ async function songUrl(store, id, level, opts) {
       }, cookie, deps);
     }
     const j = r.json || {};
-    if (j.code != null && Number(j.code) !== 200) throw makeErr('获取播放地址失败（网易云 code ' + j.code + '）', 502);
+    /* 重试后仍 301：按未登录处理，继续回落或走统一中文提示，不把原始 code 抛给用户 */
+    if (Number(j.code) === 301) { sessionExpired = loggedIn; return {}; }
+    /* 某一档音质返回非 200 不直接中断：记下来继续试下一档，全部失败再报错 */
+    if (j.code != null && Number(j.code) !== 200) {
+      lastErr = makeErr('获取播放地址失败（网易云 code ' + j.code + '）', 502);
+      return {};
+    }
+    lastErr = null;
     return (Array.isArray(j.data) && j.data[0]) || {};
   }
 
   const order = [];
   [reqLevel, 'exhigh', 'standard'].forEach(function (lv) { if (order.indexOf(lv) < 0) order.push(lv); });
-  let last = {};
   for (let i = 0; i < order.length; i++) {
     const d = await callLevel(order[i]);
-    last = d;
+    if (sessionExpired) break;
     const url = httpsUrl(d.url || '');
     if (url) {
       return {
@@ -532,9 +559,12 @@ async function songUrl(store, id, level, opts) {
       };
     }
   }
-  const msg = loggedIn
-    ? '这首歌暂无可用音源（可能需要网易云会员）'
-    : '这首歌暂无可用音源（需要登录网易云，请联系管理员扫码登录）';
+  if (lastErr && !sessionExpired) throw lastErr;
+  const msg = sessionExpired
+    ? '网易云登录已失效，请联系管理员重新扫码登录'
+    : (loggedIn
+      ? '这首歌暂无可用音源（可能需要网易云会员）'
+      : '这首歌暂无可用音源（需要登录网易云，请联系管理员扫码登录）');
   return { url: '', br: 0, level: reqLevel, trial: false, message: msg };
 }
 

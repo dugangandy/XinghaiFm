@@ -127,3 +127,20 @@ test('旧 APK 没带 id 字段的回推仍按旧行为放行', function () {
   assert.equal(s.loaded, true);
   assert.equal(s.pos, 0.5);
 });
+
+test('在线音乐（music:*）的原生进度不并进资源库、不上报', function () {
+  let wrote = 0;
+  FM.lib = {
+    progressOf: function () { return null; },
+    setProgress: function () { wrote++; }
+  };
+  FM.fs = {
+    canSyncMeta: function () { return true; },
+    pushProgress: function () { wrote++; }
+  };
+  const d = NA.syncFromNative({ id: 'music:netease:123', pos: 5000, dur: 200000, t: Date.now() });
+  assert.equal(d.id, 'music:netease:123');
+  assert.equal(wrote, 0);
+  delete FM.lib;
+  delete FM.fs;
+});
