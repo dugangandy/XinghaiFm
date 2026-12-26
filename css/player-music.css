@@ -119,6 +119,17 @@
 #sheet.is-music .sheet-top .icon-btn .i{width:20px;height:20px}
 #sheet.is-music #mpSearchBtn{display:inline-flex;grid-column:2;justify-self:end}
 
+/* 手机竖屏去掉顶栏单独的渐变 + 背景模糊：这层比内容列窄时会在两侧露出未处理背景，
+   顶部看起来像叠了一条矩形色块。让氛围背景直接通铺，图标用投影保证可读。 */
+@media (max-width:619.98px) and (orientation:portrait){
+  #sheet.is-music .sheet-top{
+    background:none;
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+  }
+  #sheet.is-music .sheet-top .icon-btn{filter:drop-shadow(0 1px 4px rgba(0,0,0,.45))}
+}
+
 /* 封面 */
 #sheet.is-music .sheet-stage{
   flex:none;
@@ -753,6 +764,67 @@
 #sheet.is-music .mp-text-btn.danger{color:var(--mp-danger)}
 #sheet.is-music .mp-text-btn.danger:hover{background:rgba(255,122,134,.10)}
 #sheet.is-music .mp-text-btn[hidden]{display:none}
+
+/* ══════════════════════════════════════════════════════════════
+   手机竖屏：对齐参考截图的列宽 / 留白 / 底部密度
+   （全屏歌词页有自己的内边距，不套用 .sheet-inner 的改动）
+   ══════════════════════════════════════════════════════════════ */
+@media (max-width:619.98px) and (orientation:portrait){
+  #sheet.is-music:not(.mp-lrc-open) .sheet-inner{
+    padding-left:5vw;
+    padding-right:5vw;
+    padding-bottom:calc(36px + env(safe-area-inset-bottom,0px));
+  }
+  #sheet.is-music .sheet-meta{margin-top:70px}
+  #sheet.is-music #shSub,
+  #sheet.is-music #shSubText{font-size:15px}
+  #sheet.is-music .mp-lyric,
+  #sheet.is-music .mp-credit{margin-top:20px}
+  #sheet.is-music .mp-lrc-next{margin-top:2px}
+  #sheet.is-music .sheet-scrub-row{margin-top:6px}
+  #sheet.is-music .sheet-scrub-row .tnum{min-width:0}
+  #sheet.is-music #shCur{text-align:left}
+  #sheet.is-music #shDur{text-align:right}
+  #sheet.is-music .mp-actions{
+    margin-inline:-10px;
+    width:calc(100% + 20px);
+    max-width:calc(var(--mp-w) + 20px);
+    padding:18px 0 0;
+  }
+  #sheet.is-music .mp-act-btn .i{width:28px;height:28px}
+  #sheet.is-music .sheet-controls{
+    display:grid;
+    grid-template-columns:1fr auto auto auto 1fr;
+    column-gap:clamp(12px,6.8vw,28px);
+    margin-top:12px;
+    margin-inline:-10px;
+    width:calc(100% + 20px);
+    max-width:calc(var(--mp-w) + 20px);
+    padding:0 2px;
+  }
+  #sheet.is-music .sheet-controls #mpLoop{grid-column:1;justify-self:start}
+  #sheet.is-music .sheet-controls #shPrev{grid-column:2}
+  #sheet.is-music .sheet-controls #shPlay{grid-column:3;width:56px;height:56px}
+  #sheet.is-music .sheet-controls #shNext{grid-column:4}
+  #sheet.is-music .sheet-controls #mpQueue{grid-column:5;justify-self:end}
+  #sheet.is-music .sheet-controls .icon-btn .i{width:30px;height:30px}
+  #sheet.is-music .sheet-controls #mpLoop .i,
+  #sheet.is-music .sheet-controls #mpQueue .i{width:26px;height:26px}
+  #sheet.is-music #shPlay .i{width:28px;height:28px}
+  #sheet.is-music .mp-scrub .scrub-track{height:2px}
+  #sheet.is-music .mp-scrub .scrub-fill::after{width:8px;height:8px}
+}
+
+/* 较矮竖屏：收紧留白，保证首屏仍完整露出底部控制条 */
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:860px){
+  #sheet.is-music:not(.mp-lrc-open) .sheet-inner{
+    padding-bottom:calc(28px + env(safe-area-inset-bottom,0px));
+  }
+  #sheet.is-music .sheet-meta{margin-top:48px}
+  #sheet.is-music .mp-lyric,
+  #sheet.is-music .mp-credit{margin-top:16px}
+  #sheet.is-music .sheet-controls{margin-top:10px}
+}
 
 /* ══════════════════════════════════════════════════════════════
    平板（620 ~ 1023）：右侧抽屉
