@@ -1943,9 +1943,8 @@
     const initial = initialOf(a);
     const coverLib = browseLib || o.libId;
     const cover = a.cover || ((foreign || browseLib) && FM.covers ? FM.covers.forAlbum(a, coverLib) : null);
-    const art = cover
-      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
-      : '<span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
+    const art = (cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '') +
+      '<span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
     const libAttr = foreign ? ' data-lib="' + esc(o.libId) + '"' : '';
     const browseAttr = browseLib ? ' data-browse="' + esc(browseLib) + '"' : '';
     const playAttr = foreign ? libAttr : (browseLib ? ' data-lib="' + esc(browseLib) + '"' : '');
@@ -3434,9 +3433,7 @@
   function localAlbumResultHtml(a, B) {
     const cover = a.cover || ((B.foreign && FM.covers) ? FM.covers.forAlbum(a, B.libId) : '');
     const initial = U.initials(a.title || '', true);
-    const art = cover
-      ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
-      : esc(initial);
+    const art = (cover ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '') + esc(initial);
     const n = Math.max(0, (a.count || 0) - (a.videoCount || 0));
     const seedStyle = a.seed != null ? ' style="' + U.coverVars(a.seed) + '"' : '';
     return '<button type="button" class="ml-album-res-card" data-mres-album="' + esc(a.id) + '" title="' + esc(a.title || '') + '">' +
@@ -3452,9 +3449,7 @@
     const albumTitle = album ? (album.title || '') : '';
     const cover = (album && album.cover) || ((B.foreign && FM.covers && album) ? FM.covers.forAlbum(album, B.libId) : '');
     const initial = U.initials(albumTitle || t.title || '', true);
-    const art = cover
-      ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
-      : esc(initial);
+    const art = (cover ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '') + esc(initial);
     const dur = t.duration || (B.foreign ? 0 : ((L.progressOf(t.id) || {}).d || 0));
     const seedStyle = (album && album.seed != null) ? ' style="' + U.coverVars(album.seed) + '"' : '';
     const libAttr = B.foreign ? ' data-lib="' + esc(B.libId) + '"' : '';
@@ -4084,16 +4079,19 @@
   function setOnlineNav(tab) {
     const next = ['recommend', 'discover', 'charts', 'artists', 'featured'].indexOf(tab) >= 0 ? tab : 'recommend';
     const localSearchOn = !!state.musicSearch || !!state.musicInput || !!state.musicQ;
-    const changed = onlineState.navTab !== next || onlineState.tab !== 'discover' || !!onlineState.playlistId ||
-      (next !== 'featured' && localSearchOn);
+    /* 本地搜索态下再点「精选」也算变化：收起搜索回到专辑网格 */
+    const changed = onlineState.navTab !== next || onlineState.tab !== 'discover' || !!onlineState.playlistId || localSearchOn;
     if (!changed) return;
     if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
-    if (next !== 'featured') {
+    if (localSearchOn) {
       if (localSearchTimer) { clearTimeout(localSearchTimer); localSearchTimer = 0; }
       state.musicSearch = false;
       state.musicInput = '';
       state.musicQ = '';
+    }
+    if (next !== 'featured') {
       gridTail = null;
+      state.gridShown = GRID_BATCH;
     }
     onlineState.tab = 'discover';
     onlineState.navTab = next;
@@ -5035,10 +5033,11 @@
     /* 只读快照库（非活动库）：先切库再取活动库曲目建队列，不能拿快照曲目直接起播 */
     const libId = (B.foreign && B.libId) ? B.libId : '';
     if (libId && libId !== FM.fs.activeId) {
-      if (libNavBusy) return;
+      if (libNavBusy) { toast('正在切换资源库，请稍候', 'warn'); return; }
       libNavBusy = true;
       try {
-        await switchLib(libId);
+        /* keepRoute：当前 hash 就是音乐频道的「精选」页，切过来后应留在原地而不是 resetView 回首页 */
+        await switchLib(libId, { keepRoute: true });
         if (FM.fs.activeId !== libId) return;
       } catch (err) {
         toast((err && err.message) || '切换资源库失败', 'warn');
@@ -5110,7 +5109,7 @@
       const B = kindBrowse('music');
       if (B && !B.model) {
         const scan0 = body.querySelector('.browse-scan');
-        if (scan0) scan0.onclick = function () { switchLib(B.libId); };
+        if (scan0) scan0.onclick = function () { switchLib(B.libId, { keepRoute: true }); };
       }
       observeCards(body, true);
       applyPlayingState(body);
@@ -5676,7 +5675,7 @@
     wrap.addEventListener('error', function (e) {
       const img = e.target;
       if (!img || img.tagName !== 'IMG') return;
-      const cov = img.closest && (img.closest('.oh-cover.has-photo') || img.closest('.os-cover.has-photo'));
+      const cov = img.closest && img.closest('.oh-cover.has-photo, .os-cover.has-photo, .ml-cov.has-photo, .ml-album-res-cover.has-photo, .ol-cover.has-photo');
       if (cov) cov.classList.remove('has-photo');
     }, true);
 
@@ -6052,7 +6051,7 @@
           '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
         '</div>';
       const scan0 = wrap.querySelector('.browse-scan');
-      if (scan0) scan0.onclick = function () { switchLib(B.libId); };
+      if (scan0) scan0.onclick = function () { switchLib(B.libId, { keepRoute: true }); };
       if (foreign && B.libId) wrap.dataset.browse = B.libId;
       return wrap;
     }
