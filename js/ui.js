@@ -1271,7 +1271,8 @@
     return state.view === ch && location.hash === channelHomeHash(ch);
   }
   /* 音乐频道回首页时把本地搜索 / 在线搜索 / 歌单详情这类内部层收掉；
-     mode 传入时同时切到与当前播放曲目一致的音乐来源（在线歌回在线首页，本地歌回本地首页） */
+     mode 传入时切到与当前播放曲目一致的页签（在线歌回「推荐」，本地歌回「精选」），
+     未传入时保留当前页签 */
   function resetMusicChannel(mode) {
     if (localSearchTimer) { clearTimeout(localSearchTimer); localSearchTimer = 0; }
     state.musicSearch = false;
@@ -1288,17 +1289,16 @@
     onlineClearSearchState();
     onlineResetSearchView();
     onlineState.tab = 'discover';
-    onlineState.navTab = 'recommend';
+    if (mode === 'online' || mode === 'local') {
+      onlineState.navTab = FM.channelNav.musicTabOfMode(mode);
+      saveMusicSource(onlineState.navTab);
+    }
     onlineState.playlistId = '';
     onlineState.playlist = null;
     onlineState.playlistError = '';
     onlineState.playlistSeq++;
     onlineState.suggestOpen = false;
     onlineState.suggestIndex = -1;
-    if ((mode === 'online' || mode === 'local') && musicMode() !== mode) {
-      FM.store.write('music.mode', mode);
-      FM.store.touch('music.mode');
-    }
   }
   /* 回频道首页：替换当前历史记录而不是 push，避免返回后历史栈里还留着刚才的子页 */
   function goChannelHome(ch, opts) {
@@ -1934,8 +1934,40 @@
      列表页少一层文字更干净，也省掉每张卡的 albumStat 计算 */
   /* opts.libId / opts.libName：跨库搜索结果。卡片带 data-lib，点击时先切库再进专辑；
      别的库的封面从各自那份索引里现查（FM.covers.forAlbum），查不到才退回首字渐变 */
+  /* 「精选」本地音乐页卡片：版面对齐发现页歌单卡（封面 + 单行标题 + 歌曲数 + 右下独立播放键），
+     不显示右上角心形收藏角标。保留 .card / .card-cover / .card-body 钩子以复用点击、播放态与追加批次 */
+  function localAlbumCard(a, opts) {
+    const o = opts || {};
+    const browseLib = o.browseLib || '';
+    const foreign = !!o.libId && !o.self;
+    const initial = initialOf(a);
+    const coverLib = browseLib || o.libId;
+    const cover = a.cover || ((foreign || browseLib) && FM.covers ? FM.covers.forAlbum(a, coverLib) : null);
+    const art = cover
+      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+      : '<span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
+    const libAttr = foreign ? ' data-lib="' + esc(o.libId) + '"' : '';
+    const browseAttr = browseLib ? ' data-browse="' + esc(browseLib) + '"' : '';
+    const playAttr = foreign ? libAttr : (browseLib ? ' data-lib="' + esc(browseLib) + '"' : '');
+    const count = Math.max(0, (a.count || 0) - (a.videoCount || 0));
+    return '<article class="card ml-card' + (a.hidden ? ' is-hidden' : '') + '" data-id="' + a.id + '"' + libAttr + browseAttr + ' draggable="' + (foreign || browseLib ? 'false' : 'true') + '" style="' +
+      U.coverVars(a.seed) + '">' +
+      '<button type="button" class="ml-open" aria-label="打开专辑：' + esc(a.title || '') + '"></button>' +
+      '<div class="card-cover ml-cov' + (cover ? ' has-photo' : '') + '">' +
+        art +
+        (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
+        '<button type="button" class="ml-play" data-act="play-album" data-id="' + a.id + '"' + playAttr + ' title="播放全部" aria-label="播放专辑：' + esc(a.title || '') + '">' + icon('play') + '</button>' +
+      '</div>' +
+      '<div class="card-body ml-body">' +
+        '<h3 class="card-title ml-name" title="' + esc(a.title || '') + '">' + esc(a.title || '') + '</h3>' +
+        '<span class="ml-sub">' + icon('music') + count + ' 首</span>' +
+      '</div>' +
+    '</article>';
+  }
+
   function albumCard(a, opts) {
     const o = opts || {};
+    if (o.variant === 'local') return localAlbumCard(a, o);
     const browseLib = o.browseLib || '';    /* 跨库浏览：卡片本体只进只读详情，播放键才切库 */
     const foreign = !!o.libId && !o.self;
     const initial = initialOf(a);
@@ -1976,7 +2008,8 @@
     /* 首屏只画前 gridShown 张，剩下的滚到底（或点按钮）再追加，避免一次解析几百张卡 */
     const shown = Math.min(list.length, state.gridShown || GRID_BATCH);
     gridTail = list.length > shown ? list : null;
-    return '<div class="grid">' + list.slice(0, shown).map(function (a) { return albumCard(a, gridOpts); }).join('') + '</div>' +
+    const gridCls = 'grid' + (gridOpts && gridOpts.variant === 'local' ? ' ml-grid' : '');
+    return '<div class="' + gridCls + '">' + list.slice(0, shown).map(function (a) { return albumCard(a, gridOpts); }).join('') + '</div>' +
       (gridTail ? moreHtml(list.length - shown) : '');
   }
 
@@ -3281,7 +3314,8 @@
   const onlineState = {
     wrap: null,             /* 当前在线视图根节点：首次绘制时还没挂进 #view，不能靠 querySelector 找 */
     tab: 'discover',        /* discover | search */
-    navTab: 'recommend',    /* recommend | discover | charts | artists（非搜索态的四个内容页签） */
+    navTab: 'recommend',    /* recommend | discover | charts | artists | featured（精选=本地音乐） */
+    navTabReady: false,     /* 首次进入音乐频道时按 music.mode 恢复上次来源页签 */
     status: null,
     statusAt: 0,
     statusLoading: false,
@@ -3327,63 +3361,28 @@
     playlistSeq: 0
   };
 
-  function musicMode() {
-    return FM.store.read('music.mode', 'local') === 'online' ? 'online' : 'local';
+  /* 音乐来源偏好（music.mode）：local ↔ 精选，online ↔ 其余在线页签；
+     首次进入音乐频道时据此恢复上次来源，旧版本默认 local 的用户落到「精选」 */
+  function musicLocalTab() {
+    return (onlineState.navTab || 'recommend') === 'featured';
   }
-  /* 音乐频道共享顶栏：左侧「本地音乐 / 在线音乐」标签，右侧在线账号入口 + 搜索按钮。
-     本地 / 在线两个视图都从这里出，对齐广播频道的「中央台 / 地方台」顶栏 */
-  function musicHeaderHtml(active, opts) {
-    const o = opts || {};
-    const online = active === 'online';
-    const searching = !!o.search;
-    function tab(mode, label) {
-      const on = online ? mode === 'online' : mode === 'local';
-      return '<button type="button" class="music-tab' + (on ? ' on' : '') + '" data-act="music-mode" data-id="' + mode + '"' +
-        ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+  function saveMusicSource(tab) {
+    const want = FM.channelNav.musicModeOfTab(tab);
+    if (FM.store.read('music.mode', 'local') !== want) {
+      FM.store.write('music.mode', want);
+      FM.store.touch('music.mode');
     }
-    return '<div class="music-toolbar">' +
-      '<div class="music-tabs" role="tablist" aria-label="音乐来源">' +
-        tab('local', '本地音乐') + tab('online', '在线音乐') +
-      '</div>' +
-      '<div class="music-actions">' +
-        (online ? '<div class="ol-account" data-oa></div>' : '') +
-        '<button type="button" class="music-search-btn' + (searching ? ' is-active' : '') + '" data-act="music-search"' +
-          ' aria-label="' + (searching ? '关闭搜索' : '搜索音乐') + '" title="' + (searching ? '关闭搜索' : '搜索音乐') + '">' +
-          icon('search') + '</button>' +
-      '</div>' +
-    '</div>';
   }
-  function setMusicMode(mode) {
-    const m = mode === 'online' ? 'online' : 'local';
-    if (localSearchTimer) { clearTimeout(localSearchTimer); localSearchTimer = 0; }
-    state.musicSearch = false;
-    state.musicInput = '';
-    state.musicQ = '';
-    if (m === 'online') {
-      if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
-      onlineState.tab = 'discover';
-      onlineState.navTab = 'recommend';
-      onlineState.playlistId = '';
-      onlineState.playlist = null;
-      onlineState.playlistError = '';
-      onlineState.playlistSeq++;
-    }
-    FM.store.write('music.mode', m);
-    FM.store.touch('music.mode');
-    renderMain();
-    if (refs.view) refs.view.scrollTop = 0;
-  }
-
-  /* 顶栏搜索按钮：在线进入在线搜索页，本地进入本地音乐搜索态；已打开时再点一次收起 */
+  /* 顶栏搜索胶囊：「精选」页签开关本地搜索，其余在线页签进入在线搜索页；正在搜索时再点一次收起 */
   function toggleMusicSearch() {
     if (state.view !== 'music') return;
-    if (musicMode() === 'online') {
-      if (onlineState.tab === 'search') onlineBack();
-      else openOnlineSearch();
+    if (musicLocalTab()) {
+      if (state.musicSearch) closeLocalMusicSearch();
+      else openLocalMusicSearch();
       return;
     }
-    if (state.musicSearch) closeLocalMusicSearch();
-    else openLocalMusicSearch();
+    if (onlineState.tab === 'search') onlineBack();
+    else openOnlineSearch();
   }
   function openOnlineSearch() {
     const wrap = onlineRoot();
@@ -3408,7 +3407,7 @@
   const MUSIC_SEARCH_TRACK_CAP = 40;
 
   function openLocalMusicSearch() {
-    if (state.view !== 'music' || musicMode() !== 'local') return;
+    if (state.view !== 'music' || !musicLocalTab()) return;
     /* 来源库还没有索引时，留在空态页（页面上有「切到该库并扫描」），别把人带进搜不出东西的搜索页 */
     const B = kindBrowse('music');
     if (!B || !B.model) {
@@ -3418,7 +3417,7 @@
     state.musicSearch = true;
     state.musicInput = '';
     state.musicQ = '';
-    renderMain({ quiet: true });
+    onlineRenderBody(true);
     if (refs.view) refs.view.scrollTop = 0;
     const inp = refs.view && refs.view.querySelector('[data-ml-search-input]');
     if (inp && !isPhone()) { try { inp.focus(); } catch (e) {} }
@@ -3428,8 +3427,8 @@
     state.musicSearch = false;
     state.musicInput = '';
     state.musicQ = '';
-    if (state.view !== 'music' || musicMode() !== 'local') return;
-    renderMain({ quiet: true });
+    if (state.view !== 'music' || !musicLocalTab()) return;
+    onlineRenderBody(true);
     if (refs.view) refs.view.scrollTop = 0;
   }
   function localAlbumResultHtml(a, B) {
@@ -3531,7 +3530,7 @@
     '</div>';
   }
   function paintLocalMusicSearch() {
-    if (state.view !== 'music' || musicMode() !== 'local' || !state.musicSearch) return;
+    if (state.view !== 'music' || !musicLocalTab() || !state.musicSearch) return;
     const host = refs.view && refs.view.querySelector('[data-ml-results]');
     if (!host) return;
     host.innerHTML = localSearchResultsHtml(kindBrowse('music'));
@@ -3564,7 +3563,7 @@
       paintLocalMusicSearch();
     }, 180);
   }
-  function bindLocalMusicSearch(wrap, B) {
+  function bindLocalMusicSearch(wrap) {
     wrap.addEventListener('click', function (e) {
       if (e.target.closest('[data-ml-cancel]')) { closeLocalMusicSearch(); return; }
       if (e.target.closest('[data-ml-send]')) { submitLocalMusicSearch(); return; }
@@ -3583,6 +3582,7 @@
         if (state.musicQ) { FM.search.history.push(state.musicQ); paintSearchHint(); }
         const id = alb.dataset.mresAlbum;
         if (!id) return;
+        const B = kindBrowse('music');
         if (B && B.foreign && B.libId) go('#/album/' + id + '/' + encodeURIComponent(B.libId));
         else go('#/album/' + id);
         return;
@@ -3592,6 +3592,7 @@
         if (state.musicQ) { FM.search.history.push(state.musicQ); paintSearchHint(); }
         const id = tr.dataset.mresTrack;
         if (!id) return;
+        const B = kindBrowse('music');
         if (B && B.foreign && B.libId) playTrackIn(B.libId, id, true, { keepRoute: true });
         else playTrackIn(FM.fs.activeId, id, true, null);
       }
@@ -3997,32 +3998,56 @@
     return html;
   }
 
-  /* 顶栏：4 个内容页签 + 搜索胶囊（手机第二行）+ 本地音乐 + 账号（账号由 onlineRenderAccount 填充） */
-  function onlineHeadHtml(searching) {
+  /* 顶栏：5 个内容页签（推荐 / 发现 / 榜单 / 歌手 / 精选）+ 搜索胶囊（手机第二行）+ 账号
+     「精选」页签展示本地音乐页面，不再单独提供本地音乐按钮 */
+  function onlineSearchPillHtml(local) {
+    if (local) {
+      return icon('search') + '<em>搜索本地音乐、专辑或歌曲</em>';
+    }
     const hot = (FM.online.RECOMMEND_WORDS || [])[0] || '晴天';
+    return icon('search') + '<b>' + esc(hot) + '</b><i></i><em>为你推荐 · 热门搜索</em>';
+  }
+  function onlineHeadHtml(searching) {
     const tab = onlineState.navTab || 'recommend';
-    const tabs = [['recommend', '推荐'], ['discover', '发现'], ['charts', '榜单'], ['artists', '歌手']].map(function (t) {
+    const local = tab === 'featured';
+    const tabs = [['recommend', '推荐'], ['discover', '发现'], ['charts', '榜单'], ['artists', '歌手'], ['featured', '精选']].map(function (t) {
       const on = tab === t[0];
       return '<button type="button" class="oh-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-ol-nav="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
     return '<div class="oh-head' + (searching ? ' is-searching' : '') + '"><div class="oh-head-in">' +
       '<span class="oh-brand" aria-hidden="true"><i>星</i><b>星海FM</b><u></u><em>音乐</em></span>' +
-      '<nav class="oh-tabs" role="tablist" aria-label="在线音乐">' + tabs + '</nav>' +
-      '<button type="button" class="oh-search" data-ol-open-search aria-label="搜索在线音乐">' +
-        icon('search') + '<b>' + esc(hot) + '</b><i></i><em>为你推荐 · 热门搜索</em>' +
+      '<nav class="oh-tabs" role="tablist" aria-label="音乐频道">' + tabs + '</nav>' +
+      '<button type="button" class="oh-search" data-ol-open-search data-search-mode="' + (local ? 'local' : 'online') + '" aria-label="' + (local ? '搜索本地音乐' : '搜索在线音乐') + '">' +
+        onlineSearchPillHtml(local) +
       '</button>' +
       '<div class="oh-head-r">' +
-        '<button type="button" class="oh-local" data-act="music-mode" data-id="local" title="切到本地音乐">' + icon('swap') + '<span>本地音乐</span></button>' +
         '<div class="ol-account" data-oa></div>' +
       '</div>' +
     '</div></div>';
   }
 
+  /* 顶栏是否处于搜索态：在线搜索页或「精选」页签的本地搜索 */
+  function musicHeaderSearching() {
+    return onlineState.tab === 'search' || (musicLocalTab() && !!state.musicSearch);
+  }
+
   function paintOnlineHead() {
     const wrap = onlineRoot();
     if (!wrap) return;
+    const local = musicLocalTab();
     const head = wrap.querySelector('.oh-head');
-    if (head) head.classList.toggle('is-searching', onlineState.tab === 'search');
+    if (head) head.classList.toggle('is-searching', musicHeaderSearching());
+    const search = wrap.querySelector('.oh-search');
+    if (search) {
+      const mode = local ? 'local' : 'online';
+      if (search.dataset.searchMode !== mode) {
+        search.dataset.searchMode = mode;
+        search.setAttribute('aria-label', local ? '搜索本地音乐' : '搜索在线音乐');
+        search.innerHTML = onlineSearchPillHtml(local);
+        if (local) stopHotWordRotate(wrap);
+        else startHotWordRotate(wrap);
+      }
+    }
     U.$$('.oh-tab', wrap).forEach(function (b) {
       const on = b.dataset.olNav === onlineState.navTab;
       b.classList.toggle('on', on);
@@ -4030,13 +4055,25 @@
     });
   }
 
-  /* 搜索胶囊热词每 4 秒轮播一个（视图卸载后自动停表） */
+  /* 搜索胶囊热词每 4 秒轮播一个（「精选」页签不轮播；视图卸载后自动停表） */
+  let hotWordTimer = 0;
+  let hotWordWrap = null;
+  function stopHotWordRotate(wrap) {
+    if (!hotWordTimer) return;
+    if (wrap && hotWordWrap !== wrap) return;
+    clearInterval(hotWordTimer);
+    hotWordTimer = 0;
+    hotWordWrap = null;
+  }
   function startHotWordRotate(wrap) {
     const words = (FM.online.RECOMMEND_WORDS || []).filter(Boolean);
     if (!wrap || words.length < 2) return;
+    stopHotWordRotate();
+    if (musicLocalTab()) return;
     let i = 0;
-    const timer = setInterval(function () {
-      if (!wrap.isConnected) { clearInterval(timer); return; }
+    hotWordWrap = wrap;
+    hotWordTimer = setInterval(function () {
+      if (!wrap.isConnected || musicLocalTab()) { stopHotWordRotate(wrap); return; }
       const b = wrap.querySelector('.oh-search b');
       if (!b) return;
       i = (i + 1) % words.length;
@@ -4045,18 +4082,29 @@
   }
 
   function setOnlineNav(tab) {
-    const next = ['recommend', 'discover', 'charts', 'artists'].indexOf(tab) >= 0 ? tab : 'recommend';
-    const changed = onlineState.navTab !== next || onlineState.tab !== 'discover' || !!onlineState.playlistId;
+    const next = ['recommend', 'discover', 'charts', 'artists', 'featured'].indexOf(tab) >= 0 ? tab : 'recommend';
+    const localSearchOn = !!state.musicSearch || !!state.musicInput || !!state.musicQ;
+    const changed = onlineState.navTab !== next || onlineState.tab !== 'discover' || !!onlineState.playlistId ||
+      (next !== 'featured' && localSearchOn);
     if (!changed) return;
     if (onlineState.searchTimer) { clearTimeout(onlineState.searchTimer); onlineState.searchTimer = 0; }
+    if (next !== 'featured') {
+      if (localSearchTimer) { clearTimeout(localSearchTimer); localSearchTimer = 0; }
+      state.musicSearch = false;
+      state.musicInput = '';
+      state.musicQ = '';
+      gridTail = null;
+    }
     onlineState.tab = 'discover';
     onlineState.navTab = next;
+    saveMusicSource(next);
     onlineState.playlistId = '';
     onlineState.playlist = null;
     onlineState.playlistError = '';
     onlineState.playlistSeq++;
     onlineRenderBody(true);
     if (refs.view) refs.view.scrollTop = 0;
+    if (next === 'featured') return;
     if (!onlineState.home && !onlineState.homeLoading) onlineLoadHome(false);
     if (next === 'discover') onlineLoadDiscover(false);
     if (next === 'recommend') onlineKickRecs();
@@ -4108,7 +4156,7 @@
       R.stale = false;
     }
     if (updated) R.cursor = 0;
-    if (updated && state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'recommend') {
+    if (updated && state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'recommend') {
       /* 只替换猜你喜欢这一块，避免整页重绘打断浏览位置 */
       const wrap = onlineRoot();
       const sec = wrap && wrap.querySelector('#ol-sec-recs');
@@ -4155,7 +4203,7 @@
     if (!force && onlineState.discover && Date.now() - onlineState.discoverAt < 5 * 60 * 1000) return;
     onlineState.discoverLoading = true;
     onlineState.discoverError = '';
-    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'discover') onlineRenderBody(true);
+    if (state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'discover') onlineRenderBody(true);
     try {
       const arr = await FM.online.playlists({ limit: 30 });
       onlineState.discover = Array.isArray(arr) ? arr : [];
@@ -4164,7 +4212,7 @@
       onlineState.discoverError = (e && e.message) || '网络异常';
     } finally {
       onlineState.discoverLoading = false;
-      if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'discover') onlineRenderBody(true);
+      if (state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab === 'discover') onlineRenderBody(true);
     }
   }
 
@@ -4829,20 +4877,19 @@
     '</div>';
   }
 
-  /* 在线视图根节点：只在「音乐 Tab + 在线模式」下有效；viewOnlineMusic 创建时就写入，
+  /* 音乐视图根节点：只在音乐 Tab 下有效（含「精选」本地音乐页签）；viewOnlineMusic 创建时就写入，
      首次渲染（还没 append 进 #view）也能直接操作自己的 DOM */
   function onlineRoot() {
-    if (state.view !== 'music' || musicMode() !== 'online') return null;
+    if (state.view !== 'music') return null;
     return onlineState.wrap;
   }
 
   /* 音乐页内部返回（Android 实体返回键 / 顶栏返回箭头共用）：
-     本地音乐搜索 → 专辑列表；在线搜索 → 打开搜索前的内容（歌单详情或发现）；歌单详情 → 发现。
+     本地音乐搜索 → 精选页；在线搜索 → 打开搜索前的内容（歌单详情或发现）；歌单详情 → 发现。
      返回 true 表示这次返回已被音乐页消费，外层别再退路由 */
   function onlineBack() {
     if (state.q || state.view !== 'music') return false;
-    if (musicMode() !== 'online') {
-      if (!state.musicSearch) return false;
+    if (musicLocalTab() && state.musicSearch) {
       closeLocalMusicSearch();
       return true;
     }
@@ -4959,6 +5006,86 @@
     }
   }
 
+  /* 「精选」页签 = 本地音乐页面：搜索态出本地搜索页，否则列出当前音乐来源库的专辑 */
+  function localMusicAlbums(B) {
+    if (!B || !B.model || !B.model.allAlbums) return [];
+    return B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) {
+      /* 音乐页只列含音频曲目的专辑（纯视频文件夹如「10 MP4」不出现） */
+      return ((a.count || 0) - (a.videoCount || 0)) > 0;
+    });
+  }
+  function localMusicCountText(n) {
+    return String(Number(n) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  /* 「播放全部」：按页面显示顺序收集整库音频（跳过视频），与专辑卡的歌曲数口径一致 */
+  function localMusicAllTracks(B) {
+    const model = B && B.model;
+    if (!model || !model.albumTracks) return [];
+    const out = [];
+    localMusicAlbums(B).forEach(function (a) {
+      (model.albumTracks(a.id) || []).forEach(function (t) {
+        if (t && t.kind === 'audio' && t.title) out.push(t);
+      });
+    });
+    return out;
+  }
+  async function playLocalMusicAll() {
+    let B = kindBrowse('music');
+    if (!B || !B.model) return;
+    /* 只读快照库（非活动库）：先切库再取活动库曲目建队列，不能拿快照曲目直接起播 */
+    const libId = (B.foreign && B.libId) ? B.libId : '';
+    if (libId && libId !== FM.fs.activeId) {
+      if (libNavBusy) return;
+      libNavBusy = true;
+      try {
+        await switchLib(libId);
+        if (FM.fs.activeId !== libId) return;
+      } catch (err) {
+        toast((err && err.message) || '切换资源库失败', 'warn');
+        return;
+      } finally { libNavBusy = false; }
+      B = kindBrowse('music');
+    }
+    const tracks = localMusicAllTracks(B);
+    if (!tracks.length) { toast('当前列表没有可播放的音频', 'warn'); return; }
+    P.setQueue(tracks, 0, { autoplay: true });
+  }
+  function localMusicBodyHtml() {
+    const B = kindBrowse('music');
+    const name = browseName(B);
+    const foreign = !!(B && B.foreign);
+    const browseAttr = (foreign && B.libId) ? ' data-browse="' + esc(B.libId) + '"' : '';
+    if (state.musicSearch) {
+      return '<div class="oh-page ml-local-page"' + browseAttr + '>' + localMusicSearchPageHtml(B) + '</div>';
+    }
+    if (!B || !B.model) {
+      /* 当前音乐来源库在本机还没有索引缓存（从没打开过 / 缓存被清）：给说明和出口 */
+      return '<div class="oh-page ml-local-page"><div class="empty"><div class="empty-art">' + icon('music') + '</div>' +
+        '<h3>「' + esc(name) + '」在本机还没有索引</h3>' +
+        '<p>切到这个资源库扫描一次后，就能在这里浏览它（切换会停止当前播放）。</p>' +
+        '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
+      '</div></div>';
+    }
+    const list = localMusicAlbums(B);
+    if (!list.length) {
+      const emptyHead = foreign ? '「' + esc(name) + '」里没有歌曲' : '这里还没有歌曲';
+      return '<div class="oh-page ml-local-page"' + browseAttr + '>' +
+        '<div class="empty"><div class="empty-art">' + icon('music') + '</div>' +
+          '<h3>' + emptyHead + '</h3><p>当前音乐来源库没有歌曲。</p></div>' +
+      '</div>';
+    }
+    const total = list.reduce(function (n, a) {
+      return n + Math.max(0, (a.count || 0) - (a.videoCount || 0));
+    }, 0);
+    return '<div class="oh-page ml-local-page"' + browseAttr + '>' +
+      '<div class="ml-head">' +
+        '<h2>本地专辑<em>' + localMusicCountText(list.length) + ' 张 · ' + localMusicCountText(total) + ' 首</em></h2>' +
+        '<button type="button" class="ml-playall" data-act="ml-play-all" aria-label="播放全部本地专辑">' + icon('play') + '播放全部</button>' +
+      '</div>' +
+      gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true, variant: 'local' }) +
+    '</div>';
+  }
+
   function onlineRenderBody(force) {
     const wrap = onlineRoot();
     if (!wrap) return;
@@ -4975,6 +5102,18 @@
       onlineSyncSearchChrome();
       onlinePaintSuggest();
       onlinePaintSheet();
+      return;
+    }
+    /* 「精选」页签：本地音乐页面（专辑网格 / 本地搜索），不参与在线数据重绘 */
+    if (musicLocalTab()) {
+      body.innerHTML = localMusicBodyHtml();
+      const B = kindBrowse('music');
+      if (B && !B.model) {
+        const scan0 = body.querySelector('.browse-scan');
+        if (scan0) scan0.onclick = function () { switchLib(B.libId); };
+      }
+      observeCards(body, true);
+      applyPlayingState(body);
       return;
     }
     if (onlineState.playlistId) {
@@ -5040,7 +5179,7 @@
     if (!force && onlineState.home && Date.now() - onlineState.homeAt < 60 * 1000) return;
     onlineState.homeLoading = true;
     onlineState.homeError = '';
-    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId) onlineRenderBody(true);
+    if (state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab !== 'featured') onlineRenderBody(true);
     try {
       const H = await FM.online.home({ refresh: !!force });
       onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], failed: [] };
@@ -5051,7 +5190,7 @@
       if (onlineState.home) toast('刷新推荐失败：' + msg, 'warn');
     } finally {
       onlineState.homeLoading = false;
-      if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && !onlineState.playlistId) onlineRenderBody(true);
+      if (state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab !== 'featured') onlineRenderBody(true);
     }
   }
 
@@ -5064,7 +5203,7 @@
     onlineState.playlistError = '';
     if (!force) onlineState.playlist = null;
     const seq = ++onlineState.playlistSeq;
-    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover') onlineRenderBody(true);
+    if (state.view === 'music' && onlineState.tab === 'discover' && onlineState.navTab !== 'featured') onlineRenderBody(true);
     if (refs.view) refs.view.scrollTop = 0;
     try {
       const pl = await FM.online.playlist(id);
@@ -5076,7 +5215,7 @@
     } finally {
       if (seq === onlineState.playlistSeq) {
         onlineState.playlistLoading = false;
-        if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'discover' && onlineState.playlistId === id) {
+        if (state.view === 'music' && onlineState.tab === 'discover' && onlineState.navTab !== 'featured' && onlineState.playlistId === id) {
           onlineRenderBody(true);
         }
       }
@@ -5173,7 +5312,7 @@
       onlineState.searchTotal = songs.total;
     }
     onlineState.searchLoading = false;
-    if (state.view === 'music' && musicMode() === 'online' && onlineState.tab === 'search') onlinePaintResults();
+    if (state.view === 'music' && onlineState.tab === 'search') onlinePaintResults();
   }
 
   function onlineScheduleSearch() {
@@ -5286,7 +5425,8 @@
 
   /* 登录态变化后（扫码成功 / 退出）：重绘账号并让发现页按新会话重新拉推荐 */
   function onlineReloadAfterAuthChange() {
-    if (state.view !== 'music' || musicMode() !== 'online') return;
+    if (state.view !== 'music') return;
+    if (musicLocalTab()) { onlineRenderAccount(); return; }
     onlinePaintAll(false);
     if (onlineState.tab === 'discover' && !onlineState.playlistId && !onlineState.home && !onlineState.homeLoading) {
       onlineLoadHome(false);
@@ -5521,10 +5661,15 @@
   }
 
   function viewOnlineMusic() {
+    /* 首次进入按 music.mode 恢复上次来源：旧版本默认 local（本地音乐页），对应现在的「精选」页签 */
+    if (!onlineState.navTabReady) {
+      onlineState.navTabReady = true;
+      onlineState.navTab = FM.channelNav.musicTabOfMode(FM.store.read('music.mode', 'local'));
+    }
     const wrap = U.el('div', { class: 'online-view' });
     onlineState.wrap = wrap;
     wrap.innerHTML =
-      onlineHeadHtml(onlineState.tab === 'search') +
+      onlineHeadHtml(musicHeaderSearching()) +
       '<div class="online-body" data-obody></div>';
 
     /* 封面图加载失败：error 不冒泡，用捕获阶段统一去掉 .has-photo，露出渐变 + 首字兜底 */
@@ -5722,7 +5867,7 @@
       }
       const tile = e.target.closest('[data-oh-tile]');
       if (tile) { onlineTile(tile.dataset.ohTile || ''); return; }
-      if (e.target.closest('[data-ol-open-search]')) { openOnlineSearch(); return; }
+      if (e.target.closest('[data-ol-open-search]')) { toggleMusicSearch(); return; }
       const navBtn = e.target.closest('[data-ol-nav]');
       if (navBtn) { setOnlineNav(navBtn.dataset.olNav || 'recommend'); return; }
       if (e.target.closest('[data-ol-playall]')) {
@@ -5842,7 +5987,7 @@
         return;
       }
       if (e.key === 'Escape' && onlineState.songSheetId) { e.preventDefault(); onlineCloseSheet(); return; }
-      if (e.key === 'Escape' && onlineState.tab === 'search') { e.preventDefault(); onlineBack(); return; }
+      if (e.key === 'Escape' && (onlineState.tab === 'search' || (musicLocalTab() && state.musicSearch))) { e.preventDefault(); onlineBack(); return; }
       const tab = e.target.closest && e.target.closest('.oh-tab');
       if (tab && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         const all = U.$$('.oh-tab', wrap);
@@ -5864,10 +6009,11 @@
     });
 
     onlinePaintAll(true);
+    bindLocalMusicSearch(wrap);
     startHotWordRotate(wrap);
     /* 每次进入都按 30 秒节流刷新一次账号态：管理员在别处登录/退出后，这里的头像与按钮不能一直停在旧状态 */
     onlineLoadStatus(false).then(function () { if (wrap.isConnected) onlineRenderAccount(); });
-    if (onlineState.tab === 'discover') {
+    if (onlineState.tab === 'discover' && !musicLocalTab()) {
       if (onlineState.playlistId) {
         if (!onlineState.playlist && !onlineState.playlistLoading && !onlineState.playlistError) onlineLoadPlaylist(onlineState.playlistId, false);
       } else {
@@ -5880,33 +6026,23 @@
     return wrap;
   }
 
-  /* ── 有声书 / 影视 / 音乐：按固定来源库渲染（别的库走只读快照，不切活动库、不断播）；
-     影视与音乐的来源不在本页切换，页头不提供「选择资源库」 ── */
+  /* ── 有声书 / 影视：按固定来源库渲染（别的库走只读快照，不切活动库、不断播）；
+     音乐频道统一走在线音乐外壳（推荐 / 发现 / 榜单 / 歌手 / 精选），来源不在本页切换 ── */
   function viewKind(kind) {
+    if (kind === 'music') return viewOnlineMusic();
     const isV = kind === 'video';
-    const isM = kind === 'music';
-    if (isM && musicMode() === 'online') return viewOnlineMusic();
-    const title = isV ? '影视' : (isM ? '音乐' : '有声书');
-    const artIcon = isV ? 'video' : (isM ? 'music' : 'headphones');
+    const title = isV ? '影视' : '有声书';
+    const artIcon = isV ? 'video' : 'headphones';
     const B = kindBrowse(kind);
     const name = browseName(B);
     const foreign = B.foreign;
     const wrap = U.el('div');
-    if (isM) wrap.className = 'music-local-view';
-    const head = isM
-      ? musicHeaderHtml('local', { search: !!state.musicSearch })
-      : '<div class="view-head"><div>' +
+    const head = '<div class="view-head"><div>' +
           '<div class="page-title">' + title + '</div>' +
           '<div class="page-sub">' + esc(name) + '</div>' +
         '</div>' +
         (isV ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
         '</div>';
-    if (isM && state.musicSearch) {
-      if (foreign && B.libId) wrap.dataset.browse = B.libId;
-      wrap.innerHTML = head + localMusicSearchPageHtml(B);
-      bindLocalMusicSearch(wrap, B);
-      return wrap;
-    }
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
       wrap.innerHTML = head +
@@ -5922,29 +6058,21 @@
     }
     const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) {
       if (isV) return a.videoCount > 0;
-      /* 音乐页只列含音频曲目的专辑（纯视频文件夹如「10 MP4」不出现） */
-      if (isM) return ((a.count || 0) - (a.videoCount || 0)) > 0;
       return !a.videoCount;
     });
     if (foreign && B.libId) wrap.dataset.browse = B.libId;
     const emptyHead = isV
       ? (foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视')
-      : (isM
-        ? (foreign ? '「' + esc(name) + '」里没有歌曲' : '这里还没有歌曲')
-        : (foreign ? '「' + esc(name) + '」里没有有声书' : '这里还没有有声书'));
+      : (foreign ? '「' + esc(name) + '」里没有有声书' : '这里还没有有声书');
     const emptyTip = isV
       ? '当前影视来源库没有视频文件。'
-      : (isM
-        ? '当前音乐来源库没有歌曲。'
-        : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。');
+      : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。';
     wrap.innerHTML = head +
       (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
         : '<div class="empty"><div class="empty-art">' + icon(artIcon) + '</div>' +
           '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
-    if (!isM) {
-      const sub = wrap.querySelector('.page-sub');
-      if (sub) sub.textContent = name + ' · ' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑');
-    }
+    const sub = wrap.querySelector('.page-sub');
+    if (sub) sub.textContent = name + ' · ' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑');
     return wrap;
   }
 
@@ -9095,8 +9223,6 @@
           break;
         case 'home-shuffle': shuffleHomeSection(actEl); break;
         case 'nav': if (actEl.dataset.hash) go(actEl.dataset.hash); break;
-        case 'music-mode': setMusicMode(id); break;
-        case 'music-search': toggleMusicSearch(); break;
         case 'open-downloads': if (FM.android) FM.android.openDownloads(); break;
         /* 桌面端页内返回保持浏览器后退；手机 / 壳内走频道收口，和硬件返回键一致 */
         case 'channel-back': if (inlineBack()) history.back(); else goBack(); break;
@@ -9155,6 +9281,7 @@
           break;
         }
         case 'grid-more': appendGridBatch(); break;
+        case 'ml-play-all': playLocalMusicAll(); break;
         case 'scan': addLibFlow(); break;
         case 'rescan': doScan(); break;
         case 'retry': location.reload(); break;
@@ -10911,7 +11038,7 @@
     const t = P.current;
     if (t && mpIsMusicTrack(t)) { mpLastMode = mpModeOf(t); return mpLastMode; }
     if (mpLastMode) return mpLastMode;
-    return musicMode() === 'online' ? 'online' : 'local';
+    return FM.channelNav.musicModeOfTab(onlineState.navTab);
   }
   function mpOverlayLayout() {
     try { return !window.matchMedia('(min-width: 1024px)').matches; } catch (e) { return window.innerWidth < 1024; }

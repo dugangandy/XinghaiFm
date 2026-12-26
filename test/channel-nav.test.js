@@ -86,6 +86,17 @@ test('ofTrack：本地音频按专辑来源 / 当前频道判定，不被共用�
   assert.strictEqual(C.ofTrack({ track: t, view: 'downloads', isMusicTrack: true }), 'music');
 });
 
+test('musicTabOfMode / musicModeOfTab：精选=本地音乐，其余页签=在线音乐', function () {
+  const C = load();
+  assert.strictEqual(C.musicTabOfMode('online'), 'recommend');
+  assert.strictEqual(C.musicTabOfMode('local'), 'featured');
+  assert.strictEqual(C.musicTabOfMode(''), 'featured');
+  assert.strictEqual(C.musicModeOfTab('featured'), 'local');
+  ['recommend', 'discover', 'charts', 'artists'].forEach(function (t) {
+    assert.strictEqual(C.musicModeOfTab(t), 'online');
+  });
+});
+
 test('ofView：顶层 tab 与各子页归属', function () {
   const C = load();
   ['home', 'audiobook', 'radio', 'music', 'video', 'me'].forEach(function (v) {

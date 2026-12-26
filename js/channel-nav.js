@@ -60,6 +60,22 @@
     return 'home';
   }
 
+  /* 音乐页签与来源偏好（music.mode）互转：「精选」承载本地音乐页面；
+     其余页签（推荐 / 发现 / 榜单 / 歌手）都算在线音乐。旧值 local / 未设置都落到「精选」。 */
+  function musicTabOfMode(mode) {
+    return mode === 'online' ? 'recommend' : 'featured';
+  }
+  function musicModeOfTab(tab) {
+    return tab === 'featured' ? 'local' : 'online';
+  }
+
   root.FM = root.FM || {};
-  root.FM.channelNav = { homeHash: homeHash, ofAlbum: ofAlbum, ofTrack: ofTrack, ofView: ofView };
+  root.FM.channelNav = {
+    homeHash: homeHash,
+    ofAlbum: ofAlbum,
+    ofTrack: ofTrack,
+    ofView: ofView,
+    musicTabOfMode: musicTabOfMode,
+    musicModeOfTab: musicModeOfTab
+  };
 })(window);
