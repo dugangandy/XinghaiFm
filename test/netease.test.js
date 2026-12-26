@@ -375,6 +375,9 @@ test('home：部分失败不写缓存，下一次请求会重试失败的推荐�
     if (url.indexOf('/discovery/newAlbum') >= 0) {
       return res({ code: 200, albums: [{ id: 6, name: '新碟', picUrl: 'http://p/al.jpg', artist: { name: '歌手' } }] });
     }
+    if (url.indexOf('/v3/discovery/recommend/songs') >= 0) {
+      return res({ code: 200, data: { dailySongs: [{ id: 31, name: '日推', ar: [{ name: 'C' }], al: { name: 'AL3', picUrl: 'http://p/d.jpg' }, dt: 2000, fee: 1 }] } });
+    }
     return res({ code: 500 });
   };
   const a = await N.home(store, { fetchImpl: fetchImpl });
@@ -391,6 +394,10 @@ test('home：部分失败不写缓存，下一次请求会重试失败的推荐�
   assert.equal(b.artists[0].pic, 'https://p/a.jpg');
   assert.equal(b.albums.length, 1);
   assert.equal(b.albums[0].artist, '歌手');
+  assert.equal(b.dailySongs.length, 1);
+  assert.equal(b.dailySongs[0].id, '31');
+  assert.deepEqual(b.dailySongs[0].artist, ['C']);
+  assert.equal(b.dailySongs[0].pic, 'https://p/d.jpg');
 });
 
 test('simi / playlists：相似歌曲归一化并排除种子，更多歌单取前 N', async () => {

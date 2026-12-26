@@ -578,6 +578,15 @@ async function home(store, opts) {
     }).filter(function (x) { return x.id && x.name; });
   }
 
+  /* 每日推荐歌曲（网易云 App 每日推荐同款接口）：登录后按账号口味每天更新 */
+  async function dailySongs() {
+    const r = await eapiRequest('/eapi/v3/discovery/recommend/songs', {}, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('每日推荐暂不可用', 502);
+    const arr = (j.data && Array.isArray(j.data.dailySongs)) ? j.data.dailySongs : [];
+    return arr.map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+  }
+
   /* 榜单：热歌榜复用 hot() 的结果，其余两榜各取一次 playlist/detail；
      同一份数据同时供首页 Top3 与「榜单」页签 Top10 */
   async function chart(def) {
@@ -620,7 +629,7 @@ async function home(store, opts) {
   }
 
   const settled = await Promise.allSettled([
-    newsong(), hot(), playlists(), chart(CHART_DEFS[0]), chart(CHART_DEFS[1]), artists(), albums()
+    newsong(), hot(), playlists(), chart(CHART_DEFS[0]), chart(CHART_DEFS[1]), artists(), albums(), dailySongs()
   ]);
   const parts = settled.map(function (s) { return s.status === 'fulfilled' ? s.value : null; });
   if (parts.every(function (v) { return v === null; })) {
@@ -639,6 +648,7 @@ async function home(store, opts) {
   if (!parts[3] || !parts[4]) failed.push('charts');
   if (!parts[5]) failed.push('artists');
   if (!parts[6]) failed.push('albums');
+  if (!parts[7]) failed.push('dailySongs');
   const val = {
     newsong: parts[0] || [],
     hotSongs: hotSongs,
@@ -646,6 +656,7 @@ async function home(store, opts) {
     charts: charts,
     artists: parts[5] || [],
     albums: parts[6] || [],
+    dailySongs: parts[7] || [],
     failed: failed
   };
   /* 有分区失败就不写缓存：下一次请求会重试失败的接口，别让「加载失败」挂满 5 分钟 */

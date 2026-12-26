@@ -3728,7 +3728,7 @@
           '<path d="M0 194 66 162 120 184 174 154 240 182 300 164V220H0Z" fill="#1B0806" opacity=".62"/>' +
         '</svg>' +
         '<span class="oh-date"><b>' + dt.day + '</b><i>' + dt.mon + '</i></span>' +
-        '<span class="oh-hero-txt"><b>每日推荐</b><em>新歌 + 热歌精选</em></span>' +
+        '<span class="oh-hero-txt"><b>每日推荐</b><em>按你的口味 · 每日更新</em></span>' +
         '<span class="oh-hero-play">' + icon('play') + '</span>' +
       '</button>' +
       '<div class="oh-tiles" role="group" aria-label="快捷入口">' + ohTilesHtml() + '</div>' +
@@ -3943,7 +3943,6 @@
       return '<div class="ol-state"><span>暂无可推荐的歌单</span></div>';
     }
     return '<div class="oh-page">' +
-      ohHead('发现歌单', list.length + ' 个') +
       '<div class="oh-discgrid">' + list.map(ohPlCard).join('') + '</div>' +
       (onlineState.discoverError ? '<div class="oh-note">更多歌单加载失败，已显示首页推荐</div>' : '') +
     '</div>';
@@ -4236,6 +4235,8 @@
   }
   function ohMixList() {
     const H = onlineState.home || {};
+    /* 每日推荐 / 私人漫游：优先用网易云每日推荐歌曲接口；失败或未返回时回退首页混编 */
+    if (Array.isArray(H.dailySongs) && H.dailySongs.length) return H.dailySongs.slice();
     const seen = {};
     const out = [];
     function add(arr) {
@@ -5181,7 +5182,7 @@
     if (state.view === 'music' && onlineState.tab === 'discover' && !onlineState.playlistId && onlineState.navTab !== 'featured') onlineRenderBody(true);
     try {
       const H = await FM.online.home({ refresh: !!force });
-      onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], failed: [] };
+      onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], dailySongs: [], failed: [] };
       onlineState.homeAt = Date.now();
     } catch (e) {
       const msg = (e && e.message) || '网络异常';
@@ -11156,7 +11157,7 @@
     mpHomeWait = true;
     mpLibError = '';
     FM.online.home().then(function (H) {
-      onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], failed: [] };
+      onlineState.home = H || { newsong: [], hotSongs: [], playlists: [], dailySongs: [], failed: [] };
       onlineState.homeAt = Date.now();
       mpHomeWait = false;
       mpRenderPanelIfMusic('online');
