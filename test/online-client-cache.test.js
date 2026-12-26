@@ -26,7 +26,22 @@ function fakeClock(start) {
   };
 }
 
-function makeEnv() {
+/* 让沙箱里的 Date.now()/new Date() 走可控时钟（用于按北京时间自然日分 key 的测试） */
+function fakeDate(nowFn) {
+  const RealDate = Date;
+  function FakeDate() {
+    if (!(this instanceof FakeDate)) return RealDate.apply(null, arguments);
+    if (!arguments.length) return new RealDate(nowFn());
+    return new RealDate(...arguments);
+  }
+  FakeDate.prototype = RealDate.prototype;
+  FakeDate.now = function () { return nowFn(); };
+  FakeDate.parse = RealDate.parse;
+  FakeDate.UTC = RealDate.UTC;
+  return FakeDate;
+}
+
+function makeEnv(nowFn) {
   const state = { calls: [], data: {}, fail: false };
   const store = {
     read: function (k, d) { return d; },
@@ -57,6 +72,7 @@ function makeEnv() {
     URLSearchParams: URLSearchParams,
     console: console
   };
+  if (nowFn) sandbox.Date = fakeDate(nowFn);
   const ctx = vm.createContext(sandbox);
   vm.runInContext(CACHE_SRC, ctx, { filename: 'online-cache.js' });
   vm.runInContext(ONLINE_SRC, ctx, { filename: 'online.js' });
@@ -206,6 +222,26 @@ test('空歌词不缓存：偶发空结果不卡住 7 天，有歌词后正常�
   const d = await env.O.lyric('123');
   assert.equal(hits(env.state, '/api/online/lyric'), 3, '有歌词后命中缓存');
   assert.equal(d.lines[0][1], '有歌词了');
+});
+
+test('每日推荐缓存按北京时间自然日分 key：跨 0 点后不复用昨天的缓存', async function () {
+  let now = Date.UTC(2026, 0, 1, 15, 57, 0);   /* 北京时间 1 月 1 日 23:57 */
+  const env = makeEnv(function () { return now; });
+  let n = 0;
+  env.state.data['/api/online/daily'] = function () { n++; return [{ id: 100 + n, name: '今日' + n }]; };
+  const a = await env.O.daily();
+  assert.equal(a[0].name, '今日1');
+  assert.equal(hits(env.state, '/api/online/daily'), 1);
+  const b = await env.O.daily();
+  assert.equal(b[0].name, '今日1');
+  assert.equal(hits(env.state, '/api/online/daily'), 1, '同一天新鲜期内命中缓存');
+  now += 6 * 60 * 1000;   /* 北京时间 1 月 2 日 00:03：仍在 10 分钟新鲜期内，但已跨自然日 */
+  const c = await env.O.daily();
+  assert.equal(hits(env.state, '/api/online/daily'), 2, '跨天后 key 变化，必须重新拉取');
+  assert.equal(c[0].name, '今日2');
+  const d = await env.O.daily({ refresh: true });
+  assert.equal(hits(env.state, '/api/online/daily'), 3, '刷新仍穿透缓存');
+  assert.equal(d[0].name, '今日3');
 });
 
 test('clearCache / cacheStats', async function () {

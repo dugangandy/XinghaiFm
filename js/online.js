@@ -24,6 +24,7 @@
   const METHODS = {
     status:   { ipc: 'status',   path: 'status',   method: 'GET' },
     home:     { ipc: 'home',     path: 'home',     method: 'GET' },
+    daily:    { ipc: 'daily',    path: 'daily',    method: 'GET' },
     simi:     { ipc: 'simi',     path: 'simi',     method: 'GET' },
     playlists:{ ipc: 'playlists',path: 'playlists',method: 'GET' },
     search:   { ipc: 'search',   path: 'search',   method: 'GET' },
@@ -54,6 +55,9 @@
     playlist:    { mode: 'fresh', ttl: 10 * MIN, keep: 7 * DAY },
     playlists:   { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
     home:        { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
+    /* 每日推荐：按天更新（后端按北京时间自然日缓存），点击刷新走 refresh 穿透；
+       vary 让缓存 key 随北京时间自然日变化，跨 0 点后必须重新拉取，不能拿昨天的缓存冒充今天 */
+    daily:       { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY, skip: isEmptyDaily, vary: bjtDay },
     simi:        { mode: 'fresh', ttl: 10 * MIN, keep: 3 * DAY },
     search:      { mode: 'fresh', ttl: 5 * MIN,  keep: DAY },
     suggest:     { mode: 'fresh', ttl: 5 * MIN,  keep: DAY }
@@ -61,6 +65,13 @@
 
   function isEmptyLyric(v) {
     return !v || !Array.isArray(v.lines) || !v.lines.length;
+  }
+  function isEmptyDaily(v) {
+    return !Array.isArray(v) || !v.length;
+  }
+  /* 北京时间自然日（与 tools/netease.js 的 beijingDay 口径一致）：每日推荐在 0 点（UTC+8）切换 */
+  function bjtDay() {
+    return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   }
 
   /* 缓存 key = 方法名 + 规范化参数（去掉 refresh，id 走裸数字，值 trim 后按 key 排序） */
@@ -83,7 +94,8 @@
     const policy = CACHE_POLICY[name];
     let out;
     if (policy && FM.ocache && FM.ocache.lookup) {
-      out = await FM.ocache.lookup(cacheKey(name, p), function () { return request(m, p); }, {
+      const key = cacheKey(name, p) + (typeof policy.vary === 'function' ? '|' + policy.vary() : '');
+      out = await FM.ocache.lookup(key, function () { return request(m, p); }, {
         mode: policy.mode,
         ttl: policy.ttl,
         keep: policy.keep,
@@ -201,6 +213,50 @@
     FM.store.touch('online.liked');
     return on;
   }
+  /* 批量收藏 / 取消收藏（每日推荐「收藏全部」、多选批量收藏用）：一次写盘，不反复抖动 store */
+  function setLikedMany(items, on) {
+    const arr = Array.isArray(items) ? items : [];
+    const map = {};
+    arr.forEach(function (it) {
+      const id = normId(it && it.id);
+      if (id) map[id] = it;
+    });
+    const ids = Object.keys(map);
+    if (!ids.length) return 0;
+    let list = liked();
+    let changed = 0;
+    if (on) {
+      const exist = {};
+      list.forEach(function (x) { exist[normId(x.id)] = 1; });
+      const fresh = [];
+      ids.forEach(function (id) {
+        if (exist[id]) return;
+        const it = map[id] || {};
+        const artists = Array.isArray(it.artist) ? it.artist : (it.artist ? [it.artist] : []);
+        fresh.push({
+          id: id,
+          name: String(it.name || it.title || ''),
+          artist: artists.map(String).filter(Boolean),
+          album: String(it.album || ''),
+          pic: normPic(it.pic || it.image || ''),
+          duration: Number(it.duration || 0)
+        });
+        changed++;
+      });
+      if (!changed) return 0;
+      list = fresh.concat(list).slice(0, LIKED_MAX);
+    } else {
+      const drop = {};
+      ids.forEach(function (id) { drop[id] = 1; });
+      const next = list.filter(function (x) { return !drop[normId(x.id)]; });
+      changed = list.length - next.length;
+      if (!changed) return 0;
+      list = next;
+    }
+    FM.store.write('online.liked', list);
+    FM.store.touch('online.liked');
+    return changed;
+  }
 
   /* ── 收藏歌手 / 专辑（本机，和喜欢歌曲同层）── */
   function favList(key) {
@@ -311,6 +367,7 @@
     call,
     status: function () { return call('status'); },
     home: function (opts) { return call('home', { refresh: (opts && opts.refresh) ? '1' : '' }); },
+    daily: function (opts) { return call('daily', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     simi: function (id, opts) {
       const o = opts || {};
       return call('simi', { id: String(id || ''), limit: o.limit || 8 });
@@ -396,6 +453,7 @@
     liked: liked,
     isLiked: isLiked,
     toggleLike: toggleLike,
+    setLikedMany: setLikedMany,
     recent: recent,
     pushRecent: pushRecent,
     likedArtists: function () { return favList('online.liked.artists'); },

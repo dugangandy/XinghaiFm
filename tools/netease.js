@@ -49,6 +49,7 @@ const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
 const plListCache = new Map();
+const dailyCache = { day: '', value: null };
 const pending = new Map();
 
 function makeErr(msg, status) {
@@ -511,6 +512,8 @@ async function qrCheck(store, key, opts) {
     invalidateStatusCache();
     homeCache.at = 0;
     searchCache.clear();
+    dailyCache.day = '';
+    dailyCache.value = null;
     pending.delete(k);
     return {
       code: 803, message: '登录成功', loggedIn: true,
@@ -527,6 +530,8 @@ async function logout(store) {
   invalidateStatusCache();
   homeCache.at = 0;
   searchCache.clear();
+  dailyCache.day = '';
+  dailyCache.value = null;
   suggestCache.clear();
   artistTopCache.clear();
   albumCache.clear();
@@ -687,6 +692,39 @@ async function simi(store, songId, limit, opts) {
     .filter(function (x) { return x.id && x.name && x.id !== sid; });
   simiCache.set(cacheKey, { v: items, t: deps.now() + 10 * 60 * 1000 });
   if (simiCache.size > 60) simiCache.delete(simiCache.keys().next().value);
+  return items;
+}
+
+/* 北京时间自然日：每日推荐在 0 点（UTC+8）切换，缓存与日期都按这个口径 */
+function beijingDay(ts) {
+  const n = Number(ts);
+  const base = isFinite(n) && n > 0 ? n : Date.now();
+  return new Date(base + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/* ── 每日推荐子页：网易云每日推荐歌曲（需要登录网易云账号）──
+   登录态来自全站共享的管理员 Cookie，普通用户没有各自的网易云画像；
+   同一自然日内走缓存，刷新（skipCache）穿透重新拉一次并覆盖当日缓存 */
+async function daily(store, opts) {
+  const deps = depsOf(opts);
+  const day = beijingDay(deps.now());
+  if (!deps.skipCache && dailyCache.day === day && dailyCache.value) return dailyCache.value;
+  const auth = readAuth(store);
+  /* 没登录就别打上游：直接给明确提示，避免匿名请求换来「空列表 / 准备中」这类误导文案。
+     状态码用 403 而不是 401：前端 apiFetch 把所有 401 当作「星海 FM 会话失效」直接跳 /__auth，
+     这里的 401 只是「没登录网易云」，不能把已登录星海 FM 的用户踢回登录页 */
+  if (!hasLogin(auth)) throw makeErr('请先在在线音乐设置里登录网易云账号，再查看每日推荐', 403);
+  const cookie = cookieHeaderFromAuth(auth);
+  const r = await eapiRequest('/eapi/v3/discovery/recommend/songs', {}, cookie, deps);
+  const j = r.json || {};
+  const code = j.code != null ? Number(j.code) : 200;
+  if (code === 301 || code === 302) throw makeErr('请先在在线音乐设置里登录网易云账号，再查看每日推荐', 403);
+  if (code !== 200) throw makeErr('每日推荐暂不可用', 502);
+  const arr = (j.data && Array.isArray(j.data.dailySongs)) ? j.data.dailySongs : [];
+  const items = arr.map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+  if (!items.length) throw makeErr('今日推荐还在准备中，请稍后再试', 502);
+  dailyCache.day = day;
+  dailyCache.value = items;
   return items;
 }
 
@@ -985,6 +1023,7 @@ module.exports = {
   logout,
   home,
   simi,
+  daily,
   playlists: morePlaylists,
   search,
   suggest,
@@ -1015,6 +1054,8 @@ module.exports = {
       playlistCache.clear();
       simiCache.clear();
       plListCache.clear();
+      dailyCache.day = '';
+      dailyCache.value = null;
       pending.clear();
     },
     pending

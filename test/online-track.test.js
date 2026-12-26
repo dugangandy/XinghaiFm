@@ -64,3 +64,41 @@ test('toggleLike：喜欢与取消都按裸数字 id 匹配，带前缀查询也
   assert.equal(env.O.liked().length, 0);
   assert.equal(env.O.isLiked('555'), false);
 });
+
+test('setLikedMany：批量收藏带去重与已存在跳过，返回真实变更数', () => {
+  const env = makeEnv();
+  const items = [
+    { id: 11, name: 'A', artist: ['x'], album: 'al', pic: 'http://p1.music.126.net/a.jpg', duration: 100 },
+    { id: 'music:netease:22', name: 'B' },
+    { id: '22', name: 'B2', artist: 'y' }   /* 带前缀与裸 id 归一后重复，以后者为准 */
+  ];
+  assert.equal(env.O.setLikedMany(items, true), 2);
+  const list = env.O.liked();
+  assert.equal(list.length, 2);
+  assert.equal(env.O.isLiked('11'), true);
+  assert.equal(env.O.isLiked('22'), true);
+  assert.equal(list.find(function (x) { return x.id === '11'; }).pic, 'https://p1.music.126.net/a.jpg', 'http 封面归一成 https');
+  assert.deepEqual(list.find(function (x) { return x.id === '22'; }).artist, ['y']);
+  assert.equal(list.find(function (x) { return x.id === '22'; }).name, 'B2');
+  assert.equal(env.O.setLikedMany(items, true), 0, '已收藏的再收藏不产生变更');
+  assert.equal(env.O.liked().length, 2);
+  assert.equal(env.O.setLikedMany([{ id: '11' }, { id: '999' }], false), 1, '取消只计实际移除的条目');
+  assert.equal(env.O.isLiked('11'), false);
+  assert.equal(env.O.isLiked('22'), true);
+  assert.equal(env.O.setLikedMany([], true), 0);
+  assert.equal(env.O.setLikedMany(null, false), 0);
+});
+
+test('setLikedMany：超过 300 首上限时截断，新收藏靠前、最早的收藏被挤出', () => {
+  const env = makeEnv();
+  assert.equal(env.O.setLikedMany([{ id: '1', name: '旧' }], true), 1);
+  const many = [];
+  for (let i = 2; i <= 305; i++) many.push({ id: String(i), name: 'N' + i });
+  assert.equal(env.O.setLikedMany(many, true), 304);
+  const list = env.O.liked();
+  assert.equal(list.length, 300);
+  assert.equal(list[0].id, '2', '新收藏排在前面');
+  assert.equal(env.O.isLiked('1'), false, '超限后最早的收藏被挤出');
+  assert.equal(env.O.isLiked('301'), true);
+  assert.equal(env.O.isLiked('302'), false);
+});

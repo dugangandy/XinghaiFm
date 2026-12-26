@@ -427,6 +427,59 @@ test('simi / playlists：相似歌曲归一化并排除种子，更多歌单取�
   assert.equal(pls[0].pic, 'https://p/p.jpg');
 });
 
+test('daily：每日推荐归一化、同一自然日走缓存、refresh 穿透、跨天重拉、未登录转提示', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token' }, updatedAt: 1 });
+  const calls = [];
+  const fetchImpl = async function (url) {
+    calls.push(url);
+    return res({ code: 200, data: { dailySongs: [
+      { id: 11, name: '日推一', ar: [{ name: 'A' }, { name: 'B' }], al: { name: 'AL', picUrl: 'http://p/a.jpg' }, dt: 2100, fee: 1 },
+      { id: '', name: '无效', ar: [], al: {}, dt: 0 }
+    ] } });
+  };
+  const t0 = Date.UTC(2026, 11, 26, 2, 0, 0); /* 北京时间 10:00 */
+  const a = await N.daily(store, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/eapi\/v3\/discovery\/recommend\/songs$/);
+  assert.equal(a.length, 1);
+  assert.equal(a[0].id, '11');
+  assert.deepEqual(a[0].artist, ['A', 'B']);
+  assert.equal(a[0].album, 'AL');
+  assert.equal(a[0].pic, 'https://p/a.jpg');
+  assert.equal(a[0].duration, 2100);
+  assert.equal(a[0].fee, 1);
+
+  /* 同一自然日内命中缓存 */
+  await N.daily(store, { fetchImpl: fetchImpl, now: function () { return t0 + 3600 * 1000; } });
+  assert.equal(calls.length, 1);
+  /* 刷新穿透缓存 */
+  await N.daily(store, { fetchImpl: fetchImpl, now: function () { return t0 + 3600 * 1000; }, skipCache: true });
+  assert.equal(calls.length, 2);
+  /* 跨天重新拉取 */
+  await N.daily(store, { fetchImpl: fetchImpl, now: function () { return t0 + 24 * 3600 * 1000; } });
+  assert.equal(calls.length, 3);
+
+  /* 有登录 Cookie 但上游判定失效（301）：仍转成带 403 的中文登录提示（不能回 401，前端会当成星海 FM 会话失效跳登录页） */
+  const loginFetch = async function () { return res({ code: 301, msg: '需要登录' }); };
+  await assert.rejects(function () {
+    return N.daily(store, { fetchImpl: loginFetch, now: function () { return t0 + 48 * 3600 * 1000; } });
+  }, function (e) { return e && e.status === 403 && /登录/.test(e.message); });
+  const emptyFetch = async function () { return res({ code: 200, data: { dailySongs: [] } }); };
+  await assert.rejects(function () {
+    return N.daily(store, { fetchImpl: emptyFetch, now: function () { return t0 + 72 * 3600 * 1000; } });
+  }, /稍后再试/);
+  /* 本地就没有登录 Cookie：直接提示登录，不打上游 */
+  const bare = memStore();
+  let bareCalls = 0;
+  const bareFetch = async function () { bareCalls++; return res({ code: 200, data: { dailySongs: [] } }); };
+  await assert.rejects(function () {
+    return N.daily(bare, { fetchImpl: bareFetch, now: function () { return t0 + 96 * 3600 * 1000; } });
+  }, function (e) { return e && e.status === 403 && /登录/.test(e.message); });
+  assert.equal(bareCalls, 0, '未登录不应请求上游');
+});
+
 test('search：type=artist / type=album 走对应接口并归一化', async () => {
   N._internals.clearCaches();
   const store = memStore();
