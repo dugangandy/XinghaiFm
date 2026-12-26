@@ -231,26 +231,39 @@
   }
 
   /* ── 载入音轨 ── */
-  async function load(track, opts) {
-    const o = opts || {};
-    const my = ++loadToken;
+  /* 源解析成功后才提交当前曲目切换：写 cur / 队列下标并派发 track / queue 事件。
+     取源（在线歌曲取链、电台换线路、转码、重签票据）是可能耗时或失败的异步步骤；
+     以前在 await 之前就改了 cur 并派发 track，后台节流或取源失败时界面和通知栏
+     已切到新曲目，原生 ExoPlayer 却还在放旧曲目。现在旧曲目继续播到新源就绪。 */
+  function commitTrack(track, o) {
+    const opt = o || {};
+    if (cur && cur.id !== track.id) saveProgress(true);
     if (radioStableTimer) { clearTimeout(radioStableTimer); radioStableTimer = 0; }
-    if (!o.radioRetry) {
+    if (!opt.radioRetry) {
       if (radioRetryTimer) { clearTimeout(radioRetryTimer); radioRetryTimer = 0; }
       radioRetry = 0;
       radioAutoRecover = false;
     }
-    if (cur && cur.id !== track.id) saveProgress(true);   // 换集前先把旧集落盘
-    mediaTrackId = null;                                   // 过渡期的 pause/emptied 一律不算
+    mediaTrackId = null;                                    // 过渡期的 pause/emptied 一律不算
     pausedAt = 0; pausedTrackId = null; pausedAway = false; // 换集不触发自动回退
+    if (Array.isArray(opt.queue)) queue = opt.queue;
+    if (typeof opt.index === 'number' && opt.index >= 0) index = opt.index;
+    if (opt.emitQueue) ev.emit('queue', queue, index);
     cur = track;
+  }
+
+  async function load(track, opts) {
+    const o = opts || {};
+    const my = ++loadToken;
+    if (cur && cur.id !== track.id) saveProgress(true);   // 换集前先把旧集落盘
     /* 壳内视频：整条队列交给原生播放器，网页不碰 <video> */
     if (track.kind === 'video' && FM.android) {
+      commitTrack(track, o);
       nativeVideo = true;
       nativePlaying = false;
       try { if (audioEl) stopEl(audioEl); } catch (e) {}
       setKind('video');
-      ev.emit('track', track, { restored: false });
+      ev.emit('track', track, { restored: !!o.restored });
       updateSession(track);
       /* 选集列表用整张专辑的视频集，保证条目完整（不受当前队列子集影响） */
       const albumAll = FM.lib.albumTracks(track.albumId).filter(function (t) { return t.kind === 'video'; });
@@ -276,11 +289,6 @@
       return;
     }
     nativeVideo = false;
-    /* 先按当前状态挂一个元素上去：这样 stopEl 触发的 pause 事件会因为 el !== media
-       被忽略，换集瞬间界面不会闪成「已停止」。真正用哪个等 src 就绪后再确认一次。 */
-    let el = (track.kind === 'video' && !audioOnly) ? videoEl : audioEl;
-    if (media !== el) { if (media) stopEl(media); media = el; }
-    setKind(track.kind === 'video' ? 'video' : 'audio');
     /* 切集就把上一次还在排队的转码取消掉：只让页面「不等了」不够，主进程/服务端
        那边还得停掉 ffmpeg，否则连点几集会在后台排一串没人要的转码，服务端还会
        把 HTTP 连接占满（同域只有 6 条，占满后连播放都会卡住）。
@@ -296,17 +304,17 @@
        在收起播放页时发生的，不能再让界面把它拉回来。 */
     /* 取直链 + 等 CDN 首包可能有 1~3 秒：先告诉界面进入加载态，别让点了像没反应 */
     ev.emit('loading', true);
-    ev.emit('track', track, { restored: !!o.restored });
-    updateSession(track);
     /* 明确不支持的格式（ape / wv）：直接给结论。别放它走到 <audio> 才报
        「播放失败」，更别去转码 —— 转一份要几十秒，等完还不如告诉用户换个文件。 */
     if (FM.media.unsupported(track.ext)) {
       const err = new Error('不支持的文件格式');
       err.code = 'unsupported';
       err.ext = String(track.ext || '').toLowerCase();
+      ev.emit('loading', false);
       ev.emit('error', err);
       return;
     }
+    let trialChanged = false;
     try {
       /* flv 交给后端先重封装成 mp4：首次要等一会儿，之后同一文件走缓存；
          传 { prepare:true } 是因为时长探测也会调 src()，
@@ -365,7 +373,7 @@
               track.level = r.level || '';
               const wasTrial = !!track.trial;
               track.trial = !!r.trial;
-              if (track.trial && !wasTrial) ev.emit('trial', track);
+              if (track.trial && !wasTrial) trialChanged = true;
             } else if (r && r.message) {
               throw onlineErr(r.message);
             }
@@ -393,6 +401,15 @@
         }
       }
       if (my !== loadToken) { if (s && s.revoke) s.revoke(); return; }
+      /* ── 源已就绪，才把新曲目提交给界面 / 通知栏 / 队列下标 ── */
+      commitTrack(track, o);
+      setKind(track.kind === 'video' ? 'video' : 'audio');
+      ev.emit('track', track, { restored: !!o.restored });
+      updateSession(track);
+      if (trialChanged || track._trialPending) {
+        track._trialPending = false;
+        if (track.trial) ev.emit('trial', track);
+      }
       /* 视频集在播放页收起时走 <audio>：同一个文件，只是不让它解码视频轨道。
          上面 emit('track') 之后界面可能自动展开播放页、把 audioOnly 改回来，所以这里再确认。 */
       const asAudio = audioOnly && track.kind === 'video';
@@ -404,7 +421,8 @@
       /* 音频元素一旦被 viz 接进 WebAudio 就退不出来，播这类源只会静音：
          这种情况改用 <video> 播同一个文件，保留原生输出（频谱这部分降级）。 */
       if (noCors && want === audioEl && FM.viz && FM.viz.taken && FM.viz.taken(audioEl)) want = videoEl;
-      if (want !== el) { stopEl(el); media = el = want; }
+      const el = want;
+      if (media !== el) { const prev = media; media = el; if (prev) stopEl(prev); }
       /* 同一个地址又来了（重复点同一集 / 恢复播放）：别再来一遍 src + load。
          普通 URL 会被打断重新缓冲；MediaSource 的地址更严重 —— 同一个 MediaSource
          二次 load 会被 Chrome 判 MEDIA_ERR_SRC_NOT_SUPPORTED。 */
@@ -531,13 +549,19 @@
       if (my !== loadToken) return;
       /* 取消（切集 / 收起播放页）不是播放失败，不弹提示 */
       if (e && e.code === 'aborted') { ev.emit('loading', false); return; }
-      /* 在线曲目取链失败：上一首别继续在后台出声，按钮态回到未播放。
-         同时把元素上残留的上一首源清掉（stopEl 会 pause + 移除 src），
-         否则之后点播放 / 队列会拿着旧地址把上一首放出来 */
+      const sameCur = !!(cur && cur.id === track.id);
+      /* 在线曲目取链失败：切到这一集之前旧曲目一直没停（cur 还是旧的），
+         别再动旧曲目的媒体与状态，只把 loading 收掉并报错；若是当前这一集
+         自身重载失败，才清掉元素上的旧源并把按钮态回到未播放 */
       if (e && e.code === 'online') {
-        try { if (media) stopEl(media); } catch (err) {}
-        ev.emit('loading', false);
-        ev.emit('state', false);
+        if (sameCur) {
+          try { if (media) stopEl(media); } catch (err) {}
+          mediaTrackId = null;
+          ev.emit('loading', false);
+          ev.emit('state', false);
+        } else {
+          ev.emit('loading', false);
+        }
         ev.emit('error', e);
         return;
       }
@@ -546,7 +570,10 @@
       if (track.music && e && e.code === 'media') {
         track.urlAt = 0;
         if (!o.onlineRetry) {
-          load(track, { seek: o.seek, autoplay: o.autoplay, restored: !!o.restored, refresh: true, onlineRetry: true });
+          load(track, {
+            seek: o.seek, autoplay: o.autoplay, restored: !!o.restored,
+            refresh: true, onlineRetry: true, queue: o.queue, index: o.index, emitQueue: o.emitQueue
+          });
           return;
         }
         ev.emit('loading', false);
@@ -570,6 +597,41 @@
     const e = new Error(msg || '在线音乐播放失败');
     e.code = 'online';
     return e;
+  }
+
+  /* ── 下一首在线音乐直链预取 ──
+     后台熄屏时网易云取链要在 WebView 里发网络请求，可能被系统节流几十秒；
+     正在播这首（CPU / 网络都醒着）时先把下一首的直链取好，蓝牙/锁屏按下一首
+     时直接有新鲜地址，load() 不必卡在 await 取链上，界面与原生 ExoPlayer 一起切。 */
+  function storeOnlineUrl(track, r) {
+    if (!track || !r || !r.url) return false;
+    track.directUrl = r.url;
+    track.urls = [r.url];
+    track.urlAt = Date.now();
+    track.br = r.br || 0;
+    track.level = r.level || '';
+    track.trial = !!r.trial;
+    if (track.trial) track._trialPending = true;
+    return true;
+  }
+  function prefetchNextOnline() {
+    if (!FM.online || typeof FM.online.songUrl !== 'function') return;
+    if (!cur || loop === 'one') return;
+    const n = pickNext(false);
+    if (n < 0) return;
+    const t = queue[n];
+    if (!t || t === cur || !t.music || !t.mid || t._prefetching) return;
+    const murl = t.directUrl || (t.urls && t.urls[0]) || '';
+    if (murl && t.urlAt && Date.now() - t.urlAt < 9 * 60 * 1000) return;
+    t._prefetching = true;
+    let p;
+    try {
+      p = FM.online.songUrl(t.mid, { level: FM.online.quality ? FM.online.quality() : '' });
+    } catch (e) { t._prefetching = false; return; }
+    Promise.resolve(p).then(function (r) {
+      t._prefetching = false;
+      storeOnlineUrl(t, r);
+    }, function () { t._prefetching = false; });
   }
 
   /* 电台直播已建立播放后断流/出错：重新取新线路并重连（指数退避，最多 3 次）。
@@ -639,6 +701,8 @@
 
   /* ── 停止并清空（切换资源库时用） ── */
   function stop() {
+    /* 作废还在取源中的切集：否则它稍后返回仍会把新源挂上并起播 */
+    loadToken++;
     if (cur) saveProgress(true);
     /* 切库/清空时把还在排队的转码也撤掉：资源库都换了，转出来的文件没人要 */
     if (prepareCtrl) { try { prepareCtrl.abort(); } catch (e) {} prepareCtrl = null; prepareRel = ''; }
@@ -787,6 +851,7 @@
     if (intent !== playIntent) return; // 等待期间用户按了暂停
     try {
       await media.play();
+      prefetchNextOnline();
     } catch (e) {
       if (e && e.name !== 'AbortError') ev.emit('error', e);
     }
@@ -922,19 +987,31 @@
 
   function setQueue(list, i, opts) {
     queueRestored = false;      /* 用户主动排的队列：服务端下发不再覆盖 */
-    queue = list.slice();
-    index = i;
     const o = opts || {};
+    const nextQueue = list.slice();
+    const at = (typeof i === 'number' && i >= 0 && i < nextQueue.length) ? i : -1;
     if (o.silent) {
+      queue = nextQueue;
+      index = i;
       cur = queue[index] || null;
       ev.emit('track', cur, { restored: true });
       updateSession(cur);
       ev.emit('time', 0, cur ? (cur.duration || 0) : 0);
       ev.emit('state', false);
-    } else if (queue[index]) {
-      load(queue[index], { autoplay: o.autoplay !== false });
+      ev.emit('queue', queue, index);
+      return;
     }
-    ev.emit('queue', queue, index);
+    /* 非静默：新队列与下标等新曲目取源成功后再提交（失败时旧队列 / 旧曲目原样保留） */
+    if (at >= 0) {
+      load(nextQueue[at], {
+        autoplay: o.autoplay !== false,
+        queue: nextQueue, index: at, emitQueue: true
+      });
+    } else {
+      queue = nextQueue;
+      index = i;
+      ev.emit('queue', queue, index);
+    }
   }
 
   function playAlbum(albumId, trackId) {
@@ -958,11 +1035,9 @@
     if (!track) return;
     if (cur && track.id === cur.id && media.src) { play(); return; }
     queueRestored = false;
-    const inQueue = queue.some(t => t.id === track.id);
-    if (inQueue) {
-      index = queue.findIndex(t => t.id === track.id);
-      load(queue[index], { autoplay: true });
-      ev.emit('queue', queue, index);
+    const qi = queue.findIndex(t => t.id === track.id);
+    if (qi >= 0) {
+      load(queue[qi], { autoplay: true, index: qi, emitQueue: true });
     } else {
       const list = FM.lib.albumTracks(track.albumId);
       const i = Math.max(0, list.findIndex(t => t.id === track.id));
@@ -1076,9 +1151,8 @@
       ev.emit('end', cur);
       return;
     }
-    index = n;
-    ev.emit('queue', queue, index);
-    load(queue[index], { autoplay: true, seek: 0 });
+    /* 下标 / 队列高亮 / 界面曲目都等新曲目取源成功后一起切换 */
+    load(queue[n], { autoplay: true, seek: 0, index: n, emitQueue: true });
   }
 
   function prev() {
@@ -1093,9 +1167,7 @@
       if (isRadio) { ev.emit('end', cur); return; }
       n = loop === 'all' ? queue.length - 1 : 0;
     }
-    index = n;
-    ev.emit('queue', queue, index);
-    load(queue[index], { autoplay: true, seek: 0 });
+    load(queue[n], { autoplay: true, seek: 0, index: n, emitQueue: true });
   }
 
   /* ── 倍速 ── */

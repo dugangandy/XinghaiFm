@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.media3.common.AudioAttributes
@@ -39,6 +40,9 @@ class AudioPlayer(private val ctx: Context) {
         private const val PREFS = "fm_audio"
         private const val KEY_PROGRESS = "last_progress"
         private const val PERSIST_EVERY_MS = 5000L
+        /* 重试等待期间 ExoPlayer 处于 IDLE、不持有自己的唤醒锁：临时拿一把
+           短锁让退避定时器和重新缓冲能在熄屏/Doze 下跑完 */
+        private const val RETRY_WAKE_MS = 60_000L
 
         /* 主线程访问；MainActivity 创建后立刻登记，供 audioState() / 媒体按钮判断 */
         @Volatile
@@ -75,6 +79,20 @@ class AudioPlayer(private val ctx: Context) {
 
     private var player: ExoPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val retry = AudioRetry()
+    /* 最近一次 load 的参数：重试时按它重建数据源（重新读 CookieManager 拿最新会话 cookie） */
+    private data class LoadReq(
+        val id: String,
+        val rel: String,
+        val startMs: Long,
+        val autoplay: Boolean,
+        val speed: Float,
+        val radio: Boolean
+    )
+    private var lastReq: LoadReq? = null
+    private var retryTask: Runnable? = null
+    private var retryPending = false
+    private var retryWake: PowerManager.WakeLock? = null
 
     /* 上次把进度写进 SharedPreferences 的时刻（毫秒）。audioState() 把它带给网页，
        用来和本地/服务端的进度比新旧——暂停很久的记录不能拿「现在」冒充新进度覆盖别处 */
@@ -227,30 +245,48 @@ class AudioPlayer(private val ctx: Context) {
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 Log.d(TAG, "isPlaying=" + playing)
+                if (playing) markHealthy()
                 persistNow()
                 syncPersistTick()
-                onState?.invoke()
+                /* 重试等待中不把状态推成暂停：通知栏保持播放态，恢复后无缝接上 */
+                if (!retryPending) onState?.invoke()
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) {
-                    persistNow()
-                    onEnded?.invoke()
-                } else {
-                    onState?.invoke()
+                when (state) {
+                    Player.STATE_ENDED -> {
+                        persistNow()
+                        onEnded?.invoke()
+                    }
+                    Player.STATE_READY -> {
+                        markHealthy()
+                        persistNow()
+                        onState?.invoke()
+                    }
+                    else -> {
+                        if (!retryPending) onState?.invoke()
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "error " + error.errorCodeName + " " + (error.message ?: ""))
-                /* 置脏：下次 load() 即使 id/URL 相同也要重建数据源（过期签名地址、
-                   网络恢复后重试都靠这个标记触发重新 prepare） */
+                /* 置脏：即使重试后 id/URL 相同也要重建数据源；也供 PlaybackService
+                   在重试用尽后把播放指令交回网页重新取源 */
                 hadError = true
                 persistNow()
-                val net = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-                onError?.invoke(if (net) Msg.NET_FAIL else "播放失败，请稍后重试")
+                val status = httpStatusOf(error)
+                val delay = retry.nextDelayMs(error.errorCode, trackRadio, status)
+                if (delay != null) {
+                    /* 瞬时网络错误：先不报错，退避后重建数据源（重读会话 cookie）再试。
+                       重试成功前网页/通知栏不知道出过错，避免一次抖动就把后台播放停掉 */
+                    scheduleRetry(delay)
+                    return
+                }
+                cancelRetry()
+                onError?.invoke(
+                    if (retry.isNetworkError(error.errorCode)) Msg.NET_FAIL else "播放失败，请稍后重试"
+                )
                 onState?.invoke()
             }
         })
@@ -285,6 +321,10 @@ class AudioPlayer(private val ctx: Context) {
      * 同一集重复调用只做 seek / play，不重建管线 —— 避免恢复时白拉一次源。
      */
     fun load(id: String, rel: String, startMs: Long, autoplay: Boolean, speed: Float, radio: Boolean = false) {
+        /* 用户/网页发起了新的载入：之前挂着的退避重试作废，重试计数也重新开始 */
+        cancelRetry()
+        retry.reset()
+        lastReq = LoadReq(id, rel, startMs, autoplay, speed, radio)
         val url = resolveUrl(rel)
         if (url.isEmpty()) {
             onError?.invoke("服务器地址为空")
@@ -349,7 +389,24 @@ class AudioPlayer(private val ctx: Context) {
 
     fun play() {
         persistReady = true
-        player?.play()
+        /* 等待退避重试期间按了播放：别等定时器，立刻尝试重建数据源 */
+        if (retryPending) {
+            retryTask?.let { handler.removeCallbacks(it) }
+            retryTask = null
+            retryPending = false
+            attemptRetry(true)
+            return
+        }
+        val p = player
+        /* 已报错停在 IDLE 的实例直接 play() 不会重新取源：按上次请求重建数据源（重读
+           cookie / 重新 resolveUrl）再起播。PlaybackService 在 hasError 时把指令交回
+           网页，网页最终也会走到这里，两条路都能恢复 */
+        if (hadError && p != null && p.playbackState == Player.STATE_IDLE && lastReq != null) {
+            retry.reset()
+            attemptRetry(true)
+            return
+        }
+        p?.play()
         persistNow()
         syncPersistTick()
         refreshStateCache()
@@ -357,6 +414,8 @@ class AudioPlayer(private val ctx: Context) {
     }
 
     fun pause() {
+        /* 暂停是用户的明确意图：挂着的自动重试必须取消，否则几秒后又自己响起来 */
+        cancelRetry()
         player?.pause()
         persistNow()
         syncPersistTick()
@@ -376,7 +435,110 @@ class AudioPlayer(private val ctx: Context) {
         player?.setPlaybackSpeed(if (r > 0f) r else 1f)
     }
 
+    /* ── 瞬时错误重试 ── */
+    private fun markHealthy() {
+        hadError = false
+        retry.reset()
+        retryTask?.let { handler.removeCallbacks(it) }
+        retryTask = null
+        retryPending = false
+        releaseRetryWake()
+    }
+
+    private fun cancelRetry() {
+        retryTask?.let { handler.removeCallbacks(it) }
+        retryTask = null
+        retryPending = false
+        releaseRetryWake()
+    }
+
+    private fun holdRetryWake() {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val w = retryWake ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:retry").also {
+            runCatching { it.setReferenceCounted(false) }
+            retryWake = it
+        }
+        runCatching {
+            if (w.isHeld) w.release()
+            w.acquire(RETRY_WAKE_MS)
+        }
+    }
+
+    private fun releaseRetryWake() {
+        runCatching { if (retryWake?.isHeld == true) retryWake?.release() }
+        retryWake = null
+    }
+
+    private fun scheduleRetry(delayMs: Long) {
+        retryTask?.let { handler.removeCallbacks(it) }
+        retryPending = true
+        holdRetryWake()
+        val task = Runnable {
+            retryTask = null
+            retryPending = false
+            attemptRetry()
+        }
+        retryTask = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    /* 重试时重建数据源：重新 resolveUrl + 重读 CookieManager（会话滑动续期后的新 cookie）。
+       保持原播放位置与播放意图，成功进入 READY 才清掉 hadError。 */
+    private fun attemptRetry(forcePlay: Boolean? = null) {
+        val req = lastReq ?: return failRetry(Msg.NET_FAIL)
+        val p = player ?: return failRetry(Msg.NET_FAIL)
+        val url = resolveUrl(req.rel)
+        if (url.isEmpty()) return failRetry(Msg.NET_FAIL)
+        val pos = p.currentPosition.coerceAtLeast(0L).let { if (it > 0) it else req.startMs }
+        val wantPlay = forcePlay ?: (p.playWhenReady || req.autoplay ||
+            p.playbackState == Player.STATE_BUFFERING)
+        runCatching {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(url) }
+                .getOrNull().orEmpty()
+            val ds = OkHttpDataSource.Factory(client).setDefaultRequestProperties(
+                if (cookie.isEmpty()) emptyMap() else mapOf("Cookie" to cookie)
+            )
+            p.setPlaybackSpeed(if (req.speed > 0f) req.speed else 1f)
+            p.setMediaSource(DefaultMediaSourceFactory(ds).createMediaSource(MediaItem.fromUri(url)))
+            lastUrl = url
+            p.playWhenReady = wantPlay
+            p.prepare()
+            if (pos > 0) {
+                p.seekTo(pos)
+                persistReady = true
+            }
+            if (wantPlay) p.play() else p.pause()
+            refreshStateCache()
+        }.onFailure { e ->
+            Log.w(TAG, "retry start failed: " + (e.message ?: ""))
+            /* 极少见的同步准备异常：按一次瞬时失败继续排下一次，次数耗尽再报错 */
+            val delay = retry.nextDelayMs(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, trackRadio)
+            if (delay != null) scheduleRetry(delay) else failRetry(Msg.NET_FAIL)
+        }
+    }
+
+    private fun failRetry(msg: String) {
+        cancelRetry()
+        onError?.invoke(msg)
+        onState?.invoke()
+    }
+
+    private fun httpStatusOf(t: Throwable?): Int {
+        var c = t
+        var guard = 0
+        while (c != null && guard++ < 8) {
+            if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                return c.responseCode
+            }
+            c = c.cause
+        }
+        return 0
+    }
+
     fun stop() {
+        cancelRetry()
+        retry.reset()
+        lastReq = null
         persistNow()
         /* player.stop() 会触发 onIsPlayingChanged(false)，那条回调若再落盘会把刚保存的
            位置冲成 0：先屏蔽掉，等 trackId 清干净再放开 */
@@ -401,6 +563,9 @@ class AudioPlayer(private val ctx: Context) {
        保留给「彻底退出 / 进程内重建播放器」这条未来路径。
        进程被系统回收时 ExoPlayer 由系统释放。 */
     fun release() {
+        cancelRetry()
+        retry.reset()
+        lastReq = null
         persistNow()
         /* 先停再 release：stop 让通知栏/MediaSession 状态落定，
            release 只是回收解码器，光靠它偶尔会让通知栏停在「正在播放」 */

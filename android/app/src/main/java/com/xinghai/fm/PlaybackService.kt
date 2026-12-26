@@ -42,7 +42,8 @@ class PlaybackService : Service() {
            见 ArtBudgetTest：这两个数不能随便调大 */
         const val TARGET_ART = 256   // 通知本体那份封面边长上限（256px ≈ 262KB）
         const val ART_META = 192     // 元数据里那份封面边长上限（192px ≈ 147KB）
-        private const val WAKE_MS = 3 * 60 * 1000L   // 一次唤醒最多 3 分钟，够网页把源取回来起播
+        private const val WAKE_MS = 3 * 60 * 1000L   // 单次唤醒最长 3 分钟（持续播放由 wakeRenew 续期）
+        private const val WAKE_RENEW_MS = WAKE_MS / 2  // 播放中每隔一半租期续一次，别让锁过期
 
         /* 封面没拿到时的重试间隔（毫秒）与次数。
            一次瞬时失败不该把通知栏的封面永久锁死成应用图标 */
@@ -115,6 +116,8 @@ class PlaybackService : Service() {
 
     private var session: MediaSession? = null
     private var wake: PowerManager.WakeLock? = null
+    /* 指令到达时的临时唤醒：只保留最新一条，避免每次命令都新开一把不释放的锁 */
+    private var cmdWake: PowerManager.WakeLock? = null
     private var registered = false
 
     private var playing = false
@@ -202,6 +205,7 @@ class PlaybackService : Service() {
         /* 服务被收掉前把原生进度落盘，别让后台播放的进度随服务一起丢 */
         runCatching { AudioPlayer.current?.persistNow() }
         if (registered) runCatching { unregisterReceiver(noisy) }
+        releaseCmdWake()
         releaseWake()
         /* 取消还挂着的封面重试：它会让已销毁的 Service 被 Handler 一直吊着，
            而且重试打完只会去 refresh 一个已经关掉的 session（纯浪费一次网络请求） */
@@ -216,6 +220,8 @@ class PlaybackService : Service() {
     /* ── 网页回传的状态 ── */
     fun updatePlaying(on: Boolean) {
         if (playing == on) {
+            /* 播放中每次状态回推都确认一下长锁还在（被系统清掉 / 服务重建时补回） */
+            if (on) ensureWake()
             refresh()
             return
         }
@@ -266,14 +272,19 @@ class PlaybackService : Service() {
         /* 用户把通知栏这条划掉了（暂停态才可划）：服务跟着收掉，别留个没有入口的前台服务。
            个别机型播放中也能划掉，那种先把声音停掉，否则又会变成「有声音没入口」 */
         if (cmd == "dismiss") {
-            if (playing) MainActivity.current?.js("FM.android.mediaAction('pause')")
+            if (playing) {
+                val host = MainActivity.current
+                if (host != null) host.js("FM.android.mediaAction('pause')")
+                else AudioPlayer.current?.pause()
+            }
             stopSelf()
             return
         }
         /* 熄屏休眠（Dozing）下网络是断的：网页里的 <audio> 早已掉到 NO_SOURCE，
            点播放必须先有网络才能重新取源。指令一到就把 CPU 唤醒，别让这次恢复
-           在断网状态里白跑（表现就是点了播放没声音、进度停在 0:00）。 */
-        if (cmd == "play" || cmd == "toggle") wakeForCommand()
+           在断网状态里白跑（表现就是点了播放没声音、进度停在 0:00）。
+           切集同样要唤醒：next/prev 仍要回网页排队列 / 取新源，没窗口就会卡住。 */
+        if (cmd == "play" || cmd == "toggle" || cmd == "next" || cmd == "prev") wakeForCommand()
         val js = when (cmd) {
             "toggle" -> if (playing) "FM.android.mediaAction('pause')" else "FM.android.mediaAction('play')"
             "play", "pause", "next", "prev" -> "FM.android.mediaAction('$cmd')"
@@ -281,7 +292,8 @@ class PlaybackService : Service() {
         }
         /* 音频已经交给原生 ExoPlayer：媒体按钮直接驱动它，不再绕回网页。
            绕回去的话，后台时网页的 play() 会被 WebView 节流卡死（症状就是
-           「点了没声音、进度 0:00」）。 */
+           「点了没声音、进度 0:00」）。next/prev 仍由网页队列决定，交给
+           sendToWeb；没有界面时先存起来，别再静默丢掉。 */
         val ap = AudioPlayer.current
         if (ap != null && ap.trackId.isNotEmpty()) {
             /* 例外：原生源报过错（签名地址过期 / 休眠断网后重试）。此时 ap.play()
@@ -289,36 +301,43 @@ class PlaybackService : Service() {
                「重新签名取源 → load」，唤醒锁已在上面 wakeForCommand() 拿过，
                给 JS 一个执行窗口（网页仅在此错误恢复场景才被唤起）。 */
             val needsRecover = ap.hasError && (cmd == "play" || cmd == "toggle") && !ap.isPlaying
-            if (needsRecover && MainActivity.current != null) {
-                MainActivity.current?.js(js)
+            if (needsRecover) {
+                sendToWeb(cmd, js)
                 return
             }
             when (cmd) {
                 "toggle" -> if (ap.isPlaying) ap.pause() else ap.play()
                 "play" -> ap.play()
                 "pause" -> ap.pause()
-                "next" -> MainActivity.current?.js("FM.android.mediaAction('next')")
-                "prev" -> MainActivity.current?.js("FM.android.mediaAction('prev')")
+                "next" -> sendToWeb(cmd, js)
+                "prev" -> sendToWeb(cmd, js)
             }
             return
         }
+        sendToWeb(cmd, js)
+    }
+
+    /* 把指令交给网页；界面不在（Activity 已被回收 / 只剩服务）时先存起来，
+       尝试把界面拉起来，等 Bridge.ready 之后补发。pause 没有补发的意义，不存。 */
+    private fun sendToWeb(cmd: String, js: String) {
         val host = MainActivity.current
         if (host != null) {
             host.js(js)
             return
         }
-        /* App 已经退出，只剩通知栏：把界面拉起来，指令等网页就绪后补发 */
-        putPending(cmd)
-        runCatching {
-            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (cmd == "play" || cmd == "toggle" || cmd == "next" || cmd == "prev") {
+            putPending(cmd)
+            runCatching {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         }
     }
 
-    /* 从最近任务里划掉 = 真退出：连通知栏一起收掉。
-       （返回键退出不会走这里，那条路要保留通知栏，见 MainActivity.onDestroy） */
+    /* 从最近任务里划掉 = 真退出：连声音一起停，再收掉通知栏，别留后台还在出声。 */
     override fun onTaskRemoved(rootIntent: Intent?) {
         pendingCmd = null
         runCatching { AudioPlayer.current?.persistNow() }
+        runCatching { AudioPlayer.current?.pause() }
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
@@ -570,20 +589,63 @@ class PlaybackService : Service() {
      * fetch 要 150 秒以上才回来，恢复播放因此卡在「点了没反应、进度 0:00」。
      * 播放指令到达时先拿住 CPU，让网页有窗口重新取源并把播放跑起来；
      * 播放态由 updatePlaying 维持这把锁，暂停后再释放。 */
-    private fun acquireWake() {
-        if (wake?.isHeld == true) return
-        wake = (getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:playback"))
-        runCatching { wake?.setReferenceCounted(false); wake?.acquire(WAKE_MS) }
+    /* 播放中定时续租：WAKE_MS 是一次租期上限，只在 updatePlaying(true) 那一下申请的话
+       播满 3 分钟锁就自动过期了（切歌 / 缓冲期间又没有别的东西兜底）。 */
+    private val wakeRenew = object : Runnable {
+        override fun run() {
+            if (!playing) return
+            armWake()
+            mainHandler.postDelayed(this, WAKE_RENEW_MS)
+        }
     }
 
-    /* 指令到达时的临时唤醒：网页恢复要跑取源 + 解码，给足时间 */
+    private fun armWake() {
+        val w = wake ?: return
+        runCatching { if (w.isHeld) w.release() }
+        runCatching { w.acquire(WAKE_MS) }
+    }
+
+    private fun acquireWake() {
+        if (wake == null) {
+            wake = getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:playback")
+            runCatching { wake?.setReferenceCounted(false) }
+        }
+        /* 真正的播放锁拿稳了，指令临时的唤醒就没用了，别再让它多挂 3 分钟 */
+        releaseCmdWake()
+        armWake()
+        mainHandler.removeCallbacks(wakeRenew)
+        mainHandler.postDelayed(wakeRenew, WAKE_RENEW_MS)
+    }
+
+    private fun ensureWake() {
+        if (!playing) return
+        if (wake?.isHeld != true) {
+            acquireWake()
+            return
+        }
+    }
+
+    /* 指令到达时的临时唤醒：网页恢复 / 切集要跑取源 + 解码，给足时间。
+       只保留最新一把，旧的先放掉，避免连点命令堆出一串不释放的锁。 */
     private fun wakeForCommand() {
         val pm = getSystemService(PowerManager::class.java) ?: return
-        val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:cmd")
-        runCatching { w.setReferenceCounted(false); w.acquire(WAKE_MS) }
+        releaseCmdWake()
+        runCatching {
+            val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:cmd")
+            w.setReferenceCounted(false)
+            w.acquire(WAKE_MS)
+            cmdWake = w
+        }
+    }
+
+    private fun releaseCmdWake() {
+        runCatching { if (cmdWake?.isHeld == true) cmdWake?.release() }
+        cmdWake = null
     }
 
     private fun releaseWake() {
+        mainHandler.removeCallbacks(wakeRenew)
         runCatching { if (wake?.isHeld == true) wake?.release() }
         wake = null
     }

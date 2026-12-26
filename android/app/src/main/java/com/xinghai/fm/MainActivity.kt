@@ -74,10 +74,45 @@ class MainActivity : Activity() {
 
         @Volatile
         var current: MainActivity? = null
+
+        /* 界面不在场（Activity 被回收 / 重建中）时原生音频事件（ended / error）先存这里，
+           等新界面加载完（Bridge.ready）再补发给网页；避免回调绑在旧 Activity 上直接丢掉 */
+        private val pendingAudioJs = AudioJsQueue()
+
+        /** 线程安全：AudioPlayer 回调在主线程、Service 命令在任意线程、Bridge.ready 在 JavaBridge 线程都可能调用 */
+        fun dispatchAudioJs(code: String) {
+            val host = current
+            if (host == null || host.isFinishing || host.isDestroyed || !host.webReady || host.web == null) {
+                pendingAudioJs.add(code)
+                return
+            }
+            host.runOnUiThread {
+                if (host.isFinishing || host.isDestroyed || host.web == null || !host.webReady) {
+                    pendingAudioJs.add(code)
+                    return@runOnUiThread
+                }
+                runCatching { host.web?.evaluateJavascript(code, null) }
+            }
+        }
+
+        /** 页面就绪：把加载期间攒下的原生音频事件按顺序补发（调用方需已置 webReady=true） */
+        fun flushPendingAudioJs(host: MainActivity) {
+            if (host.isFinishing || host.isDestroyed || host.web == null || !host.webReady) return
+            while (true) {
+                val items = pendingAudioJs.drain()
+                if (items.isEmpty()) return
+                for (code in items) {
+                    runCatching { host.web?.evaluateJavascript(code, null) }
+                }
+            }
+        }
     }
 
     private lateinit var root: FrameLayout
     private var web: WebView? = null
+    /* 当前页面的 JS 是否已把 FM.android 挂好（android.js 结束时调 Bridge.ready）。
+       页面还在加载 / 刚换页时原生事件不能直接 evaluateJavascript，否则发给空页面就没了 */
+    @Volatile private var webReady = false
     private var offline: View? = null
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
@@ -225,6 +260,7 @@ class MainActivity : Activity() {
     private fun showSetup() {
         web?.let { runCatching { root.removeView(it); it.destroy() } }
         web = null
+        webReady = false
         root.removeAllViews()
 
         val box = LinearLayout(this).apply {
@@ -302,6 +338,7 @@ class MainActivity : Activity() {
     private fun mountWeb() {
         web?.let { runCatching { root.removeView(it); it.destroy() } }
         web = null
+        webReady = false
         root.removeAllViews()
         offline = null
 
@@ -393,6 +430,7 @@ class MainActivity : Activity() {
                收不到新上报，残留的 false 会把登录框的长按粘贴一起禁掉 */
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 selectAllowed = true
+                webReady = false
             }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
@@ -952,7 +990,7 @@ class MainActivity : Activity() {
                不能让上一集的 ended 触发新集的「下一集」逻辑 */
             val id = ap.trackId
             runOnUiThread {
-                js("window.FM && FM.android && FM.android.onAudioEnded && FM.android.onAudioEnded(" +
+                dispatchAudioJs("window.FM && FM.android && FM.android.onAudioEnded && FM.android.onAudioEnded(" +
                     JSONObject.quote(id) + ")")
             }
         }
@@ -963,7 +1001,7 @@ class MainActivity : Activity() {
                    电台断流由网页自动换新线路重连，这里不抢先弹错误，重试耗尽后由网页提示 */
                 if (!ap.isRadio) toast(msg)
                 val o = JSONObject().put("id", ap.trackId).put("msg", msg).toString()
-                js("window.FM && FM.android && FM.android.onAudioError && FM.android.onAudioError(" +
+                dispatchAudioJs("window.FM && FM.android && FM.android.onAudioError && FM.android.onAudioError(" +
                     JSONObject.quote(o) + ")")
             }
         }
@@ -1022,19 +1060,16 @@ class MainActivity : Activity() {
             .put("ready", ap.isReady)
             .put("id", ap.trackId)
         /* 统一走 JSONObject.quote：手写 replace 容易漏掉控制字符 / 双反斜杠组合 */
-        js("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState(" +
+        dispatchAudioJs("window.FM && FM.android && FM.android.onAudioState && FM.android.onAudioState(" +
             JSONObject.quote(o.toString()) + ")")
     }
 
     /* ── 给前台服务调用 ── */
     fun js(code: String) {
         /* 始终发给「当前」Activity 的 WebView：AudioPlayer 是单例，Activity 重建后
-           旧对象上的回调仍可能带着旧 this，不能往已销毁的 WebView 里写 */
-        val host = current ?: this
-        host.runOnUiThread {
-            if (host.isFinishing || host.isDestroyed) return@runOnUiThread
-            runCatching { host.web?.evaluateJavascript(code, null) }
-        }
+           旧对象上的回调仍可能带着旧 this，不能往已销毁的 WebView 里写。
+           页面还没就绪时先入队，等 Bridge.ready 后按顺序补发，避免命令/事件丢在空页面里 */
+        dispatchAudioJs(code)
     }
 
     fun appVersion(): String = runCatching {
@@ -1123,6 +1158,8 @@ class MainActivity : Activity() {
         /* 旧 Activity 的定时回推停掉；重建后的新 Activity 会重新挂上 */
         stopAudioTick()
         if (isFinishing) {
+            /* 彻底退出时把没发出去的事件清掉：下次重新打开是新的播放会话，别补发上一次的 ended/error */
+            pendingAudioJs.clear()
             /* 先同步停掉原生音频：网页侧 FM.player.pause() 经过 shim → JS 桥 → runOnUiThread
                是异步的，直接 updatePlaying(false) 可能在原生真正 pause 之前跑完，
                结果通知栏显示「已暂停」但 ExoPlayer 还在出声。这里直接在主线程停原生，
@@ -1213,12 +1250,22 @@ class MainActivity : Activity() {
             selectAllowed = on
         }
 
-        /* 网页脚本就绪（android.js 首次 syncMedia 之后调一次）：
-           通知栏在界面没起来时按下的播放/暂停先存在服务里，这里补发执行 */
+        /* 网页脚本就绪（android.js 结束时调一次）：
+           先把页面加载期间攒下的原生音频事件补发，再补执行界面不在时按下的媒体控制指令 */
         @JavascriptInterface
         fun ready() {
-            val cmd = PlaybackService.takePending() ?: return
-            this@MainActivity.js("window.FM && FM.android && FM.android.mediaAction && FM.android.mediaAction('" + cmd + "')")
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                webReady = true
+                flushPendingAudioJs(this@MainActivity)
+                val cmd = PlaybackService.takePending() ?: return@runOnUiThread
+                runCatching {
+                    web?.evaluateJavascript(
+                        "window.FM && FM.android && FM.android.mediaAction && FM.android.mediaAction('" + cmd + "')",
+                        null
+                    )
+                }
+            }
         }
 
         /* 原生视频播放页还在吗：网页用它判断「视频交给原生」这个状态是不是已经过期
