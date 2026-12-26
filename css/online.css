@@ -1626,33 +1626,13 @@ body.music-route #view{background:var(--ol-bg)}
 
 /* ════════════════════════════════════════════════════════════
  * 音乐「精选」页签 = 本地音乐页
- * 版式见 plan/music-local-mockup.html：页头（本地专辑 + 数量 + 播放全部）
- * + 等宽封面网格（桌面 6 / 平板 4 / 手机 3 列）；卡片对标发现页歌单卡，
+ * 版式见 plan/music-local-mockup.html：等宽封面网格（桌面 6 / 平板 4 / 手机 3 列）；
+ * 卡片对标发现页歌单卡，
  * 方形封面 + 单行标题 + 歌曲数 + 右下独立播放键，不显示心形收藏角标。
  * 页面底色 / 顶栏走 .online-view 的 --ol-*，内容操作色沿用 --cat-*。
  * 旧 .grid / .card 规则带 #view + .catalog-route 高特异性，这里统一压过。
  * ════════════════════════════════════════════════════════════ */
 body.catalog-route #view .ml-local-page{gap:14px}
-body.catalog-route #view .ml-local-page .ml-head{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;min-height:32px;
-}
-body.catalog-route #view .ml-local-page .ml-head h2{
-  margin:0;display:flex;align-items:baseline;gap:8px;min-width:0;
-  font-size:18px;font-weight:800;letter-spacing:.01em;line-height:1.3;color:var(--cat-title);
-}
-body.catalog-route #view .ml-local-page .ml-head h2 em{
-  font-size:11.5px;font-weight:500;letter-spacing:0;color:var(--cat-dim);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
-body.catalog-route #view .ml-local-page .ml-playall{
-  flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 14px 0 11px;
-  border:0;border-radius:999px;background:var(--cat-accent-soft);color:var(--cat-accent);
-  font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer;
-  transition:background .18s var(--ease),color .18s var(--ease);
-}
-body.catalog-route #view .ml-local-page .ml-playall .i{width:13px;height:13px}
-body.catalog-route #view .ml-local-page .ml-playall:hover{background:var(--cat-accent);color:var(--cat-on-accent)}
-body.catalog-route #view .ml-local-page .ml-playall:focus-visible{outline:2px solid var(--cat-accent);outline-offset:2px}
 
 /* 网格：发现页同款 6 / 4 / 3 列 */
 body.catalog-route #view .ml-local-page .ml-grid{
@@ -1750,11 +1730,6 @@ body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-sub .i{width:11px;
 }
 @media (max-width:760px){
   body.catalog-route #view .ml-local-page{gap:12px}
-  body.catalog-route #view .ml-local-page .ml-head{min-height:30px;gap:8px}
-  body.catalog-route #view .ml-local-page .ml-head h2{font-size:17px;gap:6px}
-  body.catalog-route #view .ml-local-page .ml-head h2 em{font-size:11px}
-  body.catalog-route #view .ml-local-page .ml-playall{height:30px;padding:0 11px 0 9px;gap:4px;font-size:11.5px}
-  body.catalog-route #view .ml-local-page .ml-playall .i{width:12px;height:12px}
   body.catalog-route #view .ml-local-page .ml-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px}
   body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-cov{border-radius:12px}
   body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-cov .card-char{font-size:42px}

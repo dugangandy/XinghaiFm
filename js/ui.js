@@ -5013,43 +5013,6 @@
       return ((a.count || 0) - (a.videoCount || 0)) > 0;
     });
   }
-  function localMusicCountText(n) {
-    return String(Number(n) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  }
-  /* 「播放全部」：按页面显示顺序收集整库音频（跳过视频），与专辑卡的歌曲数口径一致 */
-  function localMusicAllTracks(B) {
-    const model = B && B.model;
-    if (!model || !model.albumTracks) return [];
-    const out = [];
-    localMusicAlbums(B).forEach(function (a) {
-      (model.albumTracks(a.id) || []).forEach(function (t) {
-        if (t && t.kind === 'audio' && t.title) out.push(t);
-      });
-    });
-    return out;
-  }
-  async function playLocalMusicAll() {
-    let B = kindBrowse('music');
-    if (!B || !B.model) return;
-    /* 只读快照库（非活动库）：先切库再取活动库曲目建队列，不能拿快照曲目直接起播 */
-    const libId = (B.foreign && B.libId) ? B.libId : '';
-    if (libId && libId !== FM.fs.activeId) {
-      if (libNavBusy) { toast('正在切换资源库，请稍候', 'warn'); return; }
-      libNavBusy = true;
-      try {
-        /* keepRoute：当前 hash 就是音乐频道的「精选」页，切过来后应留在原地而不是 resetView 回首页 */
-        await switchLib(libId, { keepRoute: true });
-        if (FM.fs.activeId !== libId) return;
-      } catch (err) {
-        toast((err && err.message) || '切换资源库失败', 'warn');
-        return;
-      } finally { libNavBusy = false; }
-      B = kindBrowse('music');
-    }
-    const tracks = localMusicAllTracks(B);
-    if (!tracks.length) { toast('当前列表没有可播放的音频', 'warn'); return; }
-    P.setQueue(tracks, 0, { autoplay: true });
-  }
   function localMusicBodyHtml() {
     const B = kindBrowse('music');
     const name = browseName(B);
@@ -5074,14 +5037,7 @@
           '<h3>' + emptyHead + '</h3><p>当前音乐来源库没有歌曲。</p></div>' +
       '</div>';
     }
-    const total = list.reduce(function (n, a) {
-      return n + Math.max(0, (a.count || 0) - (a.videoCount || 0));
-    }, 0);
     return '<div class="oh-page ml-local-page"' + browseAttr + '>' +
-      '<div class="ml-head">' +
-        '<h2>本地专辑<em>' + localMusicCountText(list.length) + ' 张 · ' + localMusicCountText(total) + ' 首</em></h2>' +
-        '<button type="button" class="ml-playall" data-act="ml-play-all" aria-label="播放全部本地专辑">' + icon('play') + '播放全部</button>' +
-      '</div>' +
       gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true, variant: 'local' }) +
     '</div>';
   }
@@ -9281,7 +9237,6 @@
           break;
         }
         case 'grid-more': appendGridBatch(); break;
-        case 'ml-play-all': playLocalMusicAll(); break;
         case 'scan': addLibFlow(); break;
         case 'rescan': doScan(); break;
         case 'retry': location.reload(); break;
