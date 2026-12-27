@@ -1301,6 +1301,10 @@
     onlineState.dailyOpen = false;
     onlineState.dailySel = false;
     onlineState.dailyPicked = {};
+    onlineDailyMultiHide();
+    onlineState.dailyAutoPlay = false;
+    onlineState.dailyWantId = '';
+    onlineState.dailyWantOpen = false;
     onlineSyncDailyChrome();
     onlineState.suggestOpen = false;
     onlineState.suggestIndex = -1;
@@ -1758,6 +1762,12 @@
     if (onlineState.songSheetId || document.getElementById('osSheetRoot')) {
       onlineState.songSheetId = '';
       onlinePaintSheet();
+    }
+    /* 每日推荐多选抽屉同样挂在 body 的 portal 上 */
+    if (onlineState.dailySel || document.getElementById('odMultiRoot')) {
+      onlineState.dailySel = false;
+      onlineState.dailyPicked = {};
+      onlineDailyMultiHide();
     }
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     const seg = h.split('/').filter(Boolean);
@@ -3370,11 +3380,15 @@
     dailyDay: '',              /* daily 对应的北京时间自然日（跨 0 点后重进自动重拉） */
     dailyLoading: false,
     dailyError: '',
-    dailySel: false,           /* 多选模式 */
+    dailySel: false,           /* 多选抽屉打开中（portal #odMultiRoot） */
     dailyPicked: {},           /* 多选：已选歌曲 id → 1 */
+    dailyDlBusy: false,        /* 多选批量下载进行中 */
     dailyHomeScroll: 0,        /* 打开前的首页滚动位置，返回时恢复 */
     dailyFocusHome: false,     /* 是从首页 Hero 入口进来的：关闭时把焦点还给入口按钮 */
-    dailyFocusPending: false   /* 首屏重绘期间把焦点维持在返回按钮上 */
+    dailyFocusPending: false,  /* 首屏重绘期间把焦点维持在返回按钮上 */
+    dailyAutoPlay: false,      /* 打开子页后自动播第一首（列表到达后执行一次；登录后重拉成功也算） */
+    dailyWantId: '',           /* 刚点中、还在取源的曲目 id：先把那一行高亮出来，取源成功/失败后清掉 */
+    dailyWantOpen: false       /* 取源中的那一行又被点了一次：等取源成功（track 事件）再展开全屏播放器 */
   };
 
   /* 音乐来源偏好（music.mode）：local ↔ 精选，online ↔ 其余在线页签；
@@ -3409,6 +3423,10 @@
     onlineState.dailyOpen = false;
     onlineState.dailySel = false;
     onlineState.dailyPicked = {};
+    onlineDailyMultiHide();
+    onlineState.dailyAutoPlay = false;
+    onlineState.dailyWantId = '';
+    onlineState.dailyWantOpen = false;
     onlineSyncDailyChrome();
     onlineState.suggestOpen = false;
     onlineState.suggestIndex = -1;
@@ -4124,6 +4142,10 @@
     onlineState.dailyOpen = false;
     onlineState.dailySel = false;
     onlineState.dailyPicked = {};
+    onlineDailyMultiHide();
+    onlineState.dailyAutoPlay = false;
+    onlineState.dailyWantId = '';
+    onlineState.dailyWantOpen = false;
     onlineSyncDailyChrome();
     onlineRenderBody(true);
     if (refs.view) refs.view.scrollTop = 0;
@@ -4352,6 +4374,10 @@
     if (name === 'like-all-fill') return open + '<path d="M10.5 19.2C7.8 17.3 4 14.5 4 10.8 4 8.6 5.7 7 7.8 7c1.4 0 2.6.7 3.4 1.8.8-1.1 2-1.8 3.4-1.8 2.1 0 3.8 1.6 3.8 3.8 0 3.7-3.8 6.5-7.9 8.4Z" fill="currentColor" stroke="none"/><path d="M19.5 1.5v5M17 4h5"/></svg>';
     if (name === 'checklist') return open + '<path d="m4 6.6 1.5 1.5L8 5.4M4 12l1.5 1.5L8 10.8M4 17.4 5.5 18.9 8 16.2M11.5 6.6h8.5M11.5 12h8.5M11.5 17.4h8.5"/></svg>';
     if (name === 'sparkle') return open + '<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>';
+    /* 多选抽屉底栏：添加到（圆角方框 + 加号）/ 下载（圆圈 + 下箭头）/ 下一首播放（播放三角 + 加号） */
+    if (name === 'add-to') return open + '<rect x="4" y="4" width="16" height="16" rx="4.6"/><path d="M12 8.5v7M8.5 12h7"/></svg>';
+    if (name === 'dl-circle') return open + '<circle cx="12" cy="12" r="8.6"/><path d="M12 7.6v8.2m0 0 2.9-2.9M12 15.8l-2.9-2.9"/></svg>';
+    if (name === 'play-next') return open + '<path d="M5.4 5.3v13.4l10.7-6.7z"/><path d="M19 14.6v5.4M16.3 17.3h5.4"/></svg>';
     return '';
   }
   function odLeadInner(added) {
@@ -4468,6 +4494,7 @@
       onlineRenderBodyKeepScroll(true);
       onlineState.dailyFocusPending = false;
       if (force && ok) toast('今日推荐已刷新');
+      onlineDailyAutoPlay();
     }
   }
   /* 已有列表时刷新不整页重绘（保焦点/滚动），只把信息条上的刷新按钮切到忙碌态 */
@@ -4494,6 +4521,8 @@
      用户已经点/移到别处时别抢焦点 */
   function onlineDailyTakeFocus(body) {
     if (!onlineState.dailyFocusPending || !body) return;
+    /* 多选抽屉开着时焦点在抽屉里（刷新列表会保留），别抢回页面的返回键 */
+    if (onlineState.dailySel) return;
     const ae = document.activeElement;
     const lost = !ae || ae === document.body;
     const onBack = !!(ae && ae.classList && ae.classList.contains('od-top-back'));
@@ -4524,6 +4553,10 @@
     onlineState.dailyOpen = true;
     onlineState.dailySel = false;
     onlineState.dailyPicked = {};
+    onlineDailyMultiHide();
+    onlineState.dailyAutoPlay = true;
+    onlineState.dailyWantId = '';
+    onlineState.dailyWantOpen = false;
     const stale = onlineState.dailyDay !== odBjtDay();
     const needLoad = (!Array.isArray(onlineState.daily) || stale) && !onlineState.dailyLoading;
     onlineState.dailyFocusPending = true;
@@ -4532,14 +4565,17 @@
     if (!needLoad) onlineState.dailyFocusPending = false;
     odSetScroll(0);
     if (needLoad) onlineLoadDaily(false);
+    else onlineDailyAutoPlay();
   }
 
   function onlineCloseDaily() {
     if (!onlineState.dailyOpen) return false;
     onlineState.dailyOpen = false;
     onlineState.dailyFocusPending = false;
-    onlineState.dailySel = false;
-    onlineState.dailyPicked = {};
+    onlineState.dailyAutoPlay = false;
+    onlineState.dailyWantId = '';
+    onlineState.dailyWantOpen = false;
+    onlineCloseDailyMulti(false);
     closeMenu();
     onlineSyncDailyChrome();
     onlineRenderBody(true);
@@ -4554,6 +4590,74 @@
   }
 
   /* ── 每日推荐：行内交互 ── */
+  /* 当前曲目是否就是这首（还要确认 media 上挂的正是它的直链：取源失败 / 切歌途中不算） */
+  function onlineDailyIsCurrent(track) {
+    const cur = P.current;
+    const want = track || {};
+    if (!cur || !cur.music || !cur.mid || !want.mid) return false;
+    if (String(cur.mid) !== String(want.mid)) return false;
+    const curUrl = (cur.directUrl || (cur.urls && cur.urls[0])) || '';
+    return !!(P.media && P.media.src && curUrl && P.media.src === curUrl && !P.media.error);
+  }
+  /* 打开子页后默认播第一首（等列表到达才执行；首次失败 / 未登录后重拉成功也补上） */
+  function onlineDailyAutoPlay() {
+    if (!onlineState.dailyAutoPlay) return;
+    if (state.view !== 'music' || !onlineState.dailyOpen) { onlineState.dailyAutoPlay = false; return; }
+    if (onlineState.dailyLoading) return;
+    const list = onlineState.daily || [];
+    if (!list.length) return;
+    onlineState.dailyAutoPlay = false;
+    onlineDailyPlayOne(list[0], { auto: true });
+  }
+  /* 每日推荐只播当前点的那一首：其余歌曲不自动进队列，手动点行首加号 / 全部加入才入队；
+     已手动加入队列的曲目保留（这首歌不在队列里就追加到末尾再播） */
+  function onlineDailyPlayOne(item, opts) {
+    const o = opts || {};
+    const want = FM.online.buildTrack(item || {});
+    if (!want.mid) return;
+    if (onlineDailyIsCurrent(want)) {
+      /* 已经在播这首：自动播放不重取源（暂停了就续播） */
+      if (o.auto && !P.playing) P.toggle();
+      return;
+    }
+    try { FM.online.pushRecent(want); } catch (e) {}
+    const R = onlineState.recs;
+    if (R && String(want.mid || '') !== String(R.seedId || '')) { R.stale = true; onlineKickRecs(); }
+    const queue = (P.queue || []).slice();
+    let at = queue.findIndex(function (x) { return x && x.id === want.id; });
+    if (at < 0) { queue.push(want); at = queue.length - 1; }
+    /* 取源要等接口，先把这一行切到播放态，track 事件回来再按真实状态刷新 */
+    onlineState.dailyWantId = want.id;
+    onlineState.dailyWantOpen = false;
+    syncOnlineRows(refs.view || document);
+    P.setQueue(queue, at, { autoplay: true });
+  }
+  /* 全部播放：明确把整张今日推荐排进队列并从头播；仍留在推荐列表页，不自动展开播放页 */
+  function onlineDailyPlayAll() {
+    const tracks = onlineDailyTracks();
+    if (!tracks.length) return;
+    const first = tracks[0];
+    try { FM.online.pushRecent(first); } catch (e) {}
+    const R = onlineState.recs;
+    if (R && String(first.mid || '') !== String(R.seedId || '')) { R.stale = true; onlineKickRecs(); }
+    onlineState.dailyWantOpen = false;
+    onlineState.dailyWantId = onlineDailyIsCurrent(first) ? '' : first.id;
+    syncOnlineRows(refs.view || document);
+    P.setQueue(tracks, 0, { autoplay: true });
+  }
+  /* 行点击：第一次点击这一首（播放 + 高亮）；再点已高亮的当前歌曲进全屏播放器。
+     取源要等接口，这期间行已经高亮：再点同一首不重复触发加载，只记下「取源成功后展开播放器」；
+     当前曲目媒体已失效（media.error / 直链没挂上）不算「在播」，继续走重播重取源 */
+  function onlineDailyRowClick(idx) {
+    const items = onlineState.daily || [];
+    const it = items[idx];
+    if (!it) return;
+    const want = FM.online.buildTrack(it);
+    if (!want.mid) return;
+    if (onlineDailyIsCurrent(want)) { openSheet(); return; }
+    if (onlineState.dailyWantId === want.id) { onlineState.dailyWantOpen = true; return; }
+    onlineDailyPlayOne(it);
+  }
   function onlineAddTrackToQueue(item) {
     const t = FM.online.buildTrack(item || {});
     if (!t.mid) return;
@@ -4622,55 +4726,264 @@
     onlineState.dailyPicked = next;
     onlineDailySyncSel();
   }
+  /* ── 每日推荐：多选抽屉（portal 到 body 的 #odMultiRoot，样式见 css/online.css 的 .odm-*）
+     设计稿：plan/daily-multi-mockup.html；顶栏 全选 / 多选 / 关闭，底栏 添加到 / 下载 / 下一首播放 ── */
+  /* 抽屉是挂在 body 上的模态层：背后的 .app 置 inert / aria-hidden，读屏和 Tab 都串不回去；
+     toast / modal / 菜单都在 body 直属层，不受影响 */
+  function onlineDailyBgLock(on) {
+    const app = document.getElementById('app');
+    if (!app) return;
+    if (on) {
+      app.setAttribute('inert', '');
+      app.setAttribute('aria-hidden', 'true');
+    } else {
+      app.removeAttribute('inert');
+      app.removeAttribute('aria-hidden');
+    }
+  }
+  function onlineDailyMultiHide() {
+    const host = document.getElementById('odMultiRoot');
+    if (host) host.innerHTML = '';
+    onlineDailyBgLock(false);
+  }
   function onlineDailySyncSel() {
-    const wrap = onlineRoot();
-    if (!wrap) return;
+    const host = document.getElementById('odMultiRoot');
+    if (!host) return;
+    const activeEl = document.activeElement;
+    const activeInHost = !!(activeEl && activeEl !== host && host.contains(activeEl));
     const items = onlineState.daily || [];
     const picked = onlineState.dailyPicked || {};
     const count = items.filter(function (it) { return picked[String(it.id)]; }).length;
-    U.$$('[data-od-pick]', wrap).forEach(function (b) {
-      const id = b.dataset.odPick || '';
-      const on = !!picked[id];
+    U.$$('[data-odm-pick]', host).forEach(function (b) {
+      const on = !!picked[b.dataset.odmPick || ''];
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      const row = b.closest('[data-od-track]');
-      const tEl = row && row.querySelector('.od-t');
-      const name = tEl ? tEl.textContent : '';
-      b.setAttribute('aria-label', (on ? '取消选择' : '选择') + (name ? '：' + name : ''));
-      if (row) row.classList.toggle('picked', on);
+      b.setAttribute('aria-label', (on ? '取消选择' : '选择') + '：' + (b.dataset.odmName || ''));
     });
-    const cnt = wrap.querySelector('[data-od-count]');
-    if (cnt) cnt.textContent = String(count);
-    const allBtn = wrap.querySelector('[data-od-selall]');
+    const title = host.querySelector('[data-odm-title]');
+    if (title) title.innerHTML = count ? '已选 <b>' + count + '</b>' : '多选';
+    const live = host.querySelector('[data-odm-live]');
+    if (live) live.textContent = count ? '已选 ' + count + ' 首' : '未选择歌曲';
+    const allBtn = host.querySelector('[data-odm-all]');
     if (allBtn) {
       const all = items.length > 0 && count === items.length;
       allBtn.textContent = all ? '取消全选' : '全选';
       allBtn.disabled = !items.length;
     }
-    const qbtn = wrap.querySelector('[data-od-selact="queue"]');
-    if (qbtn) qbtn.disabled = !count;
-    const lbtn = wrap.querySelector('[data-od-selact="like"]');
-    if (lbtn) lbtn.disabled = !count;
+    const busy = !!onlineState.dailyDlBusy;
+    U.$$('[data-odm-act]', host).forEach(function (b) {
+      const dl = (b.dataset.odmAct || '') === 'download';
+      b.disabled = dl ? (!count || busy) : !count;
+      if (!dl) return;
+      b.classList.toggle('is-busy', busy);
+      b.setAttribute('aria-label', busy ? '正在下载所选歌曲' : '下载所选歌曲');
+      const lb = b.querySelector('[data-odm-dllabel]');
+      if (lb) lb.textContent = busy ? '下载中…' : '下载';
+    });
   }
-  function onlineDailySelAct(kind) {
+  function odMultiRowHtml(item) {
+    const id = String(item.id != null ? item.id : '');
+    const name = String(item.name || '');
+    const artist = Array.isArray(item.artist) ? item.artist.join(' / ') : String(item.artist || '');
+    const sub = artist + (item.album ? ' - ' + item.album : '');
+    const tagVip = Number(item.fee) === 1 ? '<i class="od-tag vip">VIP</i>' : '';
+    return '<button type="button" class="odm-row" data-odm-pick="' + esc(id) + '" data-odm-name="' + esc(name) + '" aria-pressed="false" aria-label="选择：' + esc(name) + '">' +
+      '<span class="odm-check" aria-hidden="true">' + icon('check') + '</span>' +
+      '<span class="odm-meta">' +
+        '<b class="odm-t">' + esc(name) + '</b>' +
+        '<span class="odm-sub">' + tagVip + '<span class="odm-art">' + esc(sub || '未知歌手') + '</span></span>' +
+      '</span>' +
+    '</button>';
+  }
+  function onlineDailyMultiHost() {
+    let host = document.getElementById('odMultiRoot');
+    if (host) return host;
+    host = document.createElement('div');
+    host.id = 'odMultiRoot';
+    host.className = 'odm-root';
+    /* 挂到 body：.app 自带 z-index:2 会形成层叠上下文，放在里面会被播放条 / 底栏压住 */
+    document.body.appendChild(host);
+    host.addEventListener('click', function (e) {
+      if (e.target.closest('[data-odm-scrim]') || e.target.closest('[data-odm-close]')) { onlineCloseDailyMulti(true); return; }
+      if (e.target.closest('[data-odm-all]')) { onlineDailyPickAll(); return; }
+      const pick = e.target.closest('[data-odm-pick]');
+      if (pick) { onlineDailyPick(pick.dataset.odmPick || ''); return; }
+      const act = e.target.closest('[data-odm-act]');
+      if (act) { onlineDailyMultiAct(act.dataset.odmAct || '', act); return; }
+    });
+    host.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        /* 菜单挂在 body 的全局层上：先收菜单，再按一次才关多选 */
+        if (menuEl) { closeMenu(); return; }
+        onlineCloseDailyMulti(true);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      /* aria-modal：Tab 焦点圈在抽屉里 */
+      const sheet = host.querySelector('.odm-sheet');
+      if (!sheet) return;
+      const list = U.$$('button:not([disabled])', sheet);
+      if (!list.length) { e.preventDefault(); return; }
+      const first = list[0], last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !sheet.contains(active)) { e.preventDefault(); last.focus(); }
+      } else if (active === last || !sheet.contains(active)) {
+        e.preventDefault(); first.focus();
+      }
+    });
+    return host;
+  }
+  function onlinePaintDailyMulti() {
+    const items = onlineState.daily || [];
+    if (!onlineState.dailySel || state.view !== 'music' || !onlineState.dailyOpen || !items.length) {
+      onlineDailyMultiHide();
+      return;
+    }
+    const host = onlineDailyMultiHost();
+    /* 整块重绘（打开 / 刷新列表后）会把焦点冲掉：按稳定特征记下当前控件，画完放回去 */
+    const active = document.activeElement;
+    let focusSel = '';
+    if (active && host.contains(active) && active.getAttribute) {
+      const q = function (v) { return window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'); };
+      if (active.hasAttribute('data-odm-pick')) focusSel = '[data-odm-pick="' + q(active.getAttribute('data-odm-pick') || '') + '"]';
+      else if (active.hasAttribute('data-odm-all')) focusSel = '[data-odm-all]';
+      else if (active.hasAttribute('data-odm-close')) focusSel = '[data-odm-close]';
+      else if (active.hasAttribute('data-odm-act')) focusSel = '[data-odm-act="' + q(active.getAttribute('data-odm-act') || '') + '"]';
+    }
+    host.innerHTML =
+      '<div class="odm-scrim" data-odm-scrim></div>' +
+      '<section class="odm-sheet" role="dialog" aria-modal="true" aria-label="多选今日推荐歌曲" tabindex="-1">' +
+        '<header class="odm-head">' +
+          '<button type="button" class="odm-headbtn" data-odm-all>全选</button>' +
+          '<h2 class="odm-title" aria-hidden="true"><span data-odm-title>多选</span></h2>' +
+          '<button type="button" class="odm-headbtn" data-odm-close>关闭</button>' +
+        '</header>' +
+        '<div class="odm-list" aria-label="今日推荐歌曲">' + items.map(function (it) { return odMultiRowHtml(it); }).join('') + '</div>' +
+        '<footer class="odm-foot" role="group" aria-label="批量操作">' +
+          '<button type="button" class="odm-actbtn" data-odm-act="add" aria-label="添加到" disabled><span class="odm-act-ic" aria-hidden="true">' + odSvg('add-to') + '</span><span>添加到</span></button>' +
+          '<button type="button" class="odm-actbtn" data-odm-act="download" aria-label="下载所选歌曲" disabled><span class="odm-act-ic" aria-hidden="true">' + odSvg('dl-circle') + '<i class="odm-spin"></i></span><span data-odm-dllabel>下载</span></button>' +
+          '<button type="button" class="odm-actbtn" data-odm-act="next" aria-label="下一首播放" disabled><span class="odm-act-ic" aria-hidden="true">' + odSvg('play-next') + '</span><span>下一首播放</span></button>' +
+        '</footer>' +
+        '<span class="odm-sr" data-odm-live aria-live="polite"></span>' +
+      '</section>';
+    onlineDailySyncSel();
+    if (focusSel) {
+      const target = host.querySelector(focusSel);
+      if (target && !target.disabled) { try { target.focus({ preventScroll: true }); } catch (e) {} }
+    }
+  }
+  function onlineOpenDailyMulti() {
+    if (onlineState.dailySel) return;
+    const items = onlineState.daily || [];
+    if (!items.length) return;
+    closeMenu();
+    onlineState.dailySel = true;
+    onlineState.dailyPicked = {};
+    const wrap = onlineRoot();
+    const trigger = wrap && wrap.querySelector('[data-od-multi]');
+    if (trigger) {
+      trigger.classList.add('is-on');
+      trigger.setAttribute('aria-expanded', 'true');
+    }
+    onlinePaintDailyMulti();
+    const close = document.querySelector('#odMultiRoot [data-odm-close]');
+    if (close) { try { close.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  function onlineCloseDailyMulti(restoreFocus) {
+    const was = !!onlineState.dailySel;
+    onlineState.dailySel = false;
+    onlineState.dailyPicked = {};
+    onlineDailyMultiHide();
+    closeMenu();
+    const wrap = onlineRoot();
+    const trigger = wrap && wrap.querySelector('[data-od-multi]');
+    if (trigger) {
+      trigger.classList.remove('is-on');
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+    if (was && restoreFocus && trigger) { try { trigger.focus({ preventScroll: true }); } catch (e) {} }
+    return was;
+  }
+  function onlineDailyMultiAct(kind, anchor) {
     const items = onlineDailyPickedItems();
     if (!items.length) { toast('请先选择歌曲', 'warn'); return; }
-    if (kind === 'queue') {
-      const tracks = items.map(function (it) { return FM.online.buildTrack(it); }).filter(function (t) { return t.mid; });
-      const have = new Set((P.queue || []).map(function (x) { return x.id; }));
-      const add = tracks.filter(function (t) { return !have.has(t.id); });
-      if (!add.length) { toast('所选歌曲都已在播放队列中'); return; }
-      P.addToQueue(add);
-      syncOnlineRows(refs.view || document);
-      toast('已加入播放队列（' + add.length + ' 首）');
-    } else if (kind === 'like') {
+    if (kind === 'download') { onlineDailyDownloadSel(items); return; }
+    if (kind === 'next') { onlineDailyPlayNextSel(items); return; }
+    if (kind === 'add') {
       const allLiked = items.every(function (it) { return FM.online.isLiked(it.id); });
-      const on = !allLiked;
-      const changed = FM.online.setLikedMany(items, on);
-      onlineDailyPaintLikes();
-      if (on) toast(changed === items.length ? '已收藏 ' + items.length + ' 首' : (changed ? '已收藏 ' + changed + ' 首' : '所选歌曲已在喜欢中'));
-      else toast(changed ? '已取消收藏 ' + changed + ' 首' : '所选歌曲本来就没有收藏');
+      const refocus = function () {
+        const b = document.querySelector('#odMultiRoot [data-odm-act="add"]');
+        if (b && !b.disabled) { try { b.focus({ preventScroll: true }); } catch (e) {} }
+      };
+      openMenu(anchor, [
+        { label: '加入播放队列', icon: 'queue-add', onClick: function () { onlineDailyQueueSel(items); refocus(); } },
+        { label: allLiked ? '取消收藏所选' : '收藏所选', icon: allLiked ? 'heart-fill' : 'heart', onClick: function () { onlineDailyLikeSel(items); refocus(); } }
+      ]);
     }
+  }
+  function onlineDailyQueueSel(items) {
+    const tracks = (items || []).map(function (it) { return FM.online.buildTrack(it); }).filter(function (t) { return t.mid; });
+    const have = new Set((P.queue || []).map(function (x) { return x.id; }));
+    const add = tracks.filter(function (t) { return !have.has(t.id); });
+    if (!add.length) { toast('所选歌曲都已在播放队列中'); return; }
+    P.addToQueue(add);
+    syncOnlineRows(refs.view || document);
+    toast('已加入播放队列（' + add.length + ' 首）');
+  }
+  function onlineDailyLikeSel(items) {
+    const allLiked = items.every(function (it) { return FM.online.isLiked(it.id); });
+    const on = !allLiked;
+    const changed = FM.online.setLikedMany(items, on);
+    onlineDailyPaintLikes();
+    if (on) toast(changed === items.length ? '已收藏 ' + items.length + ' 首' : (changed ? '已收藏 ' + changed + ' 首' : '所选歌曲已在喜欢中'));
+    else toast(changed ? '已取消收藏 ' + changed + ' 首' : '所选歌曲本来就没有收藏');
+  }
+  function onlineDailyPlayNextSel(items) {
+    const tracks = (items || []).map(function (it) { return FM.online.buildTrack(it); }).filter(function (t) { return t.mid; });
+    if (!tracks.length) return;
+    const idle = !(P.queue && P.queue.length && P.current);
+    const added = P.playNext(tracks);
+    syncOnlineRows(refs.view || document);
+    if (idle) toast('已开始播放所选歌曲（' + added.length + ' 首）');
+    else if (!added.length) toast('所选歌曲都已在播放队列中');
+    else if (added.length < tracks.length) toast('已加入下一首播放（' + added.length + ' 首，' + (tracks.length - added.length) + ' 首已在队列）');
+    else toast('已加入下一首播放（' + added.length + ' 首）');
+  }
+  async function onlineDailyDownloadSel(items) {
+    if (onlineState.dailyDlBusy) return;
+    const dl = onlineState.dlState || (onlineState.dlState = {});
+    const todo = (items || []).filter(function (it) {
+      const id = String(it.id || '');
+      return id && dl[id] !== 'done' && dl[id] !== 'busy';
+    });
+    if (!todo.length) { toast('所选歌曲已下载过或正在下载中'); return; }
+    onlineState.dailyDlBusy = true;
+    onlineDailySyncSel();
+    let ok = 0, fail = 0, saved = 0, lastErr = '';
+    for (let i = 0; i < todo.length; i++) {
+      const it = todo[i];
+      const id = String(it.id || '');
+      dl[id] = 'busy';
+      try {
+        const res = await FM.online.download(it, { level: FM.online.quality() });
+        dl[id] = 'done';
+        ok++;
+        if (res && res.filePath) saved++;
+      } catch (e) {
+        delete dl[id];
+        fail++;
+        lastErr = (e && e.message) || '网络异常';
+      }
+      onlineDailySyncSel();
+    }
+    onlineState.dailyDlBusy = false;
+    onlineDailySyncSel();
+    if (!ok) toast('下载失败：' + lastErr, 'warn');
+    else if (saved === ok && !fail) toast('已保存 ' + ok + ' 首到「下载/星海FM」');
+    else if (!fail) toast('已开始下载 ' + ok + ' 首');
+    else toast('已下载 ' + ok + ' 首，' + fail + ' 首失败' + (lastErr ? '：' + lastErr : ''), 'warn');
   }
 
   function onlineDailyRowMenu(anchor, idx) {
@@ -4680,7 +4993,7 @@
     const id = String(it.id || '');
     const liked = FM.online.isLiked(id);
     openMenu(anchor, [
-      { label: '播放', icon: 'play', onClick: function () { playOnlineItems(items, idx); } },
+      { label: '播放', icon: 'play', onClick: function () { onlineDailyRowClick(idx); } },
       { label: '加入播放队列', icon: 'queue-add', onClick: function () { onlineAddTrackToQueue(it); } },
       { label: liked ? '取消收藏' : '收藏', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
         const on = FM.online.toggleLike(it);
@@ -4694,7 +5007,7 @@
     if (!items.length) return;
     const all = onlineDailyAllLiked();
     openMenu(anchor, [
-      { label: '全部播放', icon: 'play', onClick: function () { playOnlineItems(items, 0); } },
+      { label: '全部播放', icon: 'play', onClick: onlineDailyPlayAll },
       { label: '全部加入播放队列', icon: 'queue-add', onClick: onlineDailyAddAll },
       { label: all ? '取消收藏全部' : '收藏全部', icon: all ? 'heart-fill' : 'heart', onClick: onlineDailyLikeAll },
       { sep: true },
@@ -4715,7 +5028,7 @@
       '<div class="od-act-group" role="group" aria-label="批量操作">' +
         '<button type="button" class="od-act-btn" data-od-queueall' + (disabled ? ' disabled' : '') + ' aria-label="全部加入播放队列" title="全部加入播放队列">' + odSvg('queue-all') + '</button>' +
         '<button type="button" class="od-act-btn' + (all ? ' on' : '') + '" data-od-likeall' + (disabled ? ' disabled' : '') + ' aria-label="' + (all ? '取消收藏全部' : '收藏全部') + '" aria-pressed="' + (all ? 'true' : 'false') + '" title="' + (all ? '取消收藏全部' : '收藏全部') + '">' + odSvg(all ? 'like-all-fill' : 'like-all') + '</button>' +
-        '<button type="button" class="od-act-btn' + (sel ? ' is-on' : '') + '" data-od-multi' + (disabled ? ' disabled' : '') + ' aria-label="' + (sel ? '退出多选' : '多选') + '" aria-pressed="' + (sel ? 'true' : 'false') + '" title="' + (sel ? '退出多选' : '多选') + '">' + odSvg('checklist') + '</button>' +
+        '<button type="button" class="od-act-btn' + (sel ? ' is-on' : '') + '" data-od-multi' + (disabled ? ' disabled' : '') + ' aria-label="多选" aria-haspopup="dialog" aria-expanded="' + (sel ? 'true' : 'false') + '" title="多选">' + odSvg('checklist') + '</button>' +
       '</div>' +
     '</div>';
   }
@@ -4729,7 +5042,7 @@
       '<button type="button" class="od-notice-act' + (loading ? ' is-busy' : '') + '" data-od-refresh' + (loading ? ' disabled' : '') + ' aria-label="刷新今日推荐">刷新' + icon('chevron') + '</button>' +
     '</div>';
   }
-  function odRowHtml(item, i, sel, picked, qids) {
+  function odRowHtml(item, i, qids) {
     const id = String(item.id != null ? item.id : '');
     const liked = !!id && FM.online.isLiked(id);
     const added = !!qids && qids.has('music:netease:' + id);
@@ -4737,13 +5050,11 @@
     const sub = artist + (item.album ? ' · ' + item.album : '');
     const tagVip = Number(item.fee) === 1 ? '<i class="od-tag vip">VIP</i>' : '';
     const tagTry = '<i class="od-tag try" data-od-trial hidden>试听</i>';
-    const lead = sel
-      ? '<button type="button" class="od-lead-btn od-pick' + (picked ? ' on' : '') + '" data-od-pick="' + esc(id) + '" aria-label="' + (picked ? '取消选择' : '选择') + (item.name ? '：' + esc(item.name) : '') + '" aria-pressed="' + (picked ? 'true' : 'false') + '"><span class="od-circ">' + icon('check') + '</span></button>'
-      : '<button type="button" class="od-lead-btn' + (added ? ' on' : '') + '" data-od-add="' + i + '" aria-label="' + (added ? '已在播放队列' : '加入播放队列') + '" aria-pressed="' + (added ? 'true' : 'false') + '" title="' + (added ? '已在播放队列' : '加入播放队列') + '">' + odLeadInner(added) + '</button>' +
+    const lead = '<button type="button" class="od-lead-btn' + (added ? ' on' : '') + '" data-od-add="' + i + '" aria-label="' + (added ? '已在播放队列' : '加入播放队列') + '" aria-pressed="' + (added ? 'true' : 'false') + '" title="' + (added ? '已在播放队列' : '加入播放队列') + '">' + odLeadInner(added) + '</button>' +
         '<span class="od-eq" aria-hidden="true"><i></i><i></i><i></i></span>';
-    return '<div class="od-row' + (picked ? ' picked' : '') + '" role="listitem" data-od-track data-ol-id="music:netease:' + esc(id) + '">' +
+    return '<div class="od-row" role="listitem" data-od-track data-ol-id="music:netease:' + esc(id) + '">' +
       '<span class="od-lead">' + lead + '</span>' +
-      '<button type="button" class="od-row-main" data-od-play="' + i + '" aria-label="' + (sel ? '选择：' : '播放：') + esc((item.name || '') + (sub ? ' - ' + sub : '')) + '">' +
+      '<button type="button" class="od-row-main" data-od-play="' + i + '" aria-label="播放：' + esc((item.name || '') + (sub ? ' - ' + sub : '')) + '">' +
         '<span class="od-cov">' + ohCoverHtml(item, 'od-c-cov') + '</span>' +
         '<span class="od-meta">' +
           '<b class="od-t">' + esc(item.name || '') + '</b>' +
@@ -4754,25 +5065,12 @@
       '<button type="button" class="od-row-btn more" data-od-more="' + i + '" aria-label="更多操作：' + esc(item.name || '') + '" title="更多操作">' + icon('more') + '</button>' +
     '</div>';
   }
-  function odSelBarHtml(items) {
-    const picked = onlineState.dailyPicked || {};
-    const count = items.filter(function (it) { return picked[String(it.id)]; }).length;
-    const all = items.length > 0 && count === items.length;
-    return '<div class="od-selbar" role="region" aria-label="多选操作">' +
-      '<span class="od-selcount">已选 <b data-od-count>' + count + '</b> 首</span>' +
-      '<button type="button" class="od-selbtn" data-od-selall' + (items.length ? '' : ' disabled') + '>' + (all ? '取消全选' : '全选') + '</button>' +
-      '<button type="button" class="od-selbtn od-selbtn-icon" data-od-selact="queue" aria-label="加入播放队列" title="加入播放队列"' + (count ? '' : ' disabled') + '>' + icon('queue-add') + '<span class="od-selbtn-t">加入队列</span></button>' +
-      '<button type="button" class="od-selbtn od-selbtn-icon" data-od-selact="like" aria-label="收藏所选歌曲" title="收藏所选歌曲"' + (count ? '' : ' disabled') + '>' + icon('heart') + '<span class="od-selbtn-t">收藏</span></button>' +
-      '<button type="button" class="od-selbtn primary" data-od-seldone>完成</button>' +
-    '</div>';
-  }
 
   function onlineDailyHtml() {
     const list = Array.isArray(onlineState.daily) ? onlineState.daily : [];
     const loading = !!onlineState.dailyLoading;
     const err = onlineState.dailyError || '';
     const sel = !!onlineState.dailySel && list.length > 0;
-    const picked = onlineState.dailyPicked || {};
     const first = list[0] || null;
     const dt = odDateParts();
     const count = list.length;
@@ -4786,8 +5084,8 @@
     } else if (!list.length) {
       content = '<div class="ol-state od-state"><span>今日推荐暂时还没有歌曲，稍后再来看看</span></div>';
     } else {
-      content = '<div class="od-list' + (sel ? ' is-sel' : '') + '" role="list" aria-label="今日推荐的 ' + list.length + ' 首歌曲">' +
-          list.map(function (it, i) { return odRowHtml(it, i, sel, !!picked[String(it.id)], qids); }).join('') +
+      content = '<div class="od-list" role="list" aria-label="今日推荐的 ' + list.length + ' 首歌曲">' +
+          list.map(function (it, i) { return odRowHtml(it, i, qids); }).join('') +
         '</div>' +
         '<div class="od-end">已展示全部 ' + list.length + ' 首 · 每日 0 点更新</div>';
     }
@@ -4811,7 +5109,6 @@
         odActionsHtml(list, sel, loading) +
         odNoticeHtml(count, loading) +
         content +
-        (sel ? odSelBarHtml(list) : '') +
       '</div>';
   }
 
@@ -5565,6 +5862,7 @@
     const body = wrap.querySelector('[data-obody]');
     if (!body) return;
     if (onlineState.tab === 'search') {
+      onlineDailyMultiHide();
       const hasPage = !!body.querySelector('.os-search-page');
       if (!hasPage || force) body.innerHTML = onlineSearchPageHtml();
       else onlinePaintResults();
@@ -5578,6 +5876,7 @@
     }
     /* 「精选」页签：本地音乐页面（专辑网格 / 本地搜索），不参与在线数据重绘 */
     if (musicLocalTab()) {
+      onlineDailyMultiHide();
       body.innerHTML = localMusicBodyHtml();
       const B = kindBrowse('music');
       if (B && !B.model) {
@@ -5595,8 +5894,12 @@
       onlinePaintSheet();
       onlineSyncDailyTop();
       onlineDailyTakeFocus(body);
+      /* 多选抽屉开着时（刷新列表 / 登录态变化后重绘子页）把抽屉列表同步成最新曲目 */
+      if (onlineState.dailySel) onlinePaintDailyMulti();
+      else onlineDailyMultiHide();
       return;
     }
+    onlineDailyMultiHide();
     if (onlineState.playlistId) {
       body.innerHTML = onlinePlaylistDetailHtml();
     } else {
@@ -5904,12 +6207,16 @@
     });
     /* 每日推荐行：lead 位切均衡器 / 已入队勾选，试听标签仅在当前播放且接口判定试听时露出 */
     const qids = new Set((P.queue || []).map(function (x) { return x.id; }));
+    const wantId = onlineState.dailyWantId || '';
     U.$$('[data-od-track]', host).forEach(function (row) {
-      const on = !!(cur && cur.music && row.dataset.olId === cur.id);
+      const curOn = !!(cur && cur.music && row.dataset.olId === cur.id);
+      /* 刚点中、还在取源的曲目先顶上来高亮（旧播放行让位），track / error 事件回来再按真实状态刷 */
+      const wantOn = !!wantId && row.dataset.olId === wantId;
+      const on = wantOn || (!wantId && curOn);
       row.classList.toggle('playing', on);
-      row.classList.toggle('paused', on && !P.playing);
+      row.classList.toggle('paused', on && (wantOn || !P.playing));
       const trial = row.querySelector('[data-od-trial]');
-      if (trial) trial.hidden = !(on && cur && cur.trial);
+      if (trial) trial.hidden = !(curOn && cur && cur.trial);
       if (on) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
       const addBtn = row.querySelector('[data-od-add]');
       if (addBtn) {
@@ -5938,6 +6245,9 @@
       onlineState.dailyLoading = false;
       onlineState.dailySel = false;
       onlineState.dailyPicked = {};
+      onlineState.dailyWantId = '';
+      onlineState.dailyWantOpen = false;
+      onlineDailyMultiHide();
       onlineRenderAccount();
       onlineLoadDaily(false);
       return;
@@ -6224,26 +6534,10 @@
         if (e.target.closest('[data-od-retry]')) { onlineLoadDaily(false); return; }
         if (e.target.closest('[data-od-refresh]')) { onlineLoadDaily(true); return; }
         const odItems = onlineState.daily || [];
-        if (e.target.closest('[data-od-playall]')) { if (odItems.length) playOnlineItems(odItems, 0); return; }
+        if (e.target.closest('[data-od-playall]')) { onlineDailyPlayAll(); return; }
         if (e.target.closest('[data-od-queueall]')) { onlineDailyAddAll(); return; }
         if (e.target.closest('[data-od-likeall]')) { onlineDailyLikeAll(); return; }
-        if (e.target.closest('[data-od-multi]')) {
-          onlineState.dailySel = !onlineState.dailySel;
-          if (onlineState.dailySel) onlineState.dailyPicked = {};
-          onlineRenderBodyKeepScroll(true);
-          return;
-        }
-        const odPick = e.target.closest('[data-od-pick]');
-        if (odPick) { onlineDailyPick(odPick.dataset.odPick || ''); return; }
-        if (e.target.closest('[data-od-selall]')) { onlineDailyPickAll(); return; }
-        if (e.target.closest('[data-od-seldone]')) {
-          onlineState.dailySel = false;
-          onlineState.dailyPicked = {};
-          onlineRenderBodyKeepScroll(true);
-          return;
-        }
-        const odSelAct = e.target.closest('[data-od-selact]');
-        if (odSelAct) { onlineDailySelAct(odSelAct.dataset.odSelact || ''); return; }
+        if (e.target.closest('[data-od-multi]')) { onlineOpenDailyMulti(); return; }
         const odAdd = e.target.closest('[data-od-add]');
         if (odAdd) {
           const it = odItems[Number(odAdd.dataset.odAdd)];
@@ -6262,12 +6556,7 @@
         const odMore = e.target.closest('[data-od-more]');
         if (odMore) { onlineDailyRowMenu(odMore, Number(odMore.dataset.odMore) || 0); return; }
         const odPlay = e.target.closest('[data-od-play]');
-        if (odPlay) {
-          const oidx = Number(odPlay.dataset.odPlay) || 0;
-          if (onlineState.dailySel) { if (odItems[oidx]) onlineDailyPick(odItems[oidx].id); }
-          else if (odItems[oidx]) playOnlineItems(odItems, oidx);
-          return;
-        }
+        if (odPlay) { onlineDailyRowClick(Number(odPlay.dataset.odPlay) || 0); return; }
       }
 
       /* ── 新版在线搜索页：联想 / 标签 / 排序 / 筛选 / 收藏 / 下载 / 操作表 ── */
@@ -6558,8 +6847,9 @@
       if (e.key === 'Escape' && onlineState.songSheetId) { e.preventDefault(); onlineCloseSheet(); return; }
       if (e.key === 'Escape' && onlineState.dailyOpen) {
         e.preventDefault();
-        /* 菜单挂在 body 的全局层上：先收菜单，再按一次才退出子页 */
+        /* 菜单挂在 body 的全局层上：先收菜单，再多选抽屉，最后才退出子页 */
         if (menuEl) { closeMenu(); return; }
+        if (onlineState.dailySel) { onlineCloseDailyMulti(false); return; }
         onlineCloseDaily();
         return;
       }
@@ -12701,8 +12991,14 @@
       paintTrack(t);
       mpSyncSaved();
       /* 在线曲目切歌要等取源成功才派发 track：调用方紧跟在 setQueue 后的那次
-         syncOnlineRows 还看到旧曲目，这里补刷一次列表的播放态高亮 */
+         syncOnlineRows 还看到旧曲目，这里补刷一次列表的播放态高亮；
+         每日推荐里取源中的临时高亮（dailyWantId）这时交还给真实播放态 */
+      const wantOpen = !!(onlineState.dailyWantId && onlineState.dailyWantOpen && t && t.id === onlineState.dailyWantId);
+      onlineState.dailyWantId = '';
+      onlineState.dailyWantOpen = false;
       syncOnlineRows(refs.view || document);
+      /* 取源中又点了一次高亮行：等曲目真正提交后再展开全屏播放器 */
+      if (wantOpen) openSheet();
       if (RP) RP.syncTrack(t);
       syncAlbumPlayBtn();
       syncLocateFab();
@@ -12725,7 +13021,16 @@
     P.on('loop', paintLoop);
     P.on('sleep', paintSleep);
     /* 取直链 / 等首包的过渡：按钮转圈 + 封面呼吸，避免「点了没反应」 */
-    P.on('loading', paintLoading);
+    P.on('loading', function (on) {
+      paintLoading(on);
+      /* 取源被静默取消（被新一次加载覆盖 / abort）不会走 track / error：
+         加载态一收就撤掉每日推荐的临时高亮与待打开标记，避免高亮卡在没在播的行上 */
+      if (!on && onlineState.dailyWantId) {
+        onlineState.dailyWantId = '';
+        onlineState.dailyWantOpen = false;
+        if (onlineState.dailyOpen) syncOnlineRows(refs.view || document);
+      }
+    });
     /* flv 首次播放要先重封装：盖一层过渡层，转完自动收 */
     P.on('preparing', function (track) { if (track) showTc(track.title); else hideTc(); });
     P.on('tcProgress', function (info) { if (info && info.pct) setTcPct(info.pct); });
@@ -12736,6 +13041,12 @@
       hideTc();
       /* 取消是主动行为（切集 / 收起播放页），不是播放故障 */
       if (code === 'aborted') return;
+      /* 每日推荐里点的曲目取源失败：撤掉临时高亮，回到真实播放行 */
+      if (onlineState.dailyWantId) {
+        onlineState.dailyWantId = '';
+        onlineState.dailyWantOpen = false;
+        if (onlineState.dailyOpen) syncOnlineRows(refs.view || document);
+      }
       /* 媒体加载失败：文案由 player 按 el.error.code 区分（编码不支持 / 直链失效） */
       if (code === 'media') { toast(m || '媒体加载失败，请重试或重新扫描', 'warn'); return; }
       /* 明确不支持的格式（ape / wv）：没有解码路径，直接告诉用户换文件 */
@@ -12788,6 +13099,8 @@
     P.on('queue', function () { if (queueOpen) renderQueue(); mpOnQueueChange(); if (onlineState.dailyOpen) syncOnlineRows(refs.view || document); });
     /* 切资源库时播放器被清空：播放条收起、播放页关掉 */
     P.on('stop', function () {
+      onlineState.dailyWantId = '';
+      onlineState.dailyWantOpen = false;
       syncAlbumPlayBtn();
       hideTc();                 /* 切库时停在转码过渡层上会像卡死 */
       if (refs.sheet.classList.contains('open')) closeSheet();
@@ -15675,6 +15988,8 @@
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }
     if (layerStack.length) { layerStack[layerStack.length - 1](); return true; }
+    /* 每日推荐多选抽屉（portal 到 body）优先收掉，再管返回子页 */
+    if (onlineState.dailySel) { onlineCloseDailyMulti(false); return true; }
     /* 在线搜索的手机端操作表挂在 body 的 portal 里，不在 queue/sheet 体系内，返回键要先单独收掉它 */
     if (onlineState.songSheetId) { onlineCloseSheet(); return true; }
     if (refs.sheet.classList.contains('open') && refs.sheet.classList.contains('is-music') && mpLrcOpen) { mpCloseLyrics(); return true; }
@@ -15684,8 +15999,9 @@
       const solo = refs.sheet.classList.contains('queue-solo');
       const t = P.current;
       closeSheet();
-      /* 安卓返回关播放页：直接落到曲目所属的频道首页，而不是身后的专辑详情 / 搜索结果 */
-      if (!solo) {
+      /* 安卓返回关播放页：直接落到曲目所属的频道首页，而不是身后的专辑详情 / 搜索结果；
+         从每日推荐子页打开的播放页则留在每日推荐（子页还在身后，不重置频道、不丢列表与滚动位置） */
+      if (!solo && !(state.view === 'music' && onlineState.dailyOpen)) {
         const ch = channelOfTrack(t);
         if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });
         else if (ch && !atChannelHome(ch)) goChannelHome(ch);

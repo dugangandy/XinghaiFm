@@ -1031,6 +1031,26 @@
     ev.emit('queue', queue, index);
   }
 
+  /* 「下一首播放」：插到当前曲目之后，已在队列里的跳过；空队列直接作为新队列从头播。
+     返回实际插入的曲目（取源仍走下一首的 load，不在插入时切歌）。 */
+  function playNext(list) {
+    const add = (list || []).filter(Boolean);
+    if (!add.length) return [];
+    if (!queue.length) {
+      setQueue(add.slice(), 0, { autoplay: true });
+      return add.slice();
+    }
+    queueRestored = false;
+    const have = new Set(queue.map(t => t.id));
+    const fresh = add.filter(function (t) { return t.id && !have.has(t.id); });
+    if (!fresh.length) return [];
+    const at = cur ? queue.indexOf(cur) : -1;
+    const base = at >= 0 ? at : Math.max(0, Math.min(queue.length - 1, index));
+    queue.splice.apply(queue, [base + 1, 0].concat(fresh));
+    ev.emit('queue', queue, index);
+    return fresh;
+  }
+
   function playTrack(track) {
     if (!track) return;
     if (cur && track.id === cur.id && media.src) { play(); return; }
@@ -1561,7 +1581,7 @@
   FM.player = {
     on: ev.on,
     play, pause, toggle, openNative, stop, seek, seekRatio, jumpBy,
-    next, prev, setQueue, replaceQueue, playAlbum, playTrack, addToQueue,
+    next, prev, setQueue, replaceQueue, playAlbum, playTrack, addToQueue, playNext,
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,
     setAudioOnly,

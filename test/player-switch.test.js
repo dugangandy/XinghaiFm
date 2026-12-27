@@ -312,3 +312,33 @@ test('在线音乐：播当前曲目时预取下一首直链，切下一首不�
   assert.deepEqual(trialEvents, ['music:2'], '切过去时才派发 trial');
   assert.equal(M2._trialPending, false);
 });
+
+test('下一首播放：插到当前曲目之后，已在队列的跳过，不打断当前播放', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.setQueue([tracks.A, tracks.B], 0, { autoplay: true });
+  await tick(40);
+  env.resetEvents();
+  const added = P.playNext([tracks.B, tracks.X]);
+  assert.deepEqual(added.map(t => t.id), ['X'], '已在队列的 B 跳过，只插入 X');
+  assert.deepEqual(P.queue.map(t => t.id), ['A', 'X', 'B'], 'X 紧跟在当前曲目 A 之后');
+  assert.equal(P.index, 0, '当前下标不变');
+  assert.equal(P.current.id, 'A', '当前曲目不变');
+  assert.equal(P.playing, true, '当前播放不被打断');
+  assert.ok(env.events.some(e => e.name === 'queue'), '队列变化要派发 queue 事件');
+  assert.ok(!env.events.some(e => e.name === 'track'), '插入下一首不立即切歌');
+  assert.deepEqual(P.playNext([tracks.A, tracks.B, tracks.X]), [], '全部已在队列时返回空');
+  assert.deepEqual(P.queue.map(t => t.id), ['A', 'X', 'B'], '重复插入不改变队列');
+});
+
+test('下一首播放：队列为空时直接作为新队列从头播放', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  const added = P.playNext([tracks.B, tracks.C]);
+  assert.deepEqual(added.map(t => t.id), ['B', 'C']);
+  await tick(40);
+  assert.deepEqual(P.queue.map(t => t.id), ['B', 'C']);
+  assert.equal(P.current.id, 'B');
+  assert.equal(P.index, 0);
+  assert.equal(P.playing, true);
+});
