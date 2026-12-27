@@ -226,7 +226,7 @@ body.me-route .toast-root{
   content:"";position:absolute;left:0;top:12px;bottom:12px;width:2px;
   border-radius:0 2px 2px 0;background:var(--mp-accent);
 }
-.mp-page .track.playing .tk-name{font-weight:600;color:var(--txt)}
+.mp-page .track.playing .tk-name{font-weight:700;color:var(--txt)}
 .mp-page .track .tk-main{gap:4px;min-width:0}
 .mp-page .track .tk-title-row{width:100%}
 .mp-page .track .tk-name{
