@@ -2698,7 +2698,14 @@ const server = http.createServer(async function (req, res) {
           skipCache: u.searchParams.get('refresh') === '1'
         }));
       }
+      if (sub === 'artistFollows') {
+        return json(res, await NETEASE.artistFollows(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      }
+      if (sub === 'artistFollow') {
+        return json(res, await NETEASE.setArtistFollow(store, u.searchParams.get('id') || '', u.searchParams.get('follow') === '1'));
+      }
       if (sub === 'albumTracks') {
+
 
         return json(res, await NETEASE.albumTracks(store, u.searchParams.get('id') || ''));
       }

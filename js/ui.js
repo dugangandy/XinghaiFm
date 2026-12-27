@@ -1312,6 +1312,7 @@
     onlineState.artist = null;
     onlineState.artistFav = false;
     onlineState.artistFromTab = false;
+    onlineState.artistFollow = { ids: {}, at: 0, loading: false, busy: {}, seq: 0, error: '' };
     onlineSyncArtistChrome();
     onlineSyncDailyChrome();
     onlineState.suggestOpen = false;
@@ -3416,7 +3417,9 @@
     artistFocusSel: '',
     artistFocusPending: false,
     artistListState: { items: [], more: false, loading: false, error: '', at: 0, seq: 0 },
-    artistDetailState: { hot: [], albums: [], loading: false, hotError: '', albumsError: '', albumKind: 'all', albumSort: 'time' }
+    artistDetailState: { hot: [], albums: [], loading: false, hotError: '', albumsError: '', albumKind: 'all', albumSort: 'time' },
+    /* 网易云已关注歌手（列表 / 详情页关注按钮同步网易云账号）：ids 为 id → 1，busy 为提交中的 id */
+    artistFollow: { ids: {}, at: 0, loading: false, busy: {}, seq: 0, error: '' }
   };
 
   /* 音乐来源偏好（music.mode）：local ↔ 精选，online ↔ 其余在线页签；
@@ -4115,6 +4118,103 @@
     '</header>';
   }
 
+  function oaIsFollowed(id) {
+    const key = String(id || '');
+    return !!(key && onlineState.artistFollow && onlineState.artistFollow.ids && onlineState.artistFollow.ids[key]);
+  }
+  function oaFollowInner(on, busy) {
+    const label = busy ? '处理中…' : (on ? '已关注' : '关注');
+    return icon(on ? 'check' : 'plus') + '<span>' + label + '</span>';
+  }
+  function oaFollowBtnHtml(a) {
+    const id = String(a.id || '');
+    const nm = String(a.name || '');
+    const on = oaIsFollowed(id);
+    const busy = !!onlineState.artistFollow.busy[id];
+    return '<button type="button" class="oa-follow-btn' + (on ? ' on' : '') + '" data-oa-follow-list="' + esc(id) + '" data-oa-name="' + esc(nm) + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '取消关注 ' : '关注 ') + esc(nm) + '" title="' + (on ? '已关注，点击取消关注' : '关注该歌手') + '"' + (busy ? ' disabled' : '') + '>' +
+      oaFollowInner(on, busy) +
+    '</button>';
+  }
+  function oaPaintFollowState() {
+    const wrap = onlineRoot();
+    if (!wrap) return;
+    const st = onlineState.artistFollow || {};
+    const ids = st.ids || {};
+    const busy = st.busy || {};
+    U.$$('[data-oa-follow-list]', wrap).forEach(function (btn) {
+      const id = btn.getAttribute('data-oa-follow-list') || '';
+      const on = !!ids[id];
+      const bz = !!busy[id];
+      const nm = btn.getAttribute('data-oa-name') || '';
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.disabled = bz;
+      btn.innerHTML = oaFollowInner(on, bz);
+      btn.setAttribute('aria-label', (on ? '取消关注 ' : '关注 ') + nm);
+      btn.title = on ? '已关注，点击取消关注' : '关注该歌手';
+    });
+    const det = wrap.querySelector('[data-oa-follow]');
+    if (det) {
+      const id = String(onlineState.artistId || '');
+      const on = !!ids[id];
+      const bz = !!busy[id];
+      det.classList.toggle('on', on);
+      det.setAttribute('aria-pressed', on ? 'true' : 'false');
+      det.disabled = bz;
+      det.innerHTML = (on ? icon('check') : '') + '<span>' + (bz ? '处理中…' : (on ? '已关注' : '关注')) + '</span>';
+    }
+  }
+  async function onlineLoadArtistFollows(opts) {
+    const st = onlineState.artistFollow;
+    const force = !!(opts && opts.force);
+    if (st.loading) return;
+    if (!force && st.at && (Date.now() - st.at) < 5 * 60 * 1000) return;
+    const seq = ++st.seq;
+    st.loading = true;
+    let val = null;
+    let err = null;
+    try {
+      val = await FM.online.artistFollows({ refresh: force });
+    } catch (e) {
+      err = e;
+    }
+    if (seq === st.seq) {
+      if (val) {
+        const map = {};
+        ((val && val.ids) || []).forEach(function (id) { map[String(id)] = 1; });
+        st.ids = map;
+        st.error = '';
+      } else {
+        st.error = (err && err.message) || '关注信息加载失败';
+      }
+      st.at = Date.now();
+      st.loading = false;
+    }
+    oaPaintFollowState();
+  }
+  async function oaToggleFollow(id, name) {
+    const key = String(id || '');
+    if (!key) return;
+    const st = onlineState.artistFollow;
+    if (st.busy[key]) return;
+    const next = !oaIsFollowed(key);
+    st.busy[key] = 1;
+    oaPaintFollowState();
+    try {
+      await FM.online.artistFollow(key, next);
+      if (next) st.ids[key] = 1; else delete st.ids[key];
+      st.seq++;
+      st.loading = false;
+      st.at = Date.now();
+      st.error = '';
+      toast(next ? '已关注' + (name ? ' ' + name : '') : '已取消关注' + (name ? ' ' + name : ''));
+    } catch (e) {
+      toast((e && e.message) || (next ? '关注失败' : '取消关注失败'));
+    }
+    delete st.busy[key];
+    oaPaintFollowState();
+  }
+
   function oaArtistRowHtml(a) {
     const id = String(a.id || '');
     const alias = oaAlias(a);
@@ -4127,8 +4227,7 @@
           '<span class="oa-stats">' + (counts || '网易云歌手') + '</span>' +
         '</span>' +
       '</button>' +
-      '<button type="button" class="oa-play" data-oa-play-artist="' + esc(id) + '" data-oa-name="' + esc(a.name || '') + '" aria-label="播放 ' + esc(a.name || '') + ' 的热门歌曲" title="播放热门">' + icon('play') + '</button>' +
-      '<button type="button" class="oa-chev" data-oa-open="' + esc(id) + '" aria-label="进入 ' + esc(a.name || '') + ' 的歌手页" title="查看歌手">' + icon('chevron') + '</button>' +
+      oaFollowBtnHtml(a) +
     '</div>';
   }
 
@@ -4267,7 +4366,8 @@
   function oaDetailHtml() {
     const a = onlineState.artist || {};
     const st = onlineState.artistDetailState;
-    const liked = !!a.id && FM.online.isArtistLiked(a.id);
+    const followed = !!a.id && oaIsFollowed(a.id);
+    const followBusy = !!a.id && !!onlineState.artistFollow.busy[String(a.id)];
     const name = String(a.name || '歌手');
     const pic = FM.online.normPic(a.pic || '');
     const seed = 'oa' + (onlineSeed(name) % 10);
@@ -4281,7 +4381,7 @@
           '<h1>' + esc(name) + '</h1>' +
           '<span class="oa-hero-meta">' + meta + '</span>' +
           '<div class="oa-acts">' +
-            '<button type="button" class="oa-act' + (liked ? ' on' : '') + '" data-oa-follow aria-pressed="' + (liked ? 'true' : 'false') + '">' + (liked ? icon('check') : '') + (liked ? '已关注' : '关注') + '</button>' +
+            '<button type="button" class="oa-act' + (followed ? ' on' : '') + '" data-oa-follow aria-pressed="' + (followed ? 'true' : 'false') + '"' + (followBusy ? ' disabled' : '') + '>' + (followed ? icon('check') : '') + '<span>' + (followBusy ? '处理中…' : (followed ? '已关注' : '关注')) + '</span></button>' +
             '<button type="button" class="oa-act" data-oa-playhot' + (st.hot.length ? '' : ' disabled') + '>播放热门</button>' +
           '</div>' +
         '</div>' +
@@ -4343,6 +4443,7 @@
     const st = onlineState.artistListState;
     const o = opts || {};
     const append = !!o.append;
+    if (!append) onlineLoadArtistFollows({});
     const seq = ++st.seq;
     st.loading = true;
     if (!append) {
@@ -4444,6 +4545,7 @@
     onlineSyncArtistChrome();
     onlineRenderBody(true);
     odSetScroll(0);
+    onlineLoadArtistFollows({});
     const st = onlineState.artistListState;
     const stale = !st.at || (Date.now() - st.at) > 10 * 60 * 1000;
     if (!st.items.length || stale) onlineLoadArtistList({});
@@ -4478,6 +4580,7 @@
     onlineSyncArtistChrome();
     onlineRenderBody(true);
     odSetScroll(0);
+    onlineLoadArtistFollows({});
     onlineLoadArtistDetail({});
   }
 
@@ -4529,12 +4632,10 @@
 
   function oaArtistMenu(anchor) {
     const a = onlineState.artist || {};
-    const liked = !!a.id && FM.online.isArtistLiked(a.id);
+    const followed = !!a.id && oaIsFollowed(a.id);
     openMenu(anchor, [
-      { label: liked ? '取消关注' : '关注歌手', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
-        const on = FM.online.toggleArtistLike(a);
-        oaRenderKeepScroll();
-        toast(on ? '已收藏歌手' : '已取消收藏歌手');
+      { label: followed ? '取消关注' : '关注歌手', icon: followed ? 'heart-fill' : 'heart', onClick: function () {
+        oaToggleFollow(a.id, a.name || '');
       } },
       { label: '搜索该歌手', icon: 'search', onClick: function () { oaSearchArtist(a.name); } }
     ]);
@@ -4679,6 +4780,7 @@
     onlineState.artist = null;
     onlineState.artistFav = false;
     onlineState.artistFromTab = false;
+    onlineState.artistFollow = { ids: {}, at: 0, loading: false, busy: {}, seq: 0, error: '' };
     onlineSyncArtistChrome();
     onlineSyncDailyChrome();
     onlineRenderBody(true);
@@ -6970,6 +7072,8 @@
       onlineLoadDaily(false);
       return;
     }
+    onlineState.artistFollow = { ids: {}, at: 0, loading: false, busy: {}, seq: 0, error: '' };
+    if (oaPageVisible()) onlineLoadArtistFollows({ force: true });
     onlinePaintAll(false);
     if (onlineState.tab === 'discover' && !onlineState.playlistId && !onlineState.home && !onlineState.homeLoading) {
       onlineLoadHome(false);
@@ -7261,8 +7365,8 @@
         onlineLoadArtistList({ resetScroll: true, force: true });
         return;
       }
-      const oaPlayArtist = e.target.closest('[data-oa-play-artist]');
-      if (oaPlayArtist) { onlinePlayArtist(oaPlayArtist.dataset.oaPlayArtist, oaPlayArtist.dataset.oaName); return; }
+      const oaFollowList = e.target.closest('[data-oa-follow-list]');
+      if (oaFollowList) { oaToggleFollow(oaFollowList.dataset.oaFollowList, oaFollowList.dataset.oaName || ''); return; }
       const oaOpenBtn = e.target.closest('[data-oa-open]');
       if (oaOpenBtn) { onlineOpenArtistDetail(oaOpenBtn.dataset.oaOpen); return; }
       const oaTab = e.target.closest('[data-oa-tab]');
@@ -7273,11 +7377,7 @@
       }
       if (e.target.closest('[data-oa-follow]')) {
         const a = onlineState.artist || {};
-        if (a.id) {
-          const on = FM.online.toggleArtistLike(a);
-          oaRenderKeepScroll();
-          toast(on ? '已收藏歌手' : '已取消收藏歌手');
-        }
+        if (a.id) oaToggleFollow(a.id, a.name || '');
         return;
       }
       if (e.target.closest('[data-oa-playhot]')) {

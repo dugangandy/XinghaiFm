@@ -33,6 +33,8 @@
     artistSongs: { ipc: 'artistSongs', path: 'artistSongs', method: 'GET' },
     artistList: { ipc: 'artistList', path: 'artistList', method: 'GET' },
     artistAlbums: { ipc: 'artistAlbums', path: 'artistAlbums', method: 'GET' },
+    artistFollows: { ipc: 'artistFollows', path: 'artistFollows', method: 'GET' },
+    artistFollow: { ipc: 'artistFollow', path: 'artistFollow', method: 'GET' },
     albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
     playlist: { ipc: 'playlist', path: 'playlist', method: 'GET' },
     url:      { ipc: 'url',      path: 'url',      method: 'GET' },
@@ -415,7 +417,15 @@
       const o = opts || {};
       return call('artistAlbums', { id: String(id || ''), limit: o.limit || 50, offset: o.offset || 0, refresh: o.refresh ? '1' : '' });
     },
+    artistFollows: function (opts) {
+      const o = opts || {};
+      return call('artistFollows', { refresh: o.refresh ? '1' : '' });
+    },
+    artistFollow: function (id, follow) {
+      return call('artistFollow', { id: String(id || ''), follow: follow ? 1 : 0 });
+    },
     albumTracks: function (id) {
+
 
       return call('albumTracks', { id: String(id || '') });
     },

@@ -1025,8 +1025,11 @@ function bindIpc() {
         case 'artistSongs': data = await NETEASE.artistSongs(store, String(P.id || ''), Number(P.limit) || 5, { skipCache: !!P.refresh }); break;
         case 'artistList': data = await NETEASE.artistList(store, { area: P.area, type: P.type, initial: P.initial, limit: P.limit, offset: P.offset, skipCache: !!P.refresh }); break;
         case 'artistAlbums': data = await NETEASE.artistAlbums(store, String(P.id || ''), { limit: P.limit, offset: P.offset, skipCache: !!P.refresh }); break;
+        case 'artistFollows': data = await NETEASE.artistFollows(store, { skipCache: !!P.refresh }); break;
+        case 'artistFollow': data = await NETEASE.setArtistFollow(store, String(P.id || ''), Number(P.follow) === 1); break;
         case 'albumTracks': data = await NETEASE.albumTracks(store, String(P.id || '')); break;
         case 'download': data = await onlineDownload(store, P); break;
+
 
         case 'playlist': data = await NETEASE.playlist(store, String(P.id || '')); break;
         case 'url': data = await NETEASE.songUrl(store, String(P.id || ''), String(P.level || '')); break;

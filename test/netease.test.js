@@ -684,6 +684,75 @@ test('artistList / artistAlbums：歌手列表与专辑归一化、分页参数�
   await assert.rejects(function () { return N.artistAlbums(store, 999, { fetchImpl: async function () { return res({ code: 500 }); }, skipCache: true }); }, function (e) { return e.status === 502; });
 });
 
+test('artistFollows / setArtistFollow：网易云已关注同步、分页去重、缓存与登录/错误码', async () => {
+  N._internals.clearCaches();
+  const anon = memStore();
+  await assert.rejects(function () { return N.artistFollows(anon, { fetchImpl: async function () { return res({ code: 200, artists: [] }); } }); }, function (e) { return e.status === 403; });
+  await assert.rejects(function () { return N.setArtistFollow(anon, 101, true, { fetchImpl: async function () { return res({ code: 200 }); } }); }, function (e) { return e.status === 403; });
+
+  const store = memStore();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'u1' }, updatedAt: 1 });
+  let calls = 0;
+  let subPage = 0;
+  let op = '';
+  let mode = 'normal';
+  const fetchImpl = async function (url) {
+    calls++;
+    if (url.indexOf('/artist/sublist') >= 0) {
+      if (mode === 'expired') return res({ code: 301 });
+      if (mode === 'bad') return res({ code: 500 });
+      subPage++;
+      if (subPage === 1) return res({ code: 200, artists: [{ id: 101 }, { id: 102 }], count: 3, hasMore: true });
+      return res({ code: 200, artists: [{ id: 103 }, { id: 101 }], count: 3, hasMore: false });
+    }
+    if (url.indexOf('/artist/sub') >= 0 || url.indexOf('/artist/unsub') >= 0) {
+      op = url.indexOf('/artist/unsub') >= 0 ? 'unsub' : 'sub';
+      if (mode === 'expired') return res({ code: 301 });
+      if (mode === 'bad') return res({ code: 500 });
+      return res({ code: 200 });
+    }
+    return res({ code: 404 });
+  };
+
+  /* 分页合并 + 去重 */
+  const first = await N.artistFollows(store, { fetchImpl: fetchImpl });
+  assert.deepEqual(first.ids.slice().sort(), ['101', '102', '103']);
+  assert.equal(first.total, 3);
+  assert.equal(calls, 2);
+
+  /* 5 分钟内缓存命中，不再打网络 */
+  const cached = await N.artistFollows(store, { fetchImpl: fetchImpl });
+  assert.deepEqual(cached.ids.slice().sort(), ['101', '102', '103']);
+  assert.equal(calls, 2);
+
+  /* 取消关注：走 /artist/unsub，并同步内存缓存（随后读缓存得到最新集合） */
+  const un = await N.setArtistFollow(store, 103, false, { fetchImpl: fetchImpl });
+  assert.equal(un.following, false);
+  assert.equal(op, 'unsub');
+  const afterUn = await N.artistFollows(store, { fetchImpl: fetchImpl });
+  assert.deepEqual(afterUn.ids.slice().sort(), ['101', '102']);
+  assert.equal(calls, 3);
+
+  /* 关注：走 /artist/sub */
+  const on = await N.setArtistFollow(store, 104, true, { fetchImpl: fetchImpl });
+  assert.equal(on.following, true);
+  assert.equal(op, 'sub');
+  const afterOn = await N.artistFollows(store, { fetchImpl: fetchImpl });
+  assert.deepEqual(afterOn.ids.slice().sort(), ['101', '102', '104']);
+  assert.equal(calls, 4);
+
+  /* 非法 id */
+  await assert.rejects(function () { return N.setArtistFollow(store, 'x', true, { fetchImpl: fetchImpl }); }, function (e) { return e.status === 400; });
+
+  /* 上游 301（登录失效）→ 403；其它错误码 → 502 */
+  mode = 'expired';
+  await assert.rejects(function () { return N.artistFollows(store, { fetchImpl: fetchImpl, skipCache: true }); }, function (e) { return e.status === 403; });
+  await assert.rejects(function () { return N.setArtistFollow(store, 105, true, { fetchImpl: fetchImpl }); }, function (e) { return e.status === 403; });
+  mode = 'bad';
+  await assert.rejects(function () { return N.artistFollows(store, { fetchImpl: fetchImpl, skipCache: true }); }, function (e) { return e.status === 502; });
+  await assert.rejects(function () { return N.setArtistFollow(store, 105, false, { fetchImpl: fetchImpl }); }, function (e) { return e.status === 502; });
+});
+
 test('lyric：LRC 解析多时间戳复用行、offset 与小数位，非法 id / 错误码报错', async () => {
   N._internals.clearCaches();
   const store = memStore();

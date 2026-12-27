@@ -47,6 +47,8 @@ const suggestCache = new Map();
 const artistTopCache = new Map();
 const artistListCache = new Map();
 const artistAlbumCache = new Map();
+/* 网易云已关注歌手（当前账号，跟随 Cookie 隔离；5 分钟缓存） */
+const artistFollowCache = { key: '', at: 0, value: null };
 const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
@@ -518,6 +520,9 @@ async function qrCheck(store, key, opts) {
     newsongCache.clear();
     dailyCache.day = '';
     dailyCache.value = null;
+    artistFollowCache.key = '';
+    artistFollowCache.at = 0;
+    artistFollowCache.value = null;
     pending.delete(k);
     return {
       code: 803, message: '登录成功', loggedIn: true,
@@ -537,6 +542,9 @@ async function logout(store) {
   newsongCache.clear();
   dailyCache.day = '';
   dailyCache.value = null;
+  artistFollowCache.key = '';
+  artistFollowCache.at = 0;
+  artistFollowCache.value = null;
   suggestCache.clear();
   artistTopCache.clear();
   albumCache.clear();
@@ -947,6 +955,72 @@ async function artistAlbums(store, artistId, opts) {
   return val;
 }
 
+/* ── 网易云关注歌手（歌手列表 / 详情页的关注按钮，与网易云账号同步）──
+   weapi/artist/sublist 取当前账号已关注歌手；weapi/artist/sub|unsub 关注 / 取消关注。
+   匿名或 Cookie 失效时上游返回 301：统一转 403（前端 apiFetch 会把 401 当成星海 FM 会话失效）。 */
+async function artistFollows(store, opts) {
+  const deps = depsOf(opts);
+  const auth = readAuth(store);
+  if (!hasLogin(auth)) throw makeErr('请先在在线音乐设置里登录网易云账号，再查看关注歌手', 403);
+  const cookie = cookieHeaderFromAuth(auth);
+  const now = deps.now();
+  if (!deps.skipCache && artistFollowCache.key === cookie && artistFollowCache.value && now - artistFollowCache.at < 5 * 60 * 1000) {
+    return artistFollowCache.value;
+  }
+  const ids = new Set();
+  let total = 0;
+  let offset = 0;
+  const pageSize = 100;
+  for (let page = 0; page < 10; page++) {
+    const r = await weapiRequest('/weapi/artist/sublist', { offset: offset, limit: pageSize, total: true }, cookie, deps);
+    const j = r.json || {};
+    const code = j.code != null ? Number(j.code) : 200;
+    if (code === 301 || code === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+    if (code !== 200) throw makeErr('关注歌手暂不可用', 502);
+    const data = (j.data && !Array.isArray(j.data) && Array.isArray(j.data.artists)) ? j.data : j;
+    const raw = Array.isArray(data.artists) ? data.artists : [];
+    raw.forEach(function (a) {
+      const id = String((a && a.id) || '');
+      if (/^\d+$/.test(id)) ids.add(id);
+    });
+    total = Number(data.count || data.total) || total || ids.size;
+    const more = typeof data.hasMore === 'boolean' ? data.hasMore : (typeof data.more === 'boolean' ? data.more : raw.length >= pageSize);
+    offset += raw.length;
+    if (!more || !raw.length) break;
+  }
+  const val = { ids: Array.from(ids), total: total || ids.size };
+  artistFollowCache.key = cookie;
+  artistFollowCache.at = now;
+  artistFollowCache.value = val;
+  return val;
+}
+
+async function setArtistFollow(store, artistId, follow, opts) {
+  const deps = depsOf(opts);
+  const auth = readAuth(store);
+  if (!hasLogin(auth)) throw makeErr('请先在在线音乐设置里登录网易云账号，再关注歌手', 403);
+  const aid = String(artistId || '').trim();
+  if (!/^\d+$/.test(aid)) throw makeErr('歌手 id 不合法', 400);
+  const on = !!follow;
+  const cookie = cookieHeaderFromAuth(auth);
+  const r = await weapiRequest('/weapi/artist/' + (on ? 'sub' : 'unsub'), {
+    artistId: Number(aid),
+    artistIds: JSON.stringify([Number(aid)])
+  }, cookie, deps);
+  const j = r.json || {};
+  const code = j.code != null ? Number(j.code) : 200;
+  if (code === 301 || code === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+  if (code !== 200) throw makeErr(on ? '关注歌手失败' : '取消关注失败', 502);
+  /* 同步内存里的已关注集合，避免刚点完又被缓存盖回旧状态 */
+  if (artistFollowCache.value && artistFollowCache.key === cookie) {
+    const ids = artistFollowCache.value.ids.filter(function (x) { return x !== aid; });
+    if (on) ids.push(aid);
+    artistFollowCache.value = { ids: ids, total: ids.length };
+    artistFollowCache.at = deps.now();
+  }
+  return { following: on };
+}
+
 /* ── 专辑曲目（专辑卡播放 / 下载整张）── */
 async function albumTracks(store, albumId, opts) {
   const deps = depsOf(opts);
@@ -1115,6 +1189,8 @@ module.exports = {
   artistSongs,
   artistList,
   artistAlbums,
+  artistFollows,
+  setArtistFollow,
   albumTracks,
   playlist,
   songUrl,
@@ -1139,6 +1215,9 @@ module.exports = {
       artistTopCache.clear();
       artistListCache.clear();
       artistAlbumCache.clear();
+      artistFollowCache.key = '';
+      artistFollowCache.at = 0;
+      artistFollowCache.value = null;
       albumCache.clear();
       playlistCache.clear();
       simiCache.clear();
