@@ -21,6 +21,7 @@ const { createWatcher } = require('./watch');
 const YT = require('./tools/yt');
 const GEO = require('./tools/geo');
 const NETEASE = require('./tools/netease');
+const XMLY = require('./tools/xmly');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -1043,6 +1044,115 @@ function bindIpc() {
       return { ok: true, data: data };
     } catch (err) {
       return { ok: false, error: (err && err.message) || '网易云接口失败', status: (err && err.status) || 502 };
+    }
+  });
+
+  /* 喜马拉雅有声书章节下载到本机「下载/星海FM」：现取签名直链 → 流式写文件，同名自动加序号 */
+  async function xmlyDownload(store, P, opts) {
+    const trackId = String(P.trackId != null ? P.trackId : P.id || '').trim();
+    if (!/^[1-9][0-9]{0,18}$/.test(trackId)) throw new Error('缺少声音 id');
+    const quality = String(P.quality || 'auto');
+    const r = await XMLY.resolveStreamUrl(store, { trackId: trackId, quality: quality }, opts);
+    const tr = (r && r.track) || {};
+    const resp = await fetch(r.url, { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': 'ting_3.4.10.3(Android,30)' } });
+    if (!resp.ok || !resp.body) throw new Error('音频下载失败（HTTP ' + resp.status + '）');
+    const m = /\.(m4a|mp3|aac|flac)(?:\?|$)/i.exec(r.url);
+    const ext = m ? m[1].toLowerCase() : (/^m4a/.test(r.quality) ? 'm4a' : 'mp3');
+    const base = [String(P.artist || tr.artist || '').trim(), String(P.name || tr.title || '').trim()]
+      .filter(Boolean).join(' - ') || ('喜马拉雅-' + trackId);
+    const safe = safeFileBase(base, '喜马拉雅-' + trackId);
+    const dir = path.join(app.getPath('downloads'), '星海FM');
+    await fsp.mkdir(dir, { recursive: true });
+    let file = '';
+    let fh = null;
+    for (let n = 0; n < 100 && !fh; n++) {
+      const cand = path.join(dir, safe + (n ? ' (' + n + ')' : '') + '.' + ext);
+      try {
+        fh = await fsp.open(cand, 'wx');
+        file = cand;
+      } catch (e) {
+        if (!e || e.code !== 'EEXIST') throw e;
+      }
+    }
+    if (!fh) throw new Error('同名文件过多，无法保存');
+    try {
+      await pipeline(Readable.fromWeb(resp.body), fh.createWriteStream());
+    } catch (e) {
+      try { await fh.close(); } catch (e2) {}
+      try { await fsp.unlink(file); } catch (e3) {}
+      throw e;
+    }
+    const st = await fsp.stat(file).catch(function () { return null; });
+    if (!st || !st.size) {
+      try { await fsp.unlink(file); } catch (e) {}
+      throw new Error('音频文件为空');
+    }
+    return { filePath: file, name: path.basename(file), quality: r.quality || quality };
+  }
+
+  /* 喜马拉雅有声书：桌面本地模式走主进程（网页/远程走 tools/serve.js 的 /api/xmly/*）。
+     管理员登录一次，站点共享账号；凭据加密存本机 fm.db。 */
+  ipcMain.handle('fm:xmly', async function (e, name, params) {
+    const db = getDb();
+    const store = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (err) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (err) {} }
+    };
+    const P = params || {};
+    const ropts = { secret: DB.secret(db), skipCache: !!P.refresh };
+    try {
+      let data;
+      switch (String(name)) {
+        case 'status': data = XMLY.status(store, ropts); break;
+        case 'loginConfig': data = XMLY.loginConfig(); break;
+        case 'loginSms': data = await XMLY.loginSms(store, { mobile: P.mobile, captcha: P.captcha }, ropts); break;
+        case 'loginVerify': data = await XMLY.loginVerify(store, { challengeId: P.challengeId, code: P.code }, ropts); break;
+        case 'importCred': data = await XMLY.importCred(store, { credential: P.credential, deviceId: P.deviceId }, ropts); break;
+        case 'logout': data = await XMLY.logout(store, ropts); break;
+        case 'home': data = await XMLY.home(store, Object.assign({}, ropts, P.pageId ? { pageId: Number(P.pageId) } : null)); break;
+        case 'categories': data = await XMLY.categories(store, ropts); break;
+        case 'catalogue': data = await XMLY.catalogue(store, { categoryId: P.categoryId, sort: P.sort, page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'ranking': data = await XMLY.ranking(store, { categoryId: P.categoryId }, ropts); break;
+        case 'search': data = await XMLY.search(store, { q: P.q || P.kw, kind: P.kind || P.type, page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'hotwords': data = await XMLY.hotwords(store, ropts); break;
+        case 'album': data = await XMLY.album(store, { albumId: P.albumId }, ropts); break;
+        case 'albumTracks': data = await XMLY.albumTracks(store, { albumId: P.albumId, page: P.page, pageSize: P.pageSize, asc: P.asc }, ropts); break;
+        case 'track': data = await XMLY.track(store, { trackId: P.trackId || P.id }, ropts); break;
+        case 'url': data = await XMLY.url(store, { trackId: P.trackId || P.id, quality: P.quality }, ropts); break;
+        case 'downloadInfo': data = await XMLY.downloadInfo(store, { trackId: P.trackId || P.id, quality: P.quality }, ropts); break;
+        case 'related': data = await XMLY.related(store, { albumId: P.albumId }, ropts); break;
+        case 'profile': data = await XMLY.profile(store, ropts); break;
+        case 'subscriptions': data = await XMLY.subscriptions(store, { page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'subscribe': data = await XMLY.subscribe(store, { albumId: P.albumId, on: P.on }, ropts); break;
+        case 'likes': data = await XMLY.likes(store, { page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'like': data = await XMLY.like(store, { trackId: P.trackId, albumId: P.albumId, on: P.on }, ropts); break;
+        case 'history': data = await XMLY.history(store, { page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'historySync': data = await XMLY.historySync(store, P, ropts); break;
+        case 'progressGet': data = { items: DB.userProgressMap(db, adminUid(), DB.libRootKey('xmly')) }; break;
+        case 'progressPut': {
+          const patch = {};
+          const rec = P || {};
+          if (rec.items && typeof rec.items === 'object') {
+            Object.keys(rec.items).slice(0, 200).forEach(function (id) {
+              const b = rec.items[id];
+              if (b && typeof b === 'object' && /^xmly:[0-9]+$/.test(id)) {
+                patch[id] = { p: Number(b.p) || 0, d: Number(b.d) || 0, done: !!b.done, t: Number(b.t) || Date.now() };
+              }
+            });
+          } else if (rec.id) {
+            const tid = String(rec.id);
+            if (!/^xmly:[0-9]+$/.test(tid)) return { ok: false, error: '声音 id 不合法', status: 400 };
+            patch[tid] = { p: Number(rec.p) || 0, d: Number(rec.d) || 0, done: !!rec.done, t: Number(rec.t) || Date.now() };
+          }
+          data = { ok: true, count: Object.keys(patch).length ? DB.userProgressWrite(db, adminUid(), DB.libRootKey('xmly'), patch) : 0 };
+          break;
+        }
+        case 'download': data = await xmlyDownload(store, P, ropts); break;
+        default: return { ok: false, error: '未知的喜马拉雅接口：' + name, status: 404 };
+      }
+      return { ok: true, data: data };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '喜马拉雅接口失败', status: (err && err.status) || 502, code: (err && err.code) || '' };
     }
   });
 

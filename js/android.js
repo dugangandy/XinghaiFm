@@ -306,6 +306,30 @@
     return items.length;
   }
 
+  /* 喜马拉雅有声书章节 → 壳里的下载队列（Dl 的 xmly 任务）。
+     入参是单个描述符或数组；返回提交条数，0 表示旧壳没有该桥方法（调用方走浏览器兜底）。 */
+  function downloadXmly(list) {
+    if (typeof NATIVE.downloadXmly !== 'function') return 0;
+    const arr = Array.isArray(list) ? list : (list ? [list] : []);
+    const items = [];
+    for (let i = 0; i < arr.length; i++) {
+      const x = arr[i] || {};
+      const tid = String(x.trackId != null ? x.trackId : (x.id != null ? x.id : '')).replace(/^xmly:/, '').trim();
+      if (!/^[1-9][0-9]{0,18}$/.test(tid)) continue;
+      items.push({
+        trackId: tid,
+        albumId: String(x.albumId || x.album || '').replace(/^xmly:/, '').trim(),
+        quality: String(x.quality || ''),
+        title: String(x.title || x.name || '').trim(),
+        ext: String(x.ext || '').toLowerCase(),
+        size: Number(x.size) || 0
+      });
+    }
+    if (!items.length) return 0;
+    try { NATIVE.downloadXmly(JSON.stringify(items)); } catch (e) { return 0; }
+    return items.length;
+  }
+
   /* ── 已下载清单 ─────────────────────────────────────────
    * 真实状态在壳里（Dl.snapshot），网页只持有一份 rel → 条目的字典：
    * 「下载管理」页列专辑、曲目行打已下载标记都靠它。
@@ -345,9 +369,32 @@
   function downloaded(rel) {
     const e = rel && dlMap[rel];
     if (!e) return false;
-    /* 别的库有同名 rel 时这条不算本库的下载 */
-    if (e.libId && FM.lib && FM.lib.libId && e.libId !== FM.lib.libId) return false;
+    /* 别的库有同名 rel 时这条不算本库的下载；喜马拉雅在线条目 libId='xmly' 不按本地库过滤 */
+    if (e.libId && e.libId !== 'xmly' && FM.lib && FM.lib.libId && e.libId !== FM.lib.libId) return false;
     return e.state === 'done' || !e.state;
+  }
+
+  /* 喜马拉雅在线下载条目（rel = xmly:<trackId>）：trackId → 壳里的任务快照 */
+  function xmlyDownloads() {
+    refreshDownloads();
+    const out = Object.create(null);
+    const keys = Object.keys(dlMap);
+    for (let i = 0; i < keys.length; i++) {
+      const e = dlMap[keys[i]];
+      if (!e || !e.rel || e.rel.indexOf('xmly:') !== 0) continue;
+      out[e.rel.slice(5)] = e;
+    }
+    return out;
+  }
+
+  /* 已下载的在线有声书本机播放地址（未下完返回空，播放回退到在线取链） */
+  function xmlyLocalUrl(trackId) {
+    const tid = String(trackId == null ? '' : trackId).replace(/^xmly:/, '').trim();
+    if (!tid) return '';
+    refreshDownloads();
+    const e = dlMap['xmly:' + tid];
+    if (!e || !(e.state === 'done' || !e.state)) return '';
+    return localUrl('xmly:' + tid);
   }
 
   /* 手机剩余空间（字节）；拿不到就返回 0，界面按「未知」处理 */
@@ -438,6 +485,9 @@
     native: true,
     canDownload: true,
     download,
+    downloadXmly,
+    xmlyDownloads,
+    xmlyLocalUrl,
     downloads: function () { return libDownloads(); },
     downloaded,
     /* 已下载曲目的本机播放地址；旧 APK 没这个桥方法就返回空，播放回退到服务器 */

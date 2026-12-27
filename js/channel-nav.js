@@ -46,6 +46,7 @@
     const t = o.track;
     if (!t) return '';
     if (t.radio) return 'radio';
+    if (t.xmly) return 'audiobook';
     if (t.kind === 'video') return 'video';
     if (t.music) return 'music';
     const origin = o.albumOrigin;
@@ -61,7 +62,7 @@
   function ofView(v, albumChannel) {
     if (v === 'album') return albumChannel || 'home';
     if (v === 'cat') return 'home';
-    if (v === 'abcat') return 'audiobook';
+    if (v === 'abcat' || v === 'xmly') return 'audiobook';
     if (v === 'hot') return 'home';
     if (v === 'fav' || v === 'favTracks' || v === 'continue' || v === 'recent' ||
         v === 'stats' || v === 'albumManage' || v === 'downloads' ||

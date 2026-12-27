@@ -293,6 +293,8 @@
   }
 
   function downloadsChanged() {
+    /* 喜马拉雅下载管理页单独订阅壳里的在线任务进度/状态变化 */
+    try { if (FM.xmlyUI && typeof FM.xmlyUI.downloadsChanged === 'function') FM.xmlyUI.downloadsChanged(); } catch (e) {}
     const sig = dlKeysSignature();
     const changed = sig !== dlSig;
     dlSig = sig;
@@ -1095,13 +1097,14 @@
   /* 手机底部 tab 栏：只在 5 个顶层视图显示，子页 / 搜索 / 详情页隐藏（对齐云听）；
      「我的」也走这条全局底栏，与播放条上下叠放的规则和其它顶层页完全一致 */
   function paintTabbar() {
-    const show = isPhone() && isTopTab(state.view) && !state.q && !(state.view === 'radio' && state.radioId) &&
+    const xmlyTabs = state.view === 'xmly' && !!(FM.xmlyUI && FM.xmlyUI.showTabbar && FM.xmlyUI.showTabbar());
+    const show = isPhone() && (isTopTab(state.view) || xmlyTabs) && !state.q && !(state.view === 'radio' && state.radioId) &&
       !(state.view === 'music' && (onlineState.dailyOpen || onlineState.artistOpen));
     if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
     document.body.classList.toggle('has-tabbar', show);
     if (show) {
       refs.tabbar.innerHTML = TOP_TABS.map(function (t) {
-        const on = state.view === t.key;
+        const on = state.view === t.key || (state.view === 'xmly' && t.key === 'audiobook');
         /* 描边 + 填充两枚图标都画出来，激活时换成填充：
            只靠颜色区分选中态，低亮度或色弱用户分不出来（见评审报告的图标一节） */
         return '<button class="tb-item' + (on ? ' on' : '') + '"' + (on ? ' aria-current="page"' : '') + ' data-tab="' + t.key + '">' +
@@ -1393,7 +1396,7 @@
     function navBtn(it, sub) {
       const on = (state.view === it.key
         || (it.key === 'home' && state.view === 'hot')   /* 热听榜单是首页快捷入口的子页 */
-        || (it.key === 'audiobook' && state.view === 'abcat')   /* 有声书分类全部页仍属于有声书频道 */
+        || (it.key === 'audiobook' && (state.view === 'abcat' || state.view === 'xmly'))   /* 有声书分类全部页 / 喜马拉雅在线仍属于有声书频道 */
         || (it.key === 'downloads' && state.view.indexOf('dl') === 0)   /* dlAlbum / dlRemove */
         || (it.key === 'fav' && state.view === 'favTracks')) && !state.q;
       return '<button class="nav-item' + (sub ? ' sub' : '') + (on ? ' active' : '') + '" data-hash="' + it.hash + '">' +
@@ -1755,6 +1758,8 @@
     /* 有声书分类全部页：手机端顶栏只留返回箭头 + 居中分类名（见 mobile.css） */
     const abcatRoute = state.view === 'abcat' && !state.q;
     document.body.classList.toggle('abcat-route', abcatRoute);
+    /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
+    document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
     /* 内容页（有声书 / 影视 / 首页 / 专辑 / 分类 / 收藏 / 下载 / 列表及搜索态）：统一走 --cat-* 设计令牌；
        我的、电台、收听统计、专辑管理保持各自原有视觉 */
     const catalogContent = !!state.q ||
@@ -1811,6 +1816,8 @@
     /* 手势返回 / 前进键切页时收起「更多」这类浮层，别让它盖在新页面上 */
     closeMenu();
     popClose();
+    /* 喜马拉雅在线弹层（登录 / 操作表 / 多选）挂在 body 上，换页一起收掉 */
+    if (FM.xmlyUI && FM.xmlyUI.closeLayers) { try { FM.xmlyUI.closeLayers(); } catch (e) {} }
     /* 在线搜索操作表挂在 body 的 portal 上，硬切 hash 时也要一起收掉 */
     if (onlineState.songSheetId || document.getElementById('osSheetRoot')) {
       onlineState.songSheetId = '';
@@ -1833,6 +1840,7 @@
     state.radioId = '';
     state.catKind = '';
     state.albumLib = '';
+    state.xmlySub = null;
     refs.searchInput.value = '';
     refs.searchClear.hidden = true;
     /* 顺带刷一下占位：从搜索结果点进专辑时会 push 一条历史，回来后提示词要跟着换 */
@@ -1848,6 +1856,8 @@
     else if (seg[0] === 'cat') { state.view = 'cat'; state.cat = seg[1]; state.catKind = seg[2] || ''; }
     /* 有声书频道的「查看全部」分类页：带浏览库口径，返回落有声书频道首页 */
     else if (seg[0] === 'audiobook' && seg[1] === 'cat' && seg[2]) { state.view = 'abcat'; state.cat = seg[2]; }
+    /* 有声书频道下的喜马拉雅在线：#/audiobook/online[/推荐|分类|榜单|搜索|专辑|我的|下载] */
+    else if (seg[0] === 'audiobook' && seg[1] === 'online') { state.view = 'xmly'; state.xmlySub = seg.slice(2); }
     else if (seg[0] === 'downloads' && seg[2] === 'more') { state.view = 'dlMore'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[2] === 'remove') { state.view = 'dlRemove'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[1]) { state.view = 'dlAlbum'; state.albumId = seg[1]; }
@@ -1935,7 +1945,7 @@
     if (state.view === 'home' && !state.q) {
       /* 首页不再看活动库是否为空：完全没有任何资源库才走欢迎页，其余交给 viewHome 显示来源区块 / 占位 */
       if (!(FM.fs.libs() || []).length) { v.classList.remove('dl-view'); renderWelcome(); return; }
-    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio' && state.view !== 'music') {
+    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio' && state.view !== 'music' && state.view !== 'xmly') {
       v.classList.remove('dl-view'); renderWelcome(); return;
     }
     v.classList.toggle('dl-view', state.view === 'dlMore' || state.view === 'dlRemove');
@@ -1957,6 +1967,7 @@
     else if (state.view === 'albumManage') node = viewAlbumManage();
     else if (state.view === 'audiobook') node = viewKind('audio');
     else if (state.view === 'abcat') node = viewAudiobookCat();
+    else if (state.view === 'xmly') node = (FM.xmlyUI && FM.xmlyUI.view) ? FM.xmlyUI.view(state.xmlySub || []) : viewHome();
     else if (state.view === 'video') node = viewKind('video');
     else if (state.view === 'radio') node = renderRadioRoute(state.radioId);
     else if (state.view === 'music') node = viewKind('music');
@@ -8252,14 +8263,15 @@
     const B = k.B;
     const wrap = U.el('div');
     if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
+    const xhead = (FM.xmlyUI && FM.xmlyUI.channelHead) ? FM.xmlyUI.channelHead('local') : '';
     if (!k.info) {
-      wrap.innerHTML = abNoIndexHtml(B);
+      wrap.innerHTML = xhead + abNoIndexHtml(B);
       bindAbScan(wrap, B);
       return wrap;
     }
     const info = k.info;
     if (!info.secs.length) {
-      wrap.innerHTML = '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
+      wrap.innerHTML = xhead + '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
         '<h3>' + esc(B.foreign ? '「' + browseName(B) + '」里没有有声书' : '这里还没有有声书') + '</h3>' +
         '<p>把有声书专辑放进资源库后重新扫描，就会出现在这里。</p></div>';
       return wrap;
@@ -8268,7 +8280,7 @@
     homeColsNow = cols;
     const preview = cols * 2;
     const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
-    wrap.innerHTML = '<div class="ab-page" style="--ab-cols:' + cols + '">' +
+    wrap.innerHTML = xhead + '<div class="ab-page" style="--ab-cols:' + cols + '">' +
       info.secs.map(function (sec) {
         return '<section class="ab-sec" data-sec="' + esc(sec.id) + '">' +
           '<header class="ab-sec-head">' +
@@ -12900,11 +12912,12 @@
      切收藏绝不能走整个 paintTrack —— 那里会重画封面/标题/进度整块，看着像被刷了一遍。 */
   function paintFavState(t) {
     if (!t) return;
-    /* 在线音乐不在资源库里、没有收藏概念：隐藏播放条/播放页的心、收藏与更多 */
-    if (refs.pbFav) refs.pbFav.hidden = !!t.music;
-    if (refs.shFav) refs.shFav.hidden = !!t.music;
-    if (refs.shmFav) refs.shmFav.hidden = !!t.music;
-    if (refs.shmMore) refs.shmMore.hidden = !!t.music;
+    /* 在线音乐 / 喜马拉雅在线不在本地资源库里：隐藏播放条/播放页的心、收藏与更多 */
+    const hideFav = !!t.music || !!t.xmly;
+    if (refs.pbFav) refs.pbFav.hidden = hideFav;
+    if (refs.shFav) refs.shFav.hidden = hideFav;
+    if (refs.shmFav) refs.shmFav.hidden = hideFav;
+    if (refs.shmMore) refs.shmMore.hidden = hideFav;
     /* 收藏态以库里那份为准：播放队列可能还攥着重新扫描前的旧对象，只读 t.fav 会点了不刷新 */
     const fresh = L.track(t.id) || t;
     if (fresh !== t) t.fav = fresh.fav;
@@ -12932,7 +12945,7 @@
      都由播放内核回答），否则用上次听到的位置。以前进度被无脑刷成 0:00，
      启动后的任何一次重绘（补封面、换封面、重扫）都会把恢复出来的位置抹掉 */
   function paintTrackTime(t) {
-    const p = L.progressOf(t.id);
+    const p = (t.xmly && FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(t.id) : L.progressOf(t.id);
     if (p && p.d && !t.duration) { t.duration = p.d; }
     const dur = t.duration || (p && p.d) || 0;
     let pos = 0;
@@ -12987,6 +13000,7 @@
      影视单部影片写「电影」（片名与标题不同时补上专辑名）、多集影视展示专辑 + 集数，
      在线音乐用歌手。广播不进这里，它的标题 / 副标题由 radioBarInfo 按节目单生成。 */
   function barSubtitleOf(t, a, isMusic, music) {
+    if (t && t.xmly) return [t.artist, t.album].filter(Boolean).join(' · ') || '喜马拉雅有声书';
     if (isMusic) return t.sub || '网易云音乐';
     const order = Number(t.order);
     const no = Number.isFinite(order) ? '第 ' + (order + 1) + ' ' : '';
@@ -13044,16 +13058,17 @@
     }
     paintCover(refs.pbCover, a, t);
     paintCover(refs.sheetCover, a, t);
-    if ((t.radio || t.music) && t.image) {
-      paintPhoto(refs.pbCover, t.image);
-      paintPhoto(refs.sheetCover, t.image);
+    if ((t.radio || t.music || t.xmly) && (t.image || t.cover)) {
+      paintPhoto(refs.pbCover, t.image || t.cover);
+      paintPhoto(refs.sheetCover, t.image || t.cover);
       if (refs.sheet) refs.sheet.classList.remove('no-cover');
     }
     /* 换台/换封面时让圆盘从头转：paintPhoto 复用同一个 img，不重置会接着上一张图的角度转 */
     if (refs.pbCover) {
       const discKey = isRadio
         ? (String((t.station && t.station.id) || '') + '|' + String(t.image || ''))
-        : (isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || ''))
+        : (t.xmly ? ('x|' + String(t.id || '') + '|' + String(t.image || t.cover || ''))
+          : isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || ''))
           : ('t|' + String(t.id || '') + '|' + String((a && a.cover) || '')));
       if (refs.pbCover.dataset.discKey !== discKey) {
         refs.pbCover.dataset.discKey = discKey;
@@ -13069,8 +13084,9 @@
     refs.shTitle.textContent = t.title;
     const shSub = t.radio
       ? radioSub
-      : (isMusic ? (t.sub || '网易云音乐')
-        : (a ? a.title : '') + ' · ' + (t.ext || '').toUpperCase());
+      : (t.xmly ? ([t.artist, t.album].filter(Boolean).join(' · ') || '喜马拉雅有声书')
+        : (isMusic ? (t.sub || '网易云音乐')
+          : (a ? a.title : '') + ' · ' + (t.ext || '').toUpperCase()));
     if (refs.shSubText) refs.shSubText.textContent = shSub;
     else refs.shSub.textContent = shSub;
     if (refs.shTrialTag) refs.shTrialTag.hidden = !(isMusic && t.trial);
@@ -13088,13 +13104,13 @@
     paintFavState(t);
     paintAlbumCard(a, t, !!(a && a.fav));
     /* 广播 / 在线音乐曲目不在资源库里，不能「下载」 */
-    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio || isMusic;
+    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio || isMusic || !!t.xmly;
     /* 音乐播放页（在线 / 本地）：模式标签、标签行、操作行、来源说明与列表面板 */
     mpOnTrackPaint(t, mpMusic);
     const dur = paintTrackTime(t);
     /* 这一集从来没有时长（没播过、列表页也没探过）：单独补探一次，
        否则底栏总时长会一直停在 0:00。广播自带时长/直播无时长、在线音乐自带时长，别去资源库探 */
-    if (!(dur > 0) && !t.radio && !isMusic) probeBarDuration(t);
+    if (!(dur > 0) && !t.radio && !isMusic && !t.xmly) probeBarDuration(t);
     applyPlayingState();
     renderNav();
   }
@@ -13137,7 +13153,7 @@
     const el = refs.sheetArt;
     if (!el) return;
     const radio = !!(track && track.radio);
-    const direct = !!(track && (track.radio || track.music));
+    const direct = !!(track && (track.radio || track.music || track.xmly));
     let seed = album && album.seed != null ? album.seed : 0;
     if (!album && direct) {
       /* 用台名/歌名散列一个种子，不同电台/歌曲的兜底渐变不重样 */
@@ -17509,6 +17525,7 @@
     openLibMenu, openLibDrawer, renderStat, renderWelcome, renderBrokenLib,
     restorePlayerBar, refreshBarTime, applyPrefs,
     toast, cacheBroken, clearLocalCache, openSheet, closeSheet,
+    go: go, renderMain: function (o) { renderMain(o || {}); }, isPhone: isPhone,
     checkUpdate, updateProgress,
     get refs() { return refs; }
   };

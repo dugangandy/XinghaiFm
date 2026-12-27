@@ -41,6 +41,9 @@
       "tools/yt.js",
       "tools/geo.js",
       "tools/netease.js",
+      "tools/xmly-crypto.js",
+      "tools/xmly.js",
+      "tools/xmly-stream.js",
       "build/icon.png",
       "!js/__*"
     ],

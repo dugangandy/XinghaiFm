@@ -1,0 +1,1857 @@
+/* 喜马拉雅有声书频道页面（FM.xmlyUI）。
+   路由前缀 #/audiobook/online：推荐 / 分类 / 榜单 / 搜索 / 专辑 / 我的 / 下载。
+   只负责渲染与交互，所有网络请求走 FM.xmly（桌面 IPC / 网页 HTTP 双通道）。 */
+(function () {
+  'use strict';
+  const FM = window.FM;
+  if (!FM) return;
+
+  const X = FM.xmly;
+  const P = FM.player;
+  const U = FM.util;
+
+  /* ── 基础工具 ── */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function icon(name, cls) {
+    return '<svg class="i' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  }
+  function normId(v) { return String(v == null ? '' : v).trim().replace(/^xmly:/, ''); }
+  function fmtDur(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    const mm = (m < 10 ? '0' : '') + m, ss = (r < 10 ? '0' : '') + r;
+    return h > 0 ? h + ':' + mm + ':' + ss : m + ':' + ss;
+  }
+  function fmtCount(n) {
+    const v = Number(n) || 0;
+    if (v >= 100000000) return (v / 100000000).toFixed(1).replace(/\.0$/, '') + ' 亿';
+    if (v >= 10000) return (v / 10000).toFixed(1).replace(/\.0$/, '') + ' 万';
+    return String(Math.round(v));
+  }
+  function fmtDate(tsSec) {
+    const ms = Number(tsSec) > 1e12 ? Number(tsSec) : Number(tsSec) * 1000;
+    if (!ms || ms < 0) return '';
+    const diff = Date.now() - ms;
+    if (diff >= 0 && diff < 60000) return '刚刚';
+    if (diff >= 0 && diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前';
+    if (diff >= 0 && diff < 86400000) return Math.floor(diff / 3600000) + ' 小时前';
+    if (diff >= 0 && diff < 7 * 86400000) return Math.floor(diff / 86400000) + ' 天前';
+    const d = new Date(ms);
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function plainText(s) {
+    return String(s == null ? '' : s).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').trim();
+  }
+  function isPhone() {
+    return !!(FM.ui && typeof FM.ui.isPhone === 'function' && FM.ui.isPhone());
+  }
+  function canLogin() {
+    return !FM.fs || !FM.fs.serverReached || !!FM.fs.isAdmin;
+  }
+  function hashTo(h) { if (FM.ui && FM.ui.go) FM.ui.go(h); else location.hash = h; }
+  function repaint(keepScroll) {
+    const refs = FM.ui && FM.ui.refs;
+    const sc = keepScroll && refs && refs.view ? refs.view.scrollTop : 0;
+    if (FM.ui && FM.ui.renderMain) FM.ui.renderMain({ quiet: true });
+    else if (FM.ui && FM.ui.route) FM.ui.route();
+    if (keepScroll && refs && refs.view) refs.view.scrollTop = sc;
+  }
+  function errMsg(e) {
+    const code = (e && e.code) || '';
+    if (code === 'login_required' || code === 'login_expired') return '登录已失效，请管理员重新登录';
+    if (code === 'rate_limited') return (e && e.message) || '操作太频繁，请稍后再试';
+    if (e && e.status === 429) return (e && e.message) || '操作太频繁，请稍后再试';
+    if (e && e.message) return e.message;
+    return '网络异常，请稍后重试';
+  }
+  function coverHtml(item, cls, opts) {
+    const o = opts || {};
+    const title = String((item && (item.title || item.albumTitle || item.album || o.title)) || '声');
+    let cover = String((item && (item.cover || item.image || item.pic)) || o.cover || '');
+    if (cover && /^http:\/\//i.test(cover)) cover = 'https://' + cover.slice(7);
+    const seed = (function () {
+      const s = String((item && (item.id || item.trackId || item.track || title)) || title);
+      let h = 7;
+      for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+      return h;
+    })();
+    let c1 = '#2b3a52', c2 = '#1a2436';
+    try {
+      if (U && U.coverColors) { const c = U.coverColors(seed); c1 = c[0]; c2 = c[1]; }
+    } catch (e) {}
+    const ch = (U && U.initials) ? U.initials(title, true) : title.slice(0, 1);
+    const img = cover ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="" onerror="this.remove()">' : '';
+    return '<span class="xa-cov' + (cls ? ' ' + cls : '') + '" style="--c1:' + c1 + ';--c2:' + c2 + '">' + img + (img ? '' : esc(ch)) + '</span>';
+  }
+
+  /* ── 页面状态 ── */
+  const S = {
+    status: null, statusErr: '', statusLoading: false,
+    home: null, homeLoading: false, homeErr: '', homePageId: 0, homeExpanded: {},
+    cats: null, catsLoading: false, catsErr: '',
+    catId: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
+    rankCat: 0, rank: null, rankLoading: false, rankErr: '',
+    hot: null, hotErr: '', hotLoading: false,
+    searchQ: '', searchKind: 'album', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false,
+    albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
+    albumTracks: [], albumTotal: 0, albumHasMore: false, albumAsc: true, albumLoading: false, albumTrackErr: '', albumPage: 1, albumDescOpen: false, albumOpen: 0,
+    related: null, relatedErr: '', relatedLoading: false,
+    me: { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: 'subs',
+      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false },
+    cloudHistory: null,
+    continueAt: 0, continueLoading: false,
+    multi: null,
+    dls: null,
+    lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false },
+    subscribed: {}
+  };
+
+  function resetXmlyData() {
+    S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeExpanded = {};
+    S.cats = null; S.catsErr = ''; S.catsLoading = false;
+    S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+    S.rank = null; S.rankErr = ''; S.rankLoading = false;
+    S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
+    S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
+    S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: S.me.tab || 'subs',
+      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false };
+    S.cloudHistory = null; S.continueAt = 0; S.subscribed = {};
+  }
+
+  function getStatus(force) {
+    if (!X) return Promise.resolve(null);
+    if (S.status && !force) return Promise.resolve(S.status);
+    if (S.statusLoading) return { then: function (fn) { return Promise.resolve(S.status).then(fn); } };
+    S.statusLoading = true;
+    return X.status().then(function (st) {
+      S.status = st || { enabled: true, loggedIn: false };
+      S.statusErr = ''; S.statusLoading = false;
+      if (S.status.captcha && S.status.captcha.captcha_id) S.login.captchaId = S.status.captcha.captcha_id;
+      return S.status;
+    }, function (e) {
+      S.statusLoading = false;
+      S.statusErr = errMsg(e);
+      return null;
+    });
+  }
+
+  /* ── 数据加载 ── */
+  function ensureHome() {
+    if (!X || S.home || S.homeLoading || S.homeErr) return;
+    S.homeLoading = true; S.homeErr = '';
+    getStatus().then(function (st) {
+      if (!st) { S.homeLoading = false; S.homeErr = S.statusErr || '网络异常，请稍后重试'; repaint(true); return; }
+      if (st.enabled === false) { S.homeLoading = false; repaint(true); return; }
+      return X.home({ pageId: S.homePageId }).then(function (r) {
+        S.home = r || { channels: [], tabs: [], sections: [] };
+        S.homeLoading = false; S.homeErr = '';
+        /* 榜单速览：失败不打断首页 */
+        if (!S.rank && !S.rankLoading) {
+          S.rankLoading = true;
+          X.ranking({ categoryId: 0 }).then(function (rr) {
+            S.rank = rr; S.rankLoading = false; S.rankErr = '';
+          }, function () { S.rankLoading = false; });
+        }
+        repaint(true);
+      }, function (e) {
+        S.homeLoading = false; S.homeErr = errMsg(e);
+        repaint(true);
+      });
+    });
+    ensureCats();
+    ensureContinue();
+  }
+  function ensureCats() {
+    if (!X || S.cats || S.catsLoading || S.catsErr) return;
+    S.catsLoading = true; S.catsErr = '';
+    X.categories().then(function (r) {
+      S.cats = Array.isArray(r) ? r : [];
+      S.catsLoading = false; S.catsErr = '';
+      if (!S.catId && S.cats.length) { S.catId = String(S.cats[0].id); }
+      repaint(true);
+    }, function (e) {
+      S.catsLoading = false; S.catsErr = errMsg(e);
+      repaint(true);
+    });
+  }
+  function ensureContinue() {
+    if (!X || S.continueLoading) return;
+    const now = Date.now();
+    if (S.continueAt && now - S.continueAt < 30000) return;
+    S.continueLoading = true;
+    X.loadProgress().then(function () {
+      if (S.status && S.status.loggedIn) {
+        return X.history({ page: 1, pageSize: 20 }).then(function (r) {
+          S.cloudHistory = (r && r.items) || [];
+        }, function () { if (!S.cloudHistory) S.cloudHistory = []; });
+      }
+    }).then(function () {
+      S.continueLoading = false; S.continueAt = Date.now();
+      if (S.lastPage === 'home' || S.lastPage === 'me') repaint(true);
+    }, function () {
+      S.continueLoading = false;
+      if (S.lastPage === 'home' || S.lastPage === 'me') repaint(true);
+    });
+  }
+  function loadCatalogue(append) {
+    if (!X || S.catLoading) return;
+    if (!S.catId) { ensureCats(); return; }
+    if (append && !S.catHasMore) return;
+    const page = append ? S.catPage + 1 : 1;
+    S.catLoading = true; S.catErr = '';
+    X.catalogue({ categoryId: S.catId, sort: S.catSort, page: page, pageSize: 20 }).then(function (r) {
+      const list = (r && r.albums) || [];
+      S.catAlbums = append ? S.catAlbums.concat(list) : list;
+      S.catPage = page; S.catTotal = (r && r.total) || S.catAlbums.length;
+      S.catHasMore = !!(r && r.hasMore);
+      S.catLoading = false; S.catErr = '';
+      repaint(true);
+    }, function (e) {
+      S.catLoading = false; S.catErr = errMsg(e);
+      repaint(true);
+    });
+  }
+  function ensureCatPage() {
+    ensureCats();
+    if (!S.cats) return;
+    if (!S.catId && S.cats.length) S.catId = String(S.cats[0].id);
+    if (!S.catAlbums.length && !S.catLoading && !S.catErr) loadCatalogue(false);
+  }
+  function loadRanking() {
+    if (!X || S.rankLoading) return;
+    S.rankLoading = true; S.rankErr = '';
+    X.ranking({ categoryId: S.rankCat || 0 }).then(function (r) {
+      S.rank = r; S.rankLoading = false; S.rankErr = '';
+      repaint(true);
+    }, function (e) {
+      S.rankLoading = false; S.rankErr = errMsg(e);
+      repaint(true);
+    });
+  }
+  function ensureRankPage() {
+    if (!S.cats && !S.catsErr) ensureCats();
+    if ((!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat || 0)) && !S.rankLoading && !S.rankErr) loadRanking();
+  }
+  function hotBoxHtml() {
+    if (S.hotLoading && !S.hot) return loadingHtml('正在加载热搜…');
+    if (S.hotErr && !S.hot) return errStateHtml(S.hotErr, 'retry-hot');
+    if (S.hot && S.hot.length) {
+      return '<div class="xa-chips" style="flex-wrap:wrap;overflow:visible">' + S.hot.map(function (w) {
+        return '<button type="button" class="xa-chip" data-xa="search-word" data-q="' + esc(w.word) + '">' + esc(w.displayWord || w.word) + '</button>';
+      }).join('') + '</div>';
+    }
+    return '<div class="xa-sub">暂无热搜词</div>';
+  }
+  function paintHotBox() {
+    const box = document.querySelector('.xa-view [data-xa-hot-box]');
+    if (box) box.innerHTML = hotBoxHtml();
+  }
+  function loadHot() {
+    if (!X || S.hot || S.hotLoading || S.hotErr) return;
+    S.hotLoading = true; S.hotErr = '';
+    paintHotBox();
+    X.hotwords().then(function (r) {
+      S.hot = Array.isArray(r) ? r : [];
+      S.hotLoading = false;
+      paintHotBox();
+    }, function (e) {
+      S.hotLoading = false; S.hotErr = errMsg(e);
+      paintHotBox();
+    });
+  }
+  function doSearch(page, append) {
+    if (!X) return;
+    const q = String(S.searchQ || '').trim();
+    if (!q) return;
+    if (S.searchLoading) return;
+    const p = append ? (S.searchPage + 1) : 1;
+    S.searchLoading = true; S.searchErr = '';
+    if (page === 1 || !append) { S.searchRes = null; S.searchPage = 1; }
+    repaint(true);
+    X.search(q, { kind: S.searchKind, page: p, pageSize: 20 }).then(function (r) {
+      r = r || { kind: S.searchKind, albums: [], tracks: [], anchors: [], totals: {}, total: 0 };
+      S.searchRes = r;
+      S.searchPage = p;
+      S.searchHasMore = r.tracks && r.kind === 'track' ? r.tracks.length >= 20 : (r.albums ? (r.kind === 'album' && r.albums.length >= 20) : false);
+      S.searchLoading = false; S.searchErr = '';
+      repaint(true);
+    }, function (e) {
+      S.searchLoading = false; S.searchErr = errMsg(e);
+      repaint(true);
+    });
+  }
+  function ensureAlbum(id) {
+    if (!X || !id) return;
+    if (S.albumId !== id) {
+      S.albumId = id; S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false;
+      S.albumTrackErr = ''; S.albumHasMore = false; S.albumTotal = 0; S.albumPage = 1;
+      S.albumDescOpen = false; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumOpen = 0;
+      if (S.multi) S.multi = null;
+    }
+    if (!S.progressShown) {
+      S.progressShown = true;
+      X.loadProgress().then(function () { if (S.lastPage === 'album') repaint(true); }, function () {});
+    }
+    if (!S.album && !S.albumInfoLoading && !S.albumErr) {
+      S.albumInfoLoading = true;
+      X.album(id).then(function (a) {
+        S.album = a || { id: id };
+        S.albumInfoLoading = false; S.albumErr = '';
+        repaint(true);
+        /* 订阅态：已登录时看订阅列表是否包含本专辑（失败忽略） */
+        if (S.status && S.status.loggedIn && !Object.keys(S.subscribed).length) {
+          X.subscriptions({ page: 1, pageSize: 50 }).then(function (r) {
+            ((r && r.items) || []).forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
+            if (S.lastPage === 'album') repaint(true);
+          }, function () {});
+        }
+      }, function (e) {
+        S.albumInfoLoading = false; S.albumErr = errMsg(e);
+        repaint(true);
+      });
+    }
+    if (!S.albumTracks.length && !S.albumLoading && !S.albumTrackErr) loadAlbumTracks(false);
+    if (!S.related && !S.relatedLoading && !S.relatedErr) {
+      S.relatedLoading = true;
+      X.related(id).then(function (r) {
+        S.related = r || { recommendations: [], anchorAlbums: [] };
+        S.relatedLoading = false;
+        if (S.lastPage === 'album') repaint(true);
+      }, function (e) {
+        S.relatedLoading = false; S.relatedErr = errMsg(e);
+      });
+    }
+  }
+  function loadAlbumTracks(append) {
+    if (!X || !S.albumId || S.albumLoading) return;
+    if (append && (!S.albumHasMore || S.albumTracks.length >= 400)) return;
+    const page = append ? S.albumPage + 1 : 1;
+    S.albumLoading = true; S.albumTrackErr = '';
+    X.albumTracks(S.albumId, { asc: S.albumAsc, page: page, pageSize: 50 }).then(function (r) {
+      const list = (r && r.tracks) || [];
+      S.albumTracks = append ? S.albumTracks.concat(list) : list;
+      S.albumPage = page;
+      S.albumTotal = (r && r.total) || S.albumTracks.length;
+      S.albumHasMore = !!(r && r.hasMore) && S.albumTracks.length < 400;
+      S.albumLoading = false; S.albumTrackErr = '';
+      repaint(true);
+    }, function (e) {
+      S.albumLoading = false; S.albumTrackErr = errMsg(e);
+      repaint(true);
+    });
+  }
+  function loadMe(force) {
+    if (!X || !S.status || !S.status.loggedIn) return;
+    if (S.me.loading) return;
+    if (S.me.loaded && !force) return;
+    S.me.loading = true; S.me.err = '';
+    X.profile().then(function (p) {
+      S.me.profile = p || {};
+    }, function (e) {
+      if (e && (e.code === 'login_expired' || e.code === 'login_required')) {
+        S.me.err = '登录已失效，请管理员重新登录';
+        S.status.loggedIn = false;
+      } else { S.me.err = errMsg(e); }
+    }).then(function () {
+      return Promise.all([
+        X.subscriptions({ page: 1, pageSize: 30 }).then(function (r) {
+          S.me.subs = (r && r.items) || []; S.me.subsMore = !!(r && r.hasMore);
+          S.me.subs.forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
+        }, function (e) { if (!S.me.subs) S.me.subs = []; if (!S.me.err) S.me.err = errMsg(e); }),
+        X.likes({ page: 1, pageSize: 30 }).then(function (r) {
+          S.me.likes = (r && r.items) || []; S.me.likesMore = !!(r && r.hasMore);
+        }, function (e) { if (!S.me.likes) S.me.likes = []; if (!S.me.err) S.me.err = errMsg(e); }),
+        X.history({ page: 1, pageSize: 20 }).then(function (r) {
+          S.me.history = (r && r.items) || []; S.me.historyMore = !!(r && r.hasMore);
+        }, function (e) { if (!S.me.history) S.me.history = []; if (!S.me.err) S.me.err = errMsg(e); })
+      ]);
+    }).then(function () {
+      S.me.loading = false; S.me.loaded = true;
+      if (S.lastPage === 'me') repaint(true);
+    });
+  }
+  function loadMeMore(kind) {
+    if (S.me.moreLoading) return;
+    S.me.moreLoading = true;
+    let fn;
+    if (kind === 'subs') {
+      const p = S.me.subsPage + 1;
+      fn = X.subscriptions({ page: p, pageSize: 30 }).then(function (r) {
+        const list = (r && r.items) || [];
+        S.me.subs = (S.me.subs || []).concat(list);
+        S.me.subsPage = p; S.me.subsMore = !!(r && r.hasMore);
+        list.forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
+      });
+    } else if (kind === 'likes') {
+      const p = S.me.likesPage + 1;
+      fn = X.likes({ page: p, pageSize: 30 }).then(function (r) {
+        S.me.likes = (S.me.likes || []).concat((r && r.items) || []);
+        S.me.likesPage = p; S.me.likesMore = !!(r && r.hasMore);
+      });
+    } else {
+      const p = S.me.historyPage + 1;
+      fn = X.history({ page: p, pageSize: 20 }).then(function (r) {
+        S.me.history = (S.me.history || []).concat((r && r.items) || []);
+        S.me.historyPage = p; S.me.historyMore = !!(r && r.hasMore);
+      });
+    }
+    fn.then(function () { S.me.moreLoading = false; repaint(true); }, function (e) {
+      S.me.moreLoading = false; toast(errMsg(e)); repaint(true);
+    });
+  }
+
+  /* ── 播放 ── */
+  function playItems(items, idx) {
+    if (!X || !Array.isArray(items) || !items.length) return;
+    const list = items.map(function (it) { return X.buildTrack(it); }).filter(function (t) { return t.trackId; });
+    if (!list.length) return;
+    const i = Math.max(0, Math.min(list.length - 1, Number(idx) || 0));
+    const want = list[i];
+    const cur = P.current;
+    const same = !!(cur && cur.xmly && String(cur.trackId) === String(want.trackId) && P.media && P.media.src && !P.media.error);
+    if (same) { P.toggle(); return; }
+    try { X.pushRecent(want); } catch (e) {}
+    S.continueAt = 0;
+    P.setQueue(list, i, { autoplay: true });
+    syncPlaying();
+    if (isPhone() && FM.ui.openSheet) { try { FM.ui.openSheet(); } catch (e) {} }
+    setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'me') repaint(true); }, 600);
+  }
+  function syncPlaying() {
+    const refs = FM.ui && FM.ui.refs;
+    const root = refs && refs.view && refs.view.querySelector ? refs.view : document;
+    const cur = P.current;
+    const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
+    const playing = !!(cur && cur.xmly && P.playing);
+    Array.prototype.forEach.call(root.querySelectorAll('[data-xa-tid]'), function (el) {
+      const on = curTid && String(el.getAttribute('data-xa-tid')) === curTid;
+      el.classList.toggle('on', !!on);
+      const btn = el.querySelector('.xa-row-play');
+      if (btn) btn.innerHTML = icon(on && playing ? 'pause' : 'play');
+    });
+    const chs = root.querySelectorAll('.xa-ch[data-xa-tid]');
+    Array.prototype.forEach.call(chs, function (el) {
+      const on = curTid && String(el.getAttribute('data-xa-tid')) === curTid;
+      const idx = el.querySelector('.xa-ch-idx');
+      if (!idx) return;
+      if (on) {
+        if (!idx.querySelector('.xa-eqbars')) idx.innerHTML = '<span class="xa-eqbars"><i></i><i></i><i></i></span>';
+      } else if (idx.querySelector('.xa-eqbars')) {
+        idx.textContent = el.getAttribute('data-xa-idx') || '';
+      }
+    });
+  }
+  let playerBound = false;
+  function bindPlayer() {
+    if (playerBound || !P || !P.on) return;
+    playerBound = true;
+    P.on('track', function () { setTimeout(syncPlaying, 0); });
+    P.on('state', function () { syncPlaying(); });
+  }
+
+  /* ── 弹层（挂 body，路由切换时清掉） ── */
+  function closeLayers() {
+    ['xaLoginRoot', 'xaConfirmRoot', 'xaSheetRoot', 'xaDrawerRoot'].forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    });
+    if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
+    S.login.captcha = null; S.login.challengeId = '';
+    const w = document.getElementById('xaGtBox');
+    if (w) w.innerHTML = '';
+  }
+  function removeEl(id) {
+    const el = document.getElementById(id);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
+  }
+  function toast(msg, type) {
+    if (FM.ui && FM.ui.toast) FM.ui.toast(msg, type);
+  }
+  function openConfirm(opt) {
+    removeEl('xaConfirmRoot');
+    const root = document.createElement('div');
+    root.id = 'xaConfirmRoot';
+    root.className = 'xa-mask';
+    root.innerHTML = '<div class="xa-modal" role="dialog" aria-modal="true">' +
+      '<div class="xa-modal-h"><b>' + esc(opt.title || '确认') + '</b></div>' +
+      '<div class="xa-modal-note">' + esc(opt.message || '') + '</div>' +
+      '<div class="xa-aacts" style="margin-top:16px">' +
+        '<button type="button" class="xa-btn sec" data-xa-cf="cancel" style="flex:1">' + esc(opt.cancelText || '取消') + '</button>' +
+        '<button type="button" class="xa-btn ' + (opt.danger ? 'danger' : 'pri') + '" data-xa-cf="ok" style="flex:1">' + esc(opt.okText || '确定') + '</button>' +
+      '</div></div>';
+    document.body.appendChild(root);
+    return new Promise(function (resolve) {
+      root.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-xa-cf]');
+        if (!b && e.target !== root) return;
+        const ok = !!b && b.getAttribute('data-xa-cf') === 'ok';
+        removeEl('xaConfirmRoot');
+        resolve(ok);
+      });
+    });
+  }
+  function openSheetMenu(title, items) {
+    removeEl('xaSheetRoot');
+    const root = document.createElement('div');
+    root.id = 'xaSheetRoot';
+    root.className = 'xa-sheet-mask';
+    root.innerHTML = '<div class="xa-sheet" role="menu">' +
+      (title ? '<h4>' + esc(title) + '</h4>' : '') +
+      (items || []).map(function (it, i) {
+        return '<button type="button" class="xa-sheet-item' + (it.danger ? ' danger' : '') + '" data-xa-sheet="' + i + '">' +
+          (it.icon ? icon(it.icon) : '') + '<span>' + esc(it.label) + '</span></button>';
+      }).join('') +
+      '<button type="button" class="xa-sheet-cancel" data-xa-sheet="cancel">取消</button></div>';
+    document.body.appendChild(root);
+    root.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-xa-sheet]');
+      if (!b) { if (e.target === root) removeEl('xaSheetRoot'); return; }
+      const v = b.getAttribute('data-xa-sheet');
+      removeEl('xaSheetRoot');
+      if (v === 'cancel') return;
+      const it = (items || [])[Number(v)];
+      if (it && it.onClick) { try { it.onClick(); } catch (err) { toast((err && err.message) || '操作失败', 'warn'); } }
+    });
+  }
+
+  /* ── 登录弹窗（短信 + 极验 v4，兜底导入凭据） ── */
+  function loadGeetestScript() {
+    return new Promise(function (resolve, reject) {
+      if (window.initGeetest4) { resolve(window.initGeetest4); return; }
+      let s = document.getElementById('xaGtScript');
+      if (!s) {
+        s = document.createElement('script');
+        s.id = 'xaGtScript';
+        s.src = 'https://static.geetest.com/v4/gt4.js';
+        s.async = true;
+        document.head.appendChild(s);
+      }
+      let done = false;
+      const ok = function () {
+        if (done) return; done = true;
+        if (window.initGeetest4) resolve(window.initGeetest4);
+        else reject(new Error('极验脚本不可用'));
+      };
+      const bad = function () { if (done) return; done = true; reject(new Error('加载极验脚本失败')); };
+      s.addEventListener('load', ok);
+      s.addEventListener('error', bad);
+      setTimeout(function () { if (!done && window.initGeetest4) ok(); else if (!done) bad(); }, 8000);
+    });
+  }
+  function loginMsg(modal, msg, cls) {
+    const el = modal && modal.querySelector('.xa-login-msg');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'xa-msg xa-login-msg' + (cls ? ' ' + cls : '');
+  }
+  function loginBusy(modal, on) {
+    S.login.busy = !!on;
+    if (!modal) return;
+    Array.prototype.forEach.call(modal.querySelectorAll('button'), function (b) {
+      if (on) b.disabled = true;
+    });
+    paintLoginButtons(modal);
+  }
+  function paintLoginButtons(modal) {
+    if (!modal) return;
+    const L = S.login;
+    const smsBtn = modal.querySelector('#xaSmsBtn');
+    const codeBtn = modal.querySelector('#xaCodeBtn');
+    const now = Date.now();
+    if (L.busy) {
+      Array.prototype.forEach.call(modal.querySelectorAll('button'), function (b) { b.disabled = true; });
+      return;
+    }
+    Array.prototype.forEach.call(modal.querySelectorAll('button'), function (b) { b.disabled = false; });
+    if (L.cooldownUntil > now) {
+      const sec = Math.ceil((L.cooldownUntil - now) / 1000);
+      if (smsBtn) { smsBtn.disabled = true; smsBtn.textContent = '重新发送 ' + sec + 's'; }
+      if (codeBtn) { codeBtn.disabled = true; codeBtn.textContent = '重新发送 ' + sec + 's'; }
+    } else {
+      if (smsBtn) { smsBtn.disabled = !L.captcha; smsBtn.textContent = L.challengeId ? '重新发送' : '发送验证码'; }
+      if (codeBtn) { codeBtn.disabled = false; codeBtn.textContent = '发送验证码'; }
+    }
+    const loginBtn = modal.querySelector('#xaLoginBtn');
+    if (loginBtn) loginBtn.disabled = !(L.challengeId && L.expiresAt > now);
+    const expEl = modal.querySelector('#xaExpire');
+    if (expEl) {
+      if (L.challengeId && L.expiresAt > now) {
+        const s = Math.ceil((L.expiresAt - now) / 1000);
+        expEl.textContent = '验证码 ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' 后过期';
+      } else expEl.textContent = '';
+    }
+  }
+  function startLoginTicker() {
+    const L = S.login;
+    if (L.ticker) clearInterval(L.ticker);
+    L.ticker = setInterval(function () {
+      const modal = L.modal;
+      if (!modal || !modal.isConnected) { clearInterval(L.ticker); L.ticker = 0; return; }
+      paintLoginButtons(modal);
+    }, 500);
+  }
+  function resetCaptchaUi(modal, text) {
+    const L = S.login;
+    L.captcha = null;
+    const box = modal && modal.querySelector('#xaGtBox');
+    if (box) box.innerHTML = '';
+    const st = modal && modal.querySelector('#xaGeeState');
+    if (st) { st.textContent = text || '未验证'; st.style.color = 'var(--xa-dim)'; }
+    paintLoginButtons(modal);
+  }
+  function startGeetest(modal) {
+    const box = modal.querySelector('#xaGtBox');
+    const st = modal.querySelector('#xaGeeState');
+    if (!box) return;
+    const cid = S.login.captchaId || (S.status && S.status.captcha && S.status.captcha.captcha_id) || '';
+    if (!cid) { loginMsg(modal, '缺少安全验证配置，请使用导入登录凭据'); return; }
+    box.innerHTML = '<span class="xa-sub">正在加载安全验证…</span>';
+    if (st) { st.textContent = '加载中'; st.style.color = 'var(--xa-dim)'; }
+    loginMsg(modal, '');
+    loadGeetestScript().then(function (init) {
+      if (!modal.isConnected) return;
+      box.innerHTML = '';
+      try {
+        init({ captchaId: cid, product: 'bind', language: 'zho', nativeButton: { width: '100%', height: '44px' } }, function (captcha) {
+          try { captcha.appendTo(box); } catch (e) { box.appendChild(captcha); }
+          if (st) st.textContent = '请完成验证';
+          captcha.onSuccess(function () {
+            let v = null;
+            try { v = captcha.getValidate(); } catch (e) {}
+            if (!v) { loginMsg(modal, '安全验证未返回结果，请重试'); return; }
+            S.login.captcha = Object.assign({ captcha_id: cid }, v);
+            if (st) { st.textContent = '已完成'; st.style.color = 'var(--xa-ok)'; }
+            loginMsg(modal, '');
+            paintLoginButtons(modal);
+          });
+          captcha.onError(function () {
+            if (st) st.textContent = '验证失败';
+            loginMsg(modal, '安全验证失败，可重试或改用导入登录凭据');
+          });
+          captcha.onClose(function () {
+            if (!S.login.captcha && st) st.textContent = '未验证';
+          });
+        });
+      } catch (e) {
+        if (st) st.textContent = '不可用';
+        loginMsg(modal, '安全验证初始化失败，请改用导入登录凭据');
+        openImportSection(modal);
+      }
+    }, function () {
+      if (!modal.isConnected) return;
+      if (st) { st.textContent = '不可用'; st.style.color = 'var(--xa-danger)'; }
+      box.innerHTML = '<span class="xa-sub">安全验证组件加载失败（可能离线）。</span>';
+      loginMsg(modal, '无法加载安全验证，请使用下方「导入登录凭据」');
+      openImportSection(modal);
+    });
+  }
+  function openImportSection(modal) {
+    const sec = modal && modal.querySelector('#xaImportSec');
+    if (sec) sec.hidden = false;
+  }
+  function sendSms(modal) {
+    const L = S.login;
+    const phone = (modal.querySelector('#xaPhone').value || '').trim();
+    if (!/^\+?[0-9]{6,18}$/.test(phone)) { loginMsg(modal, '请输入正确的手机号'); return; }
+    if (!L.captcha) { loginMsg(modal, '请先完成安全验证'); return; }
+    if (Date.now() < L.cooldownUntil) return;
+    loginMsg(modal, '');
+    loginBusy(modal, true);
+    L.challengeId = '';
+    X.loginSms(phone, L.captcha).then(function (r) {
+      loginBusy(modal, false);
+      L.challengeId = (r && r.challenge_id) || '';
+      const cool = Number(r && r.retry_after_seconds) || 180;
+      const exp = Number(r && r.expires_in_seconds) || 600;
+      L.cooldownUntil = Date.now() + cool * 1000;
+      L.expiresAt = Date.now() + exp * 1000;
+      loginMsg(modal, '验证码已发送，请注意查收短信', 'ok');
+      /* 一次安全验证只能发送一次：重置验证组件，冷却结束后重发需重新验证 */
+      resetCaptchaUi(modal, '本次验证已使用');
+      const code = modal.querySelector('#xaCode');
+      if (code) { code.focus(); }
+      paintLoginButtons(modal);
+      startLoginTicker();
+    }, function (e) {
+      loginBusy(modal, false);
+      loginMsg(modal, errMsg(e));
+      if (e && (e.code === 'captcha_reused' || e.code === 'invalid_captcha')) resetCaptchaUi(modal, '请重新验证');
+      paintLoginButtons(modal);
+    });
+  }
+  function verifySms(modal) {
+    const L = S.login;
+    const code = (modal.querySelector('#xaCode').value || '').trim();
+    if (!/^[0-9]{4,8}$/.test(code)) { loginMsg(modal, '请输入短信验证码'); return; }
+    if (!L.challengeId) { loginMsg(modal, '请先获取短信验证码'); return; }
+    if (L.expiresAt && Date.now() > L.expiresAt) { loginMsg(modal, '验证码已过期，请重新发送'); L.challengeId = ''; paintLoginButtons(modal); return; }
+    loginMsg(modal, '');
+    loginBusy(modal, true);
+    X.loginVerify(L.challengeId, code).then(function (r) {
+      loginBusy(modal, false);
+      removeEl('xaLoginRoot'); L.modal = null;
+      afterAuthChange(r && r.nickname);
+    }, function (e) {
+      loginBusy(modal, false);
+      loginMsg(modal, errMsg(e));
+      if (e && (e.code === 'challenge_expired' || e.code === 'too_many_attempts' || e.code === 'challenge_invalid')) {
+        L.challengeId = ''; L.captcha = null;
+        const box = modal.querySelector('#xaGtBox'); if (box) box.innerHTML = '';
+        const st = modal.querySelector('#xaGeeState'); if (st) { st.textContent = '未验证'; st.style.color = 'var(--xa-dim)'; }
+      }
+      paintLoginButtons(modal);
+    });
+  }
+  function importCreds(modal) {
+    const cred = (modal.querySelector('#xaImportCred').value || '').trim();
+    const dev = (modal.querySelector('#xaImportDev').value || '').trim();
+    if (!cred) { loginMsg(modal, '请粘贴登录凭据（uid&token 或完整 Cookie）'); return; }
+    loginMsg(modal, '');
+    loginBusy(modal, true);
+    X.importCred(cred, dev).then(function (r) {
+      loginBusy(modal, false);
+      removeEl('xaLoginRoot'); S.login.modal = null;
+      afterAuthChange(r && r.nickname);
+    }, function (e) {
+      loginBusy(modal, false);
+      loginMsg(modal, errMsg(e));
+    });
+  }
+  function afterAuthChange(nick) {
+    resetXmlyData();
+    S.status = null;
+    closeLayers();
+    /* 清空后再拿一次状态并刷新当前页 */
+    getStatus(true).then(function () {
+      if (S.lastPage === 'me' || S.lastPage === 'album') repaint(false);
+      else repaint(true);
+      if (S.lastPage === 'me') ensureMeMaybe();
+    });
+    toast(nick ? ('已登录喜马拉雅：' + nick) : '已登录喜马拉雅');
+  }
+  function ensureMeMaybe() {
+    if (S.status && S.status.loggedIn && S.lastPage === 'me' && !S.me.loaded && !S.me.loading) loadMe(false);
+  }
+  function openLoginModal() {
+    removeEl('xaLoginRoot');
+    const L = S.login;
+    L.captcha = null; L.challengeId = ''; L.cooldownUntil = 0; L.expiresAt = 0;
+    getStatus().then(function () {
+      const root = document.createElement('div');
+      root.id = 'xaLoginRoot';
+      root.className = 'xa-mask';
+      root.innerHTML = '<div class="xa-modal" role="dialog" aria-modal="true" aria-label="登录喜马拉雅">' +
+        '<div class="xa-modal-h"><b>登录喜马拉雅</b><button type="button" class="xa-iconbtn" data-xa-login="close" aria-label="关闭">' + icon('close') + '</button></div>' +
+        '<div class="xa-modal-note">登录后全站共用该账号的订阅、历史与收听进度；仅管理员可操作。</div>' +
+        '<div class="xa-field"><div class="xa-label">手机号</div>' +
+          '<div class="xa-input"><input id="xaPhone" type="tel" inputmode="numeric" maxlength="18" autocomplete="tel" placeholder="输入喜马拉雅绑定手机号"></div></div>' +
+        '<div class="xa-field"><div class="xa-label">安全验证 <span class="xa-sub" id="xaGeeState">未验证</span></div>' +
+          '<div id="xaGtBox" class="xa-gee-box"></div>' +
+          '<button type="button" class="xa-btn sec sm" data-xa-login="captcha" style="margin-top:8px;width:100%">' + icon('check') + '进行安全验证</button></div>' +
+        '<div class="xa-field"><div class="xa-label">短信验证码 <span class="xa-sub" id="xaExpire"></span></div>' +
+          '<div class="xa-input"><input id="xaCode" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="输入短信验证码">' +
+            '<button type="button" class="r" id="xaSmsBtn" data-xa-login="sms">发送验证码</button></div></div>' +
+        '<div class="xa-msg xa-login-msg" role="status"></div>' +
+        '<button type="button" class="xa-btn pri full" id="xaLoginBtn" data-xa-login="verify">登录</button>' +
+        '<div class="xa-div">或</div>' +
+        '<button type="button" class="xa-import" data-xa-login="toggle-import">导入登录凭据' + icon('down') + '</button>' +
+        '<div id="xaImportSec" hidden>' +
+          '<div class="xa-field"><div class="xa-label">登录凭据</div>' +
+            '<div class="xa-input xa-textarea"><textarea id="xaImportCred" placeholder="粘贴 uid&token 或完整 Cookie（含 1&amp;_token 与 1&amp;_device）"></textarea></div></div>' +
+          '<div class="xa-field"><div class="xa-label">设备 ID（可选）</div>' +
+            '<div class="xa-input"><input id="xaImportDev" type="text" maxlength="128" placeholder="Cookie 里没有 1&_device 时填写"></div></div>' +
+          '<button type="button" class="xa-btn sec" data-xa-login="import" style="margin-top:12px;width:100%">导入并验证</button>' +
+        '</div>' +
+        '<div class="xa-modal-foot">凭据仅加密保存在服务端，手机号不回显、不写日志；不自动领取听时。</div>' +
+        '</div>';
+      document.body.appendChild(root);
+      L.modal = root;
+      const modal = root.querySelector('.xa-modal');
+      root.addEventListener('click', function (e) { if (e.target === root) { removeEl('xaLoginRoot'); L.modal = null; } });
+      modal.addEventListener('click', function (e) {
+        const b = e.target.closest('[data-xa-login]');
+        if (!b) return;
+        const act = b.getAttribute('data-xa-login');
+        if (act === 'close') { removeEl('xaLoginRoot'); L.modal = null; }
+        else if (act === 'captcha') startGeetest(modal);
+        else if (act === 'sms') sendSms(modal);
+        else if (act === 'verify') verifySms(modal);
+        else if (act === 'toggle-import') { const s = modal.querySelector('#xaImportSec'); if (s) s.hidden = !s.hidden; }
+        else if (act === 'import') importCreds(modal);
+      });
+      const phone = modal.querySelector('#xaPhone');
+      if (phone) phone.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); startGeetest(modal); }
+      });
+      const code = modal.querySelector('#xaCode');
+      if (code) code.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); verifySms(modal); }
+      });
+      paintLoginButtons(modal);
+      if (S.status && S.status.loggedIn) {
+        loginMsg(modal, '当前已登录，可重新登录替换账号', 'ok');
+      }
+    });
+    return Promise.resolve();
+  }
+
+  /* ── 频道头部 ── */
+  function channelHead(mode, sub) {
+    mode = mode === 'local' ? 'local' : 'online';
+    const page = pageOf(sub || []);
+    const tabs = [['', '推荐'], ['cat', '分类'], ['rank', '榜单'], ['me', '我的']];
+    const avat = (S.status && S.status.loggedIn && S.status.avatar)
+      ? '<img src="' + esc(S.status.avatar) + '" alt="">'
+      : esc(((S.status && (S.status.nickname || '')) || '听').slice(0, 1));
+    const tabHtml = tabs.map(function (t) {
+      const on = mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page);
+      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="tab" data-to="' + t[0] + '">' + t[1] + '</button>';
+    }).join('');
+    const wrapOpen = '<div class="xa-view xa-view-embed">';
+    return wrapOpen + '<div class="xa-head">' +
+      '<span class="xa-brand">有声书</span>' +
+      '<span class="xa-lv1">' +
+        '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅在线</button>' +
+        '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地资源库</button>' +
+      '</span>' +
+      (mode === 'online' ? '<nav class="xa-seg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
+      (mode === 'online'
+        ? '<span class="xa-head-note">' + (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅') + '</span>'
+        : '<span class="xa-head-note">本地文件 · 收藏与下载</span>') +
+      '<span class="xa-hacts">' +
+        (mode === 'online' ? '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>' : '') +
+        (mode === 'online' ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的">' + avat + '</button>' : '') +
+      '</span>' +
+    '</div>' +
+    (mode === 'online' ? '<nav class="xa-mseg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
+    '</div>';
+  }
+  function subHead(title, right, opts) {
+    const o = opts || {};
+    return '<div class="xa-subhead">' +
+      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('back') + '</button>' +
+      '<span class="xa-title">' + esc(title) + '</span>' +
+      (right || '') +
+      '</div>';
+  }
+
+  /* ── 通用片段 ── */
+  function albumCardHtml(a, opts) {
+    const o = opts || {};
+    const id = String(a.id || '');
+    return '<button type="button" class="xa-card" data-xa="' + (o.act || 'album') + '" data-id="' + esc(id) + '">' +
+      coverHtml(a, '', { title: a.title || '' }) +
+      (a.isPaid ? '<span class="xa-tag">付费</span>' : '') +
+      '<span class="xa-name">' + esc(a.title || '') + '</span>' +
+      '<span class="xa-meta">' + esc([a.artist, (a.total ? a.total + ' 集' : (a.playCount ? fmtCount(a.playCount) + ' 播放' : ''))].filter(Boolean).join(' · ')) + '</span>' +
+    '</button>';
+  }
+  function albumRowHtml(a, opts) {
+    const o = opts || {};
+    const id = String(a.id || '');
+    return '<button type="button" class="xa-row click" data-xa="album" data-id="' + esc(id) + '">' +
+      (o.rank ? '<span class="xa-rank' + (o.rank <= 3 ? ' top' : '') + '">' + o.rank + '</span>' : '') +
+      coverHtml(a, 's48', { title: a.title || '' }) +
+      '<span class="xa-row-info"><span class="xa-row-t">' + esc(a.title || '') + '</span>' +
+        '<span class="xa-row-s">' + esc([a.artist, a.total ? a.total + ' 集' : '', a.playCount ? fmtCount(a.playCount) + ' 次播放' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+      (a.isPaid ? '<span class="xa-row-r"><span class="xa-tag">付费</span></span>' : '<span class="xa-row-r">' + icon('chevron') + '</span>') +
+    '</button>';
+  }
+  function trackRowHtml(t, opts) {
+    const o = opts || {};
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const dur = Number(t.duration) || 0;
+    const extra = o.extra || '';
+    const sub = [t.artist, t.albumTitle, dur ? fmtDur(dur) : ''].filter(Boolean).join(' · ');
+    return '<div class="xa-row" data-xa-tid="' + esc(tid) + '">' +
+      '<button type="button" class="xa-row click xa-row-main" data-xa="play-track" data-id="' + esc(tid) + '" data-album="' + esc(t.albumId || '') + '" style="flex:1;border:0;padding:0;background:none;text-align:left;display:flex;align-items:center;gap:12px;min-width:0">' +
+        coverHtml(t, 's48', { title: t.title || '' }) +
+        '<span class="xa-row-info"><span class="xa-row-t">' + esc(t.title || '') + '</span><span class="xa-row-s">' + esc(sub + (extra ? ' · ' + extra : '')) + '</span></span>' +
+      '</button>' +
+      '<span class="xa-row-r"><button type="button" class="xa-pbtn sm xa-row-play" data-xa="play-track" data-id="' + esc(tid) + '" data-album="' + esc(t.albumId || '') + '" aria-label="播放">' + icon('play') + '</button></span>' +
+    '</div>';
+  }
+  function loadingHtml(text) {
+    return '<div class="xa-loading"><span class="xa-spin" aria-hidden="true"></span><span>' + esc(text || '正在加载…') + '</span></div>';
+  }
+  function emptyHtml(iconName, title, desc, acts) {
+    return '<div class="xa-empty">' + icon(iconName || 'headphones') + '<b>' + esc(title || '暂无内容') + '</b>' +
+      (desc ? '<p>' + esc(desc) + '</p>' : '') +
+      (acts ? '<div class="xa-empty-acts">' + acts + '</div>' : '') + '</div>';
+  }
+  function errStateHtml(e, retryAct) {
+    return emptyHtml('refresh', '加载失败', e || '网络异常，请稍后重试',
+      '<button type="button" class="xa-btn pri sm" data-xa="' + (retryAct || 'retry') + '">' + icon('refresh') + '重试</button>' +
+      '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>');
+  }
+  function needLoginHint() {
+    return '<div class="xa-empty">' + icon('users') + '<b>尚未登录喜马拉雅</b>' +
+      '<p>' + (canLogin() ? '登录后可查看订阅、收藏与云端收听记录；账号全站共用。' : '由管理员统一登录，普通用户可浏览免费内容与本地资源库。') + '</p>' +
+      (canLogin() ? '<div class="xa-empty-acts"><button type="button" class="xa-btn pri" data-xa="open-login">' + icon('key') + '登录喜马拉雅</button></div>' : '') +
+      '</div>';
+  }
+
+  /* 继续收听：本地最近 + 本地进度 + 云端历史 */
+  function continueItems() {
+    const out = {};
+    let recent = [];
+    try { recent = X.recent ? X.recent() : []; } catch (e) { recent = []; }
+    recent.forEach(function (r) {
+      const tid = normId(r.trackId);
+      if (!tid) return;
+      const p = X.progressOf ? X.progressOf(tid) : null;
+      out[tid] = {
+        trackId: tid, albumId: normId(r.albumId), title: r.title || '未命名', artist: r.artist || '',
+        albumTitle: r.album || '', cover: r.cover || '',
+        duration: Number((p && p.d) || r.duration) || 0,
+        position: p ? Number(p.p) || 0 : 0,
+        done: !!(p && p.done), updatedAt: Number(r.at) || 0, trackIdText: ''
+      };
+    });
+    (S.cloudHistory || []).forEach(function (h) {
+      const tid = normId(h.trackId);
+      if (!tid) return;
+      const ms = (Number(h.updatedAt) || 0) * 1000;
+      const cur = out[tid];
+      if (cur && cur.updatedAt >= ms) return;
+      out[tid] = {
+        trackId: tid, albumId: normId(h.albumId), title: h.title || (cur && cur.title) || '未命名',
+        artist: (cur && cur.artist) || '', albumTitle: h.albumTitle || (cur && cur.albumTitle) || '',
+        cover: h.cover || (cur && cur.cover) || '',
+        duration: Number(h.duration || (cur && cur.duration)) || 0,
+        position: Number(h.position) || 0, done: false, updatedAt: ms
+      };
+    });
+    return Object.keys(out).map(function (k) { return out[k]; })
+      .sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+  }
+  function continueCardHtml(it) {
+    const pct = it.duration > 0 ? Math.max(0, Math.min(100, Math.round(it.position * 100 / it.duration))) : 0;
+    const sub = it.done ? '已听完 · 共 ' + (it.duration ? fmtDur(it.duration) : '—')
+      : (it.position > 0 ? '已听 ' + pct + '% · 上次听到 ' + fmtDur(it.position) : (it.artist || it.albumTitle || '喜马拉雅有声书'));
+    return '<button type="button" class="xa-cont" data-xa="play-history" data-tid="' + esc(it.trackId) + '">' +
+      coverHtml(it, 's48', { title: it.title }) +
+      '<span class="xa-cont-info"><span class="xa-cont-t">' + esc(it.title) + '</span>' +
+        '<span class="xa-cont-s">' + esc(sub) + '</span>' +
+        '<span class="xa-bar"><i style="width:' + pct + '%"></i></span></span>' +
+      '<span class="xa-pbtn sm" aria-hidden="true">' + icon('play') + '</span></button>';
+  }
+
+  /* ── 首页（推荐） ── */
+  function viewHome() {
+    if (S.status && S.status.enabled === false) {
+      return channelHead('online') +
+        emptyHtml('headphones', '在线有声书已关闭', '管理员可在设置中重新开启；本地资源库不受影响。',
+          '<button type="button" class="xa-btn sec" data-xa="lv1" data-to="local">去本地资源库</button>' +
+          '<button type="button" class="xa-btn pri" data-xa="retry-status">重新检查</button>');
+    }
+    if (S.statusErr && !S.status) {
+      return channelHead('online') + errStateHtml(S.statusErr, 'retry-status');
+    }
+    if (!S.home && S.homeLoading) return channelHead('online') + loadingHtml('正在加载推荐内容…');
+    if (!S.home && S.homeErr) return channelHead('online') + errStateHtml(S.homeErr, 'retry-home');
+    if (!S.home) return channelHead('online') + loadingHtml('正在加载推荐内容…');
+    const H = S.home;
+    let body = '';
+    const cont = continueItems();
+    if (cont.length) {
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">继续收听</h2>' +
+        '<button type="button" class="xa-more" data-xa="goto" data-to="me">全部' + icon('chevron') + '</button></div>' +
+        '<div class="xa-scroll">' + cont.slice(0, 12).map(continueCardHtml).join('') + '</div></section>';
+    }
+    /* 标签行：分类入口 */
+    if (S.cats && S.cats.length) {
+      body += '<div class="xa-chips">' + S.cats.slice(0, 12).map(function (c) {
+        return '<button type="button" class="xa-chip" data-xa="cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
+      }).join('') + '</div>';
+    }
+    /* 频道页签（喜马拉雅首页多个 subPage 时） */
+    if (H.channels && H.channels.length > 1) {
+      body += '<div class="xa-chips">' + H.channels.map(function (c) {
+        return '<button type="button" class="xa-chip' + (String(c.pageId) === String(H.pageId) ? ' on' : '') + '" data-xa="home-page" data-id="' + esc(c.pageId) + '">' + esc(c.title || '推荐') + '</button>';
+      }).join('') + '</div>';
+    }
+    (H.sections || []).forEach(function (sec) {
+      const albums = sec.albums || [];
+      if (!albums.length) return;
+      const key = String(sec.title || '') + '|' + (albums[0] ? albums[0].id : '');
+      const expanded = !!S.homeExpanded[key];
+      const limit = expanded ? albums.length : (isPhone() ? 6 : 12);
+      const shown = albums.slice(0, limit);
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">' + esc(sec.title || '推荐专辑') + '</h2>' +
+        (albums.length > limit || expanded
+          ? '<button type="button" class="xa-more" data-xa="home-expand" data-key="' + esc(key) + '">' + (expanded ? '收起' : '查看全部') + icon('chevron') + '</button>'
+          : '') + '</div>' +
+        '<div class="xa-grid">' + shown.map(function (a) { return albumCardHtml(a); }).join('') + '</div></section>';
+    });
+    if (S.rank && S.rank.albums && S.rank.albums.length) {
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">' + esc(S.rank.title || '热播榜') + '</h2>' +
+        '<button type="button" class="xa-more" data-xa="tab" data-to="rank">完整榜单' + icon('chevron') + '</button></div>' +
+        '<div class="xa-list">' + S.rank.albums.slice(0, 5).map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div></section>';
+    }
+    body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">本地资源库</h2></div>' +
+      '<button type="button" class="xa-linkrow" data-xa="lv1" data-to="local">' + icon('folder') +
+        '<b>本地有声书</b><em>查看已扫描的本地专辑</em>' + icon('chevron', 'cv') + '</button></section>';
+    if (!(H.sections || []).length && !cont.length) {
+      body = emptyHtml('headphones', '暂无推荐内容', '可以换个时间刷新，或去分类与榜单看看。',
+        '<button type="button" class="xa-btn pri sm" data-xa="retry-home">' + icon('refresh') + '刷新推荐</button>');
+    }
+    return channelHead('online') + body;
+  }
+
+  /* ── 分类 ── */
+  function viewCat(sub) {
+    if (!S.cats && S.catsLoading) return channelHead('online', sub) + loadingHtml('正在加载分类…');
+    if (!S.cats && S.catsErr) return channelHead('online', sub) + errStateHtml(S.catsErr, 'retry-cats');
+    const cats = S.cats || [];
+    if (!cats.length && !S.catsLoading) {
+      return channelHead('online', sub) + emptyHtml('list', '暂无分类', '喜马拉雅分类暂时不可用，请稍后重试。',
+        '<button type="button" class="xa-btn pri sm" data-xa="retry-cats">重试</button>');
+    }
+    const tabs = '<div class="xa-tabs">' + cats.map(function (c) {
+      return '<button type="button" class="' + (String(c.id) === String(S.catId) ? 'on' : '') + '" data-xa="cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
+    }).join('') + '</div>';
+    const sorts = [[1, '最热'], [2, '最新'], [3, '评分']];
+    const toolbar = '<div class="xa-toolbar"><div class="xa-grow">' + sorts.map(function (s) {
+      return '<button type="button" class="xa-fchip' + (Number(S.catSort) === s[0] ? ' on' : '') + '" data-xa="cat-sort" data-id="' + s[0] + '">' + s[1] + '</button>';
+    }).join('') + '</div></div>';
+    let content;
+    if (S.catLoading && !S.catAlbums.length) content = loadingHtml('正在加载专辑…');
+    else if (S.catErr && !S.catAlbums.length) content = errStateHtml(S.catErr, 'retry-cat');
+    else if (!S.catAlbums.length) content = emptyHtml('headphones', '这个分类还没有专辑', '换一个分类或稍后再试。');
+    else {
+      const cur = cats.filter(function (c) { return String(c.id) === String(S.catId); })[0];
+      content = '<div class="xa-count">' + esc((cur && cur.title) || '分类') + ' · 共 ' + fmtCount(S.catTotal) + ' 部</div>' +
+        '<div class="xa-grid">' + S.catAlbums.map(function (a) { return albumCardHtml(a); }).join('') + '</div>' +
+        (S.catHasMore
+          ? '<button type="button" class="xa-btn sec" data-xa="cat-more" style="width:100%;margin-top:16px"' + (S.catLoading ? ' disabled' : '') + '>' + (S.catLoading ? '加载中…' : '加载更多') + '</button>'
+          : (S.catAlbums.length > 12 ? '<div class="xa-count" style="text-align:center">已到最后一页</div>' : ''));
+    }
+    return channelHead('online', sub) + tabs + toolbar + content;
+  }
+
+  /* ── 榜单 ── */
+  function viewRank(sub) {
+    const cats = (S.cats || []).slice(0, 12);
+    const tabs = '<div class="xa-tabs">' +
+      '<button type="button" class="' + (Number(S.rankCat) === 0 ? 'on' : '') + '" data-xa="rank-cat" data-id="0">全站</button>' +
+      cats.map(function (c) {
+        return '<button type="button" class="' + (String(S.rankCat) === String(c.id) ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
+      }).join('') + '</div>';
+    let content;
+    if (S.rankLoading && (!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat))) content = loadingHtml('正在加载榜单…');
+    else if (S.rankErr) content = errStateHtml(S.rankErr, 'retry-rank');
+    else if (!S.rank) content = loadingHtml('正在加载榜单…');
+    else {
+      const albums = S.rank.albums || [];
+      content = albums.length
+        ? '<div class="xa-count">' + esc(S.rank.title || '热播榜') + ' · 每日更新</div>' +
+          '<div class="xa-list">' + albums.map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div>'
+        : emptyHtml('chart', '榜单暂无数据', '换个分类或稍后再试。');
+    }
+    return channelHead('online', sub) + tabs +
+      '<div class="xa-toolbar"><span class="xa-sub">热播榜按播放热度排序</span></div>' + content;
+  }
+
+  /* ── 搜索 ── */
+  function viewSearch(sub) {
+    const head = '<div class="xa-subhead" style="padding-top:4px">' +
+      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('back') + '</button>' +
+      '<form class="xa-sbar" data-xa-form="search" role="search">' +
+        '<button type="submit" class="xa-iconbtn" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
+        '<input type="search" name="q" value="' + esc(S.searchQ) + '" placeholder="搜索有声书、主播、声音" autocomplete="off" enterkeyhint="search">' +
+      '</form>' +
+      '<button type="button" class="xa-cancel" data-xa="search-cancel">取消</button>' +
+    '</div>';
+    if (!S.searchQ) {
+      loadHot();
+      const hist = (X && X.searchHistory) ? X.searchHistory() : [];
+      let body = '';
+      if (hist.length) {
+        body += '<section class="xa-sec" style="margin-top:16px"><div class="xa-sech"><h2 class="xa-h">搜索历史</h2>' +
+          '<button type="button" class="xa-more" data-xa="clear-history">' + icon('trash') + '清空</button></div>' +
+          '<div class="xa-chips">' + hist.map(function (w) {
+            return '<button type="button" class="xa-chip" data-xa="search-word" data-q="' + esc(w) + '">' + esc(w) + '</button>';
+          }).join('') + '</div></section>';
+      }
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">热搜</h2></div><div data-xa-hot-box>' + hotBoxHtml() + '</div></section>';
+      return head + body;
+    }
+    const kinds = [['album', '专辑'], ['track', '声音'], ['user', '主播']];
+    const totals = (S.searchRes && S.searchRes.totals) || {};
+    const tabs = '<div class="xa-utabs">' + kinds.map(function (k) {
+      const on = S.searchKind === k[0];
+      const n = totals[k[0]];
+      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="search-kind" data-id="' + k[0] + '">' + k[1] + (n != null && n > 0 ? '<em>' + fmtCount(n) + '</em>' : '') + '</button>';
+    }).join('') + '</div>';
+    let content = '';
+    if (S.searchLoading && !S.searchRes) content = loadingHtml('正在搜索…');
+    else if (S.searchErr && !S.searchRes) content = errStateHtml(S.searchErr, 'retry-search');
+    else if (S.searchRes) {
+      const R = S.searchRes;
+      if (S.searchKind === 'album') {
+        const list = R.albums || [];
+        content = list.length
+          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的专辑 · 共 ' + fmtCount((totals.album != null ? totals.album : list.length)) + ' 个</div><div class="xa-list">' +
+            list.map(function (a) { return albumRowHtml(a); }).join('') + '</div>' + moreBtnHtml('search-more', S.searchHasMore, S.searchLoading)
+          : emptyHtml('search', '没有找到相关专辑', '换个关键词或减少字数再试试。');
+      } else if (S.searchKind === 'track') {
+        const list = R.tracks || [];
+        content = list.length
+          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的声音 · 共 ' + fmtCount((totals.track != null ? totals.track : list.length)) + ' 个</div>' +
+            list.map(function (t) { return trackRowHtml(t); }).join('') + moreBtnHtml('search-more', S.searchHasMore, S.searchLoading)
+          : emptyHtml('search', '没有找到相关声音', '换个关键词试试。');
+      } else {
+        const list = R.anchors || [];
+        content = list.length
+          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的主播 · 共 ' + fmtCount((totals.user != null ? totals.user : list.length)) + ' 位</div><div class="xa-list">' +
+            list.map(function (u) {
+              return '<button type="button" class="xa-row click" data-xa="search-word" data-q="' + esc(u.nickname) + '">' +
+                coverHtml(u, 's48 round', { title: u.nickname || '主播', cover: u.avatar || '' }) +
+                '<span class="xa-row-info"><span class="xa-row-t">' + esc(u.nickname || '主播') + '</span>' +
+                  '<span class="xa-row-s">' + esc([u.followersCount ? fmtCount(u.followersCount) + ' 粉丝' : '', u.albumsCount ? u.albumsCount + ' 张专辑' : '', u.description].filter(Boolean).join(' · ')) + '</span></span>' +
+                (u.verified ? '<span class="xa-row-r"><span class="xa-tag accent">认证</span></span>' : '') +
+              '</button>';
+            }).join('') + '</div>'
+          : emptyHtml('users', '没有找到相关主播', '换个关键词试试。');
+      }
+    }
+    return head + tabs + content;
+  }
+  function moreBtnHtml(act, has, loading) {
+    if (!has) return '';
+    return '<button type="button" class="xa-btn sec" data-xa="' + act + '" style="width:100%;margin-top:16px"' + (loading ? ' disabled' : '') + '>' + (loading ? '加载中…' : '加载更多') + '</button>';
+  }
+
+  /* ── 专辑详情 ── */
+  function viewAlbum(sub, id) {
+    const head = subHead('专辑详情', '<button type="button" class="xa-ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>');
+    if (S.albumErr && !S.album) return head + errStateHtml(S.albumErr, 'retry-album');
+    if (!S.album) return head + loadingHtml('正在加载专辑…');
+    const a = S.album;
+    const logged = !!(S.status && S.status.loggedIn);
+    const subscribed = !!S.subscribed[String(a.id || id)];
+    const desc = plainText(a.intro || a.richIntro || '');
+    const tags = (a.tags || []).slice(0, 4);
+    const hero =
+      '<div class="xa-crumb"><button type="button" data-xa="back">有声书</button><span>/</span><b>专辑详情</b></div>' +
+      '<div class="xa-ahero">' + coverHtml(a, 'd184', { title: a.title || '' }) +
+        '<div class="xa-ainfo">' +
+          '<div class="xa-atitle">' + esc(a.title || '未命名专辑') + '</div>' +
+          '<div class="xa-asub">' + esc([a.artist ? '主播 ' + a.artist : '', a.finished ? '已完结' : ''].filter(Boolean).join(' · ') || '喜马拉雅有声书') + '</div>' +
+          '<div class="xa-astat">' + esc([(a.total || S.albumTotal || 0) + ' 集', a.playCount ? fmtCount(a.playCount) + ' 次播放' : '', a.score ? '评分 ' + a.score : ''].filter(Boolean).join(' · ')) + '</div>' +
+          '<div class="xa-atags">' + tags.map(function (t) { return '<span class="xa-tag">' + esc(t) + '</span>'; }).join('') +
+            (a.isPaid ? '<span class="xa-tag">付费内容</span>' : '<span class="xa-tag accent">免费内容</span>') +
+            (subscribed ? '<span class="xa-tag ok">已订阅</span>' : '') + '</div>' +
+          (desc
+            ? '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">' + esc(desc) +
+                (desc.length > 60
+                  ? '<button type="button" class="xa-expand" data-xa="album-desc">' + (S.albumDescOpen ? '收起' : '展开') + '</button>'
+                  : '') + '</div>'
+            : '') +
+          '<div class="xa-aacts">' +
+            '<button type="button" class="xa-btn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+            '<button type="button" class="xa-btn sec' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + (subscribed ? '已订阅' : '订阅') + '</button>' +
+            '<button type="button" class="xa-btn icon" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
+            '<button type="button" class="xa-btn icon' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    const ascLabel = S.albumAsc ? '正序' : '倒序';
+    const colHead = '<div class="xa-col-h"><b>章节 ' + fmtCount(a.total || S.albumTotal || S.albumTracks.length) + '</b>' +
+      '<button type="button" class="xa-more" style="margin-left:auto" data-xa="album-asc">' + ascLabel + icon('down') + '</button></div>';
+    let tracksHtml;
+    if (!S.albumTracks.length && S.albumLoading) tracksHtml = loadingHtml('正在加载章节…');
+    else if (S.albumTrackErr && !S.albumTracks.length) tracksHtml = errStateHtml(S.albumTrackErr, 'retry-tracks');
+    else if (!S.albumTracks.length) tracksHtml = emptyHtml('list', '暂无章节', '这张专辑暂时没有可播放的声音。');
+    else {
+      const cur = P.current;
+      const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
+      tracksHtml = S.albumTracks.map(function (t, i) {
+        const tid = normId(t.trackId != null ? t.trackId : t.id);
+        const on = curTid && curTid === tid;
+        const idxNo = S.albumAsc ? (i + 1) : Math.max(1, (Number(S.albumTotal) || S.albumTracks.length) - i);
+        const p = (X.progressOf && X.progressOf(tid)) || null;
+        const pct = (p && p.d > 0 && p.p > 0) ? Math.min(100, Math.round(p.p * 100 / p.d)) : 0;
+        const done = !!(p && p.done);
+        const subBits = [fmtDur(t.duration), t.isPaid ? '付费' : '免费'];
+        if (done) subBits.push('已听完'); else if (pct > 0) subBits.push('已听 ' + pct + '%');
+        if (S.multi && S.multi.picked[tid]) subBits.push('已选');
+        const multiOn = !!(S.multi && S.multi.picked[tid]);
+        return '<div class="xa-ch' + (on ? ' on' : '') + '" data-xa-tid="' + esc(tid) + '" data-xa-idx="' + idxNo + '" data-xa="album-track" data-id="' + esc(tid) + '">' +
+          (S.multi
+            ? '<span class="xa-ch-multi' + (multiOn ? ' on' : '') + '">' + icon('check') + '</span>'
+            : '<span class="xa-ch-idx">' + (on ? '<span class="xa-eqbars"><i></i><i></i><i></i></span>' : idxNo) + '</span>') +
+          '<span class="xa-ch-info"><span class="xa-ch-t">' + esc(t.title || ('第 ' + idxNo + ' 集')) + '</span>' +
+            '<span class="xa-ch-s">' + esc(subBits.join(' · ')) + '</span></span>' +
+          '<span class="xa-ch-r">' +
+            (done ? '<span class="ok" title="已听完">' + icon('check') + '</span>' : '') +
+            (S.multi ? '' : '<button type="button" class="xa-iconbtn" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>') +
+          '</span>' +
+        '</div>';
+      }).join('') +
+      (S.albumHasMore
+        ? '<button type="button" class="xa-btn sec" data-xa="album-more" style="width:100%;margin-top:12px"' + (S.albumLoading ? ' disabled' : '') + '>' + (S.albumLoading ? '加载中…' : '加载更多章节') + '</button>'
+        : '');
+    }
+    let relHtml = '';
+    const rel = S.related;
+    if (rel && ((rel.recommendations && rel.recommendations.length) || (rel.anchorAlbums && rel.anchorAlbums.length))) {
+      const recs = (rel.recommendations || []).slice(0, 4);
+      const anchor = (rel.anchorAlbums || []).slice(0, 4);
+      relHtml = '<div class="xa-sidebox">' +
+        (recs.length ? '<div class="xa-sech"><b class="xa-h">相关推荐</b></div><div class="xa-list">' + recs.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
+        (anchor.length ? '<div class="xa-sech" style="margin-top:12px"><b class="xa-h">主播其他专辑</b></div><div class="xa-list">' + anchor.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
+      '</div>';
+    }
+    let multiHtml = '';
+    if (S.multi) {
+      const all = S.albumTracks.map(function (t) { return normId(t.trackId != null ? t.trackId : t.id); });
+      const picked = Object.keys(S.multi.picked).filter(function (k) { return S.multi.picked[k]; });
+      const allOn = all.length > 0 && all.every(function (id2) { return !!S.multi.picked[id2]; });
+      multiHtml = '<div class="xa-drawer-mask"><div class="xa-drawer" role="dialog" aria-modal="true" aria-label="批量操作">' +
+        '<div class="xa-drawer-top"><b>已选 ' + picked.length + ' 集</b>' +
+          '<button type="button" class="xa-btn text" data-xa="multi-toggle-all" data-all="' + (allOn ? '0' : '1') + '">' + (allOn ? '取消全选' : '全选本页') + '</button></div>' +
+        '<div class="xa-drawer-acts">' +
+          '<button type="button" class="xa-btn sec" data-xa="multi-act" data-act="next">下一首播放</button>' +
+          '<button type="button" class="xa-btn sec" data-xa="multi-act" data-act="queue">加入队列</button>' +
+          '<button type="button" class="xa-btn sec" data-xa="multi-act" data-act="download">下载</button>' +
+          '<button type="button" class="xa-btn sec" data-xa="multi-act" data-act="sub">订阅专辑</button>' +
+          '<button type="button" class="xa-btn pri" data-xa="multi-close">完成</button>' +
+        '</div></div></div>';
+    }
+    return head + hero +
+      '<div class="xa-dcols"><div>' + colHead + tracksHtml + '</div>' + relHtml + '</div>' + multiHtml;
+  }
+
+  /* ── 我的 ── */
+  function viewMe(sub) {
+    const st = S.status;
+    const logged = !!(st && st.loggedIn);
+    ensureContinue();
+    let body = '';
+    if (!logged) {
+      body = '<div class="xa-acc"><div class="xa-acc-top"><span class="xa-ava lg">' + icon('users') + '</span>' +
+        '<div><div class="xa-acc-name">未登录</div><div class="xa-acc-uid">站点共享账号 · 由管理员统一登录</div></div></div>' +
+        '<div class="xa-acc-note">' + (canLogin()
+          ? '登录后可全站共用该账号的订阅、收藏与收听记录；仅管理员可操作。'
+          : '由管理员统一登录，普通用户可浏览免费内容与本地资源库。') + '</div>' +
+        (canLogin() ? '<div class="xa-aacts" style="margin-top:12px"><button type="button" class="xa-btn pri" data-xa="open-login" style="flex:1">' + icon('key') + '登录喜马拉雅</button></div>' : '') +
+      '</div>';
+      if (S.me.err) body += '<div class="xa-msg">' + esc(S.me.err) + '</div>';
+    } else {
+      if (!S.me.loaded && !S.me.loading) loadMe(false);
+      if (S.status.loggedIn) ensureContinue();
+      const prof = S.me.profile || {};
+      const nick = prof.nickname || st.nickname || '听书人';
+      const uid = prof.uid || st.uid || '';
+      const avatar = prof.avatar || st.avatar || '';
+      const cont = continueItems();
+      const subsN = (S.me.subs || []).length;
+      const likesN = (S.me.likes || []).length;
+      body = '<div class="xa-acc"><div class="xa-acc-top">' +
+        '<span class="xa-ava lg">' + (avatar ? '<img src="' + esc(avatar) + '" alt="">' : esc(nick.slice(0, 1) || '听')) + '</span>' +
+        '<div><div class="xa-acc-name">' + esc(nick) + '</div><div class="xa-acc-uid">UID ' + esc(uid || '—') + '</div></div>' +
+        (st.vip || prof.vip ? '<span class="xa-tag accent">VIP</span>' : '<span class="xa-tag">已登录</span>') +
+      '</div>' +
+      '<div class="xa-acc-note">站点共享账号 · 管理员统一登录，全站共用；听时不足时请前往喜马拉雅 App 领取，本应用不自动领取。</div>' +
+      '<div class="xa-stats">' +
+        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="history"><b>' + cont.length + '</b><span>最近收听</span></button>' +
+        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="subs"><b>' + subsN + '</b><span>我的订阅</span></button>' +
+        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="likes"><b>' + likesN + '</b><span>我的收藏</span></button>' +
+      '</div></div>';
+      if (S.me.err) body += '<div class="xa-msg">' + esc(S.me.err) + '</div>';
+      const tab = S.me.tab || 'subs';
+      const tabs = [['subs', '我的订阅'], ['likes', '我的收藏'], ['history', '最近收听']];
+      body += '<div class="xa-utabs" style="margin-top:12px">' + tabs.map(function (t) {
+        return '<button type="button" class="' + (tab === t[0] ? 'on' : '') + '" data-xa="me-tab" data-id="' + t[0] + '">' + t[1] + '</button>';
+      }).join('') + '</div>';
+      if (tab === 'subs') {
+        const items = S.me.subs;
+        if (!items && (S.me.loading || !S.me.loaded)) body += loadingHtml('正在加载订阅…');
+        else if (!items || !items.length) body += emptyHtml('star', '还没有订阅', '去频道里找一本喜欢的有声书订阅吧。');
+        else {
+          body += '<div class="xa-list">' + items.map(function (it) {
+            const al = it.album || {};
+            return '<button type="button" class="xa-row click" data-xa="album" data-id="' + esc(al.id || '') + '">' +
+              coverHtml(al, 's48', { title: al.title || '' }) +
+              '<span class="xa-row-info"><span class="xa-row-t">' + esc(al.title || '') + '</span>' +
+                '<span class="xa-row-s">' + esc([al.artist, it.latestTitle ? '最新：' + it.latestTitle : '', it.unreadCount ? it.unreadCount + ' 集未听' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+              '<span class="xa-row-r">' + icon('chevron') + '</span></button>';
+          }).join('') + '</div>' + moreBtnHtml('me-more-subs', S.me.subsMore, S.me.moreLoading);
+        }
+      } else if (tab === 'likes') {
+        const items = S.me.likes;
+        if (!items && (S.me.loading || !S.me.loaded)) body += loadingHtml('正在加载收藏…');
+        else if (!items || !items.length) body += emptyHtml('heart', '还没有收藏的声音', '播放时点更多可以收藏喜欢的声音（需登录）。');
+        else {
+          body += '<div class="xa-list">' + items.map(function (t) { return trackRowHtml(t); }).join('') + '</div>' +
+            moreBtnHtml('me-more-likes', S.me.likesMore, S.me.moreLoading);
+        }
+      } else {
+        const items = cont;
+        if (!items.length) body += emptyHtml('clock', '还没有收听记录', '播放过的章节会出现在这里（本地与云端合并）。');
+        else {
+          body += '<div class="xa-list">' + items.map(function (it) {
+            const pct = it.duration > 0 ? Math.max(0, Math.min(100, Math.round(it.position * 100 / it.duration))) : 0;
+            const bit = [it.albumTitle, it.duration ? fmtDur(it.duration) : '', it.done ? '已听完' : (pct > 0 ? '已听 ' + pct + '%' : ''), it.updatedAt ? fmtDate(it.updatedAt / 1000) : ''].filter(Boolean).join(' · ');
+            return '<div class="xa-row" data-xa-tid="' + esc(it.trackId) + '">' +
+              '<button type="button" class="xa-row click xa-row-main" data-xa="play-history" data-tid="' + esc(it.trackId) + '" style="flex:1;border:0;padding:0;background:none;text-align:left;display:flex;align-items:center;gap:12px;min-width:0">' +
+                coverHtml(it, 's48', { title: it.title }) +
+                '<span class="xa-row-info"><span class="xa-row-t">' + esc(it.title) + '</span><span class="xa-row-s">' + esc(bit) + '</span></span></button>' +
+              '<span class="xa-row-r"><button type="button" class="xa-pbtn sm xa-row-play" data-xa="play-history" data-tid="' + esc(it.trackId) + '" aria-label="播放">' + icon('play') + '</button></span>' +
+            '</div>';
+          }).join('') + '</div>';
+        }
+      }
+      body += '<div class="xa-linkrow" style="margin-top:8px">' + icon('download') + '<b>下载管理</b><em>' + dlsCount() + '</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="goto" data-to="downloads" aria-label="进入下载管理">' + icon('chevron') + '</button></div>';
+      body += '<div class="xa-linkrow">' + icon('folder') + '<b>本地资源库</b><em>查看本地有声书</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="lv1" data-to="local" aria-label="去本地资源库">' + icon('chevron') + '</button></div>';
+      body += '<div class="xa-linkrow">' + icon('headphones') + '<b>播放音质</b><em>' + esc(qualityLabel()) + '</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="cycle-quality" aria-label="切换音质" title="切换音质">' + icon('refresh') + '</button></div>';
+      if (canLogin()) {
+        body += '<button type="button" class="xa-logout" data-xa="logout">退出登录</button>';
+      }
+      if (st && st.enabled === false) body += '<div class="xa-msg warn">在线有声书已被管理员关闭，仅本地资源库可用。</div>';
+    }
+    if (!logged) {
+      /* 未登录也能管理本地数据与音质 */
+      body += '<div class="xa-linkrow">' + icon('download') + '<b>下载管理</b><em>' + dlsCount() + '</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="goto" data-to="downloads" aria-label="进入下载管理">' + icon('chevron') + '</button></div>';
+      body += '<div class="xa-linkrow">' + icon('folder') + '<b>本地资源库</b><em>查看本地有声书</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="lv1" data-to="local" aria-label="去本地资源库">' + icon('chevron') + '</button></div>';
+      body += '<div class="xa-linkrow">' + icon('headphones') + '<b>播放音质</b><em>' + esc(qualityLabel()) + '</em>' +
+        '<button type="button" class="xa-iconbtn" data-xa="cycle-quality" aria-label="切换音质" title="切换音质">' + icon('refresh') + '</button></div>';
+    }
+    return channelHead('online', sub) + body;
+  }
+  function qualityLabel() {
+    const k = X && X.quality ? X.quality() : 'auto';
+    const hit = ((X && X.QUALITIES) || []).filter(function (q) { return q.key === k; })[0];
+    return hit ? (hit.label + ' · ' + hit.sub) : '自动';
+  }
+  function cycleQuality() {
+    const list = (X && X.QUALITIES) || [];
+    if (!list.length) return;
+    const cur = X.quality();
+    const i = Math.max(0, list.findIndex(function (q) { return q.key === cur; }));
+    const next = list[(i + 1) % list.length];
+    X.setQuality(next.key);
+    toast('播放音质：' + next.label + '（' + next.sub + '）');
+    repaint(true);
+  }
+
+  /* ── 下载管理 ── */
+  function dls() {
+    if (S.dls) return S.dls;
+    let v = [];
+    try { v = FM.store.read('xmly.dls', []); } catch (e) { v = []; }
+    S.dls = Array.isArray(v) ? v : [];
+    return S.dls;
+  }
+  function saveDls() {
+    try { FM.store.write('xmly.dls', dls().slice(0, 100)); FM.store.touch('xmly.dls'); } catch (e) {}
+  }
+  function dlsCount() {
+    const list = dls();
+    if (!list.length) return '暂无';
+    const n = list.filter(function (x) { return x.status === 'done' || x.status === 'started'; }).length;
+    return n + ' 集';
+  }
+  function dlRecord(item, patch) {
+    const list = dls();
+    const tid = normId(item.trackId || item.id);
+    let hit = list.filter(function (x) { return String(x.trackId) === tid; })[0];
+    if (!hit) {
+      hit = { trackId: tid, albumId: normId(item.albumId), title: item.title || '', artist: item.artist || '', cover: item.cover || '', at: Date.now(), status: 'pending' };
+      list.unshift(hit);
+    }
+    Object.assign(hit, patch || {});
+    hit.at = Date.now();
+    saveDls();
+    return hit;
+  }
+  async function downloadTracks(items) {
+    if (!X || !items || !items.length) return;
+    let okN = 0, failN = 0;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const tid = normId(it.trackId || it.id);
+      if (!tid) continue;
+      dlRecord(it, { status: 'pending' });
+      if (S.lastPage === 'downloads') repaint(true);
+      try {
+        const r = await X.download(it);
+        dlRecord(it, { status: 'done', filePath: (r && r.filePath) || '', started: !!(r && r.started), quality: (r && r.quality) || X.quality() });
+        okN++;
+      } catch (e) {
+        dlRecord(it, { status: 'error', error: errMsg(e) });
+        failN++;
+        if (failN === 1) toast('下载失败：' + errMsg(e), 'warn');
+      }
+      if (S.lastPage === 'downloads') repaint(true);
+    }
+    if (okN) toast((failN ? '已开始下载 ' + okN + ' 集，' + failN + ' 集失败' : '已开始下载 ' + okN + ' 集') + '，可在下载管理查看');
+    if (S.lastPage === 'album' || S.lastPage === 'me') repaint(true);
+  }
+  function nativeDls() {
+    try {
+      return (FM.android && typeof FM.android.xmlyDownloads === 'function') ? (FM.android.xmlyDownloads() || null) : null;
+    } catch (e) { return null; }
+  }
+  function viewDownloads(sub) {
+    const list = dls();
+    const native = nativeDls();
+    const head = subHead('下载管理',
+      '<button type="button" class="xa-ico" data-xa="dl-clear" aria-label="清空记录" title="清空记录">' + icon('trash') + '</button>');
+    let body = '<div class="xa-store"><div class="xa-store-top"><b>喜马拉雅下载记录</b><span class="xa-sub">' + list.length + ' 条</span></div>' +
+      '<div class="xa-sub" style="margin-top:8px;line-height:1.6">桌面端保存到「下载/星海FM」；手机端由 App 下载队列处理，可在系统通知栏查看进度。音质：' + esc(qualityLabel()) + '</div></div>';
+    if (!list.length) {
+      body += emptyHtml('download', '还没有下载任务', '在专辑详情点「下载全部」，或多选章节后点「下载」。',
+        '<button type="button" class="xa-btn pri sm" data-xa="lv1" data-to="online">去挑一本有声书</button>');
+      return head + body;
+    }
+    body += '<div class="xa-list" style="margin-top:12px">' + list.map(function (t) {
+      const nv = native && native[t.trackId];
+      let st = '', tag = '', pct = -1;
+      if (nv) {
+        const nstate = nv.state || '';
+        if (nstate === 'done') { st = '已下载到本机，可离线播放'; tag = '<span class="xa-tag accent">已下</span>'; }
+        else if (nstate === 'error') { st = '下载失败，可移除记录后重试'; tag = '<span class="xa-tag warn">失败</span>'; }
+        else {
+          const tot = Number(nv.total) || Number(nv.size) || 0, ld = Number(nv.loaded) || 0;
+          pct = tot > 0 ? Math.max(0, Math.min(100, Math.round(ld * 100 / tot))) : 0;
+          st = nstate === 'queued' ? '排队中…' : ('下载中 ' + pct + '%');
+          tag = '<span class="xa-tag">进行中</span>';
+        }
+      } else {
+        st = t.status === 'error' ? '下载失败：' + (t.error || '请重试')
+          : (t.started ? '已交给 App 下载队列' : (t.status === 'done' ? '已完成 · 保存到「下载/星海FM」' : '下载中…'));
+        tag = t.status === 'error' ? '<span class="xa-tag warn">失败</span>' : (t.status === 'done' || t.started ? '<span class="xa-tag accent">已下</span>' : '<span class="xa-tag">进行中</span>');
+      }
+      return '<div class="xa-task"><div class="xa-task-top">' +
+        coverHtml(t, 's40', { title: t.title }) +
+        '<div class="xa-task-info"><div class="xa-task-t">' + esc(t.title || ('声音 ' + t.trackId)) + '</div>' +
+          '<div class="xa-task-s">' + esc([t.artist, fmtDate(t.at / 1000)].filter(Boolean).join(' · ')) + '</div></div>' +
+        tag +
+      '</div>' + (pct >= 0 ? '<div class="xa-bar"><i style="width:' + pct + '%"></i></div>' : '') +
+      '<div class="xa-task-foot"><span>' + esc(st) + '</span>' +
+        '<button type="button" class="xa-btn text" data-xa="dl-remove" data-id="' + esc(t.trackId) + '">移除记录</button></div></div>';
+    }).join('') + '</div>';
+    return head + body;
+  }
+
+  /* 壳里下载队列变化（进度/完成/删除）→ 下载管理页原地重画；其它页面不管 */
+  function downloadsChanged() {
+    if (S.lastPage !== 'downloads') return;
+    if (!location.hash || location.hash.indexOf('#/audiobook/online/downloads') !== 0) return;
+    repaint(true);
+  }
+
+  /* ── 事件 ── */
+  function pageOf(sub) {
+    sub = sub || [];
+    const p = sub[0] || '';
+    if (p === 'cat') return 'cat';
+    if (p === 'rank') return 'rank';
+    if (p === 'search') return 'search';
+    if (p === 'album') return 'album';
+    if (p === 'me') return 'me';
+    if (p === 'downloads') return 'downloads';
+    return 'home';
+  }
+  function showTabbar() {
+    if (!location.hash || location.hash.indexOf('#/audiobook/online') !== 0) return false;
+    let seg = [];
+    try { seg = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/').filter(Boolean); } catch (e) { return false; }
+    const p = seg[2] || '';
+    return p === '' || p === 'cat' || p === 'rank' || p === 'me';
+  }
+
+  function bind(wrap, sub) {
+    bindPlayer();
+    const page = pageOf(sub);
+    wrap.addEventListener('click', function (e) {
+      const el = e.target.closest('[data-xa]');
+      if (!el || !wrap.contains(el)) return;
+      const act = el.getAttribute('data-xa');
+      const id = el.getAttribute('data-id') || '';
+      /* 播放按钮在行内部：优先处理 */
+      if (act === 'lv1') {
+        const to = el.getAttribute('data-to');
+        hashTo(to === 'local' ? '#/audiobook' : '#/audiobook/online');
+        return;
+      }
+      if (act === 'tab') {
+        const to = el.getAttribute('data-to');
+        hashTo('#/audiobook/online' + (to ? '/' + to : ''));
+        return;
+      }
+      if (act === 'goto') {
+        const to = el.getAttribute('data-to');
+        hashTo('#/audiobook/online/' + to);
+        return;
+      }
+      if (act === 'back') {
+        if (page === 'album') { hashTo('#/audiobook/online'); return; }
+        hashTo('#/audiobook/online');
+        return;
+      }
+      if (act === 'open-search') { hashTo('#/audiobook/online/search'); return; }
+      if (act === 'open-login') { openLoginModal(); return; }
+      if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
+      if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.rank = null; S.rankErr = ''; S.rankLoading = false; repaint(true); return; }
+      if (act === 'retry-cats') { S.cats = null; S.catsErr = ''; S.catsLoading = false; repaint(true); return; }
+      if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false); return; }
+      if (act === 'retry-rank') { S.rankErr = ''; loadRanking(); return; }
+      if (act === 'retry-search') { S.searchErr = ''; doSearch(1, false); return; }
+      if (act === 'retry-hot') { S.hot = null; S.hotErr = ''; S.hotLoading = false; loadHot(); repaint(true); return; }
+      if (act === 'retry-album') { S.albumErr = ''; S.albumInfoLoading = false; S.album = null; repaint(true); return; }
+      if (act === 'retry-tracks') { S.albumTrackErr = ''; S.albumLoading = false; repaint(true); return; }
+      if (act === 'home-expand') {
+        const key = el.getAttribute('data-key') || '';
+        S.homeExpanded[key] = !S.homeExpanded[key];
+        repaint(true); return;
+      }
+      if (act === 'home-page') {
+        S.homePageId = Number(id) || 0; S.home = null; S.homeErr = ''; S.homeLoading = false;
+        repaint(true); return;
+      }
+      if (act === 'cat') {
+        const cid = id || S.catId;
+        if (String(cid) !== String(S.catId)) {
+          S.catId = String(cid); S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+        } else if (page === 'cat' && !S.catAlbums.length) {
+          S.catErr = '';
+        }
+        S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+        hashTo('#/audiobook/online/cat/' + encodeURIComponent(cid));
+        return;
+      }
+      if (act === 'cat-sort') {
+        const s = Number(id) || 1;
+        if (s !== S.catSort) { S.catSort = s; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false; }
+        repaint(true); return;
+      }
+      if (act === 'cat-more') { loadCatalogue(true); return; }
+      if (act === 'rank-cat') {
+        S.rankCat = Number(id) || 0; S.rank = null; S.rankErr = ''; S.rankLoading = false;
+        repaint(true); return;
+      }
+      if (act === 'search-word') {
+        const q = el.getAttribute('data-q') || '';
+        if (!q) return;
+        S.searchQ = q; S.searchKind = 'album'; S.searchRes = null; S.searchPage = 1; S.searchErr = ''; S.searchLoading = false;
+        if (X.pushSearchHistory) X.pushSearchHistory(q);
+        doSearch(1, false); return;
+      }
+      if (act === 'clear-history') {
+        if (X.clearSearchHistory) X.clearSearchHistory();
+        repaint(true); return;
+      }
+      if (act === 'search-cancel') { hashTo('#/audiobook/online'); return; }
+      if (act === 'search-kind') {
+        if (id && id !== S.searchKind) {
+          S.searchKind = id; S.searchRes = null; S.searchPage = 1; S.searchErr = '';
+          doSearch(1, false);
+        }
+        return;
+      }
+      if (act === 'search-more') { doSearch(S.searchPage + 1, true); return; }
+      if (act === 'album') {
+        if (!id) return;
+        hashTo('#/audiobook/online/album/' + encodeURIComponent(id));
+        return;
+      }
+      if (act === 'album-desc') { S.albumDescOpen = !S.albumDescOpen; repaint(true); return; }
+      if (act === 'album-asc') {
+        S.albumAsc = !S.albumAsc; S.albumTracks = []; S.albumHasMore = false; S.albumPage = 1; S.albumTrackErr = ''; S.albumLoading = false;
+        repaint(true); return;
+      }
+      if (act === 'album-more') { loadAlbumTracks(true); return; }
+      if (act === 'album-menu') {
+        openSheetMenu('专辑', [
+          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.relatedLoading = false; repaint(true); } },
+          { label: '下载全部章节', icon: 'download', onClick: function () { if (S.albumTracks.length) downloadTracks(S.albumTracks); else toast('章节还没加载好', 'warn'); } },
+          { label: '多选章节', icon: 'list', onClick: function () { S.multi = { picked: {} }; repaint(true); } }
+        ]);
+        return;
+      }
+      if (act === 'album-sub') {
+        if (!S.status || !S.status.loggedIn) {
+          if (canLogin()) openLoginModal();
+          else toast('由管理员统一登录后共享订阅');
+          return;
+        }
+        const aid = String(S.albumId || (S.album && S.album.id) || '');
+        const on = !S.subscribed[aid];
+        X.subscribe(aid, on).then(function (r) {
+          S.subscribed[aid] = !!on;
+          S.me.loaded = false;
+          toast(on ? (r && r.already ? '已订阅' : '已订阅') : '已取消订阅');
+          repaint(true);
+        }, function (e) { toast(errMsg(e), 'warn'); });
+        return;
+      }
+      if (act === 'album-play-all') {
+        if (!S.albumTracks.length) { toast('章节还没加载好', 'warn'); return; }
+        if (S.multi) S.multi = null;
+        playItems(S.albumTracks, 0);
+        return;
+      }
+      if (act === 'album-download-all') {
+        if (!S.albumTracks.length) { toast('章节还没加载好', 'warn'); return; }
+        downloadTracks(S.albumTracks);
+        return;
+      }
+      if (act === 'album-multi') {
+        S.multi = S.multi ? null : { picked: {} };
+        repaint(true); return;
+      }
+      if (act === 'album-track') {
+        const tid = normId(id);
+        if (S.multi) {
+          if (S.multi.picked[tid]) delete S.multi.picked[tid]; else S.multi.picked[tid] = true;
+          repaint(true); return;
+        }
+        const idx = S.albumTracks.findIndex(function (t) { return normId(t.trackId != null ? t.trackId : t.id) === tid; });
+        playItems(S.albumTracks, idx < 0 ? 0 : idx);
+        return;
+      }
+      if (act === 'track-menu') {
+        const tid = normId(id);
+        const t = S.albumTracks.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; })[0];
+        if (!t) return;
+        const list = S.albumTracks;
+        const idx = list.indexOf(t);
+        const liked = S.me.likes && S.me.likes.some(function (x) { return normId(x.trackId) === tid; });
+        openSheetMenu(t.title || '章节', [
+          { label: '播放', icon: 'play', onClick: function () { playItems(list, idx); } },
+          { label: '下一首播放', icon: 'list', onClick: function () { P.playNext([X.buildTrack(t)]); toast('已设为下一首播放'); } },
+          { label: '加入播放队列', icon: 'plus', onClick: function () { P.addToQueue([X.buildTrack(t)]); toast('已加入播放队列'); } },
+          { label: '下载这一集', icon: 'download', onClick: function () { downloadTracks([t]); } },
+          { label: liked ? '取消收藏' : '收藏这一集', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
+            if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享收藏'); return; }
+            X.like(tid, t.albumId || S.albumId, !liked).then(function () {
+              S.me.loaded = false; toast(liked ? '已取消收藏' : '已收藏'); repaint(true);
+            }, function (e) { toast(errMsg(e), 'warn'); });
+          } }
+        ]);
+        return;
+      }
+      if (act === 'multi-toggle-all') {
+        if (!S.multi) return;
+        const on = el.getAttribute('data-all') === '1';
+        if (on) S.albumTracks.forEach(function (t) { S.multi.picked[normId(t.trackId != null ? t.trackId : t.id)] = true; });
+        else S.multi.picked = {};
+        repaint(true); return;
+      }
+      if (act === 'multi-close') { S.multi = null; repaint(true); return; }
+      if (act === 'multi-act') {
+        if (!S.multi) return;
+        const picked = S.albumTracks.filter(function (t) { return !!S.multi.picked[normId(t.trackId != null ? t.trackId : t.id)]; });
+        const how = el.getAttribute('data-act');
+        if (!picked.length) { toast('请先勾选章节', 'warn'); return; }
+        const tracks = picked.map(function (t) { return X.buildTrack(t); });
+        if (how === 'next') { P.playNext(tracks); toast('已设为下一首播放（' + tracks.length + ' 集）'); S.multi = null; repaint(true); }
+        else if (how === 'queue') { P.addToQueue(tracks); toast('已加入播放队列（' + tracks.length + ' 集）'); S.multi = null; repaint(true); }
+        else if (how === 'download') { downloadTracks(picked); S.multi = null; repaint(true); }
+        else if (how === 'sub') {
+          if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享订阅'); return; }
+          const aid = String(S.albumId || '');
+          X.subscribe(aid, true).then(function () { S.subscribed[aid] = true; S.me.loaded = false; toast('已订阅'); repaint(true); },
+            function (e) { toast(errMsg(e), 'warn'); });
+        }
+        return;
+      }
+      if (act === 'play-track') {
+        const tid = normId(id);
+        const albumId = el.getAttribute('data-album') || '';
+        const cur = P.current;
+        if (cur && cur.xmly && String(cur.trackId) === tid && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
+        /* 当前结果里能凑一组队列就整组播 */
+        const R = S.searchRes || {};
+        const pool = (R.tracks || []).length ? R.tracks : ((S.me.likes || []).length ? S.me.likes : []);
+        let hit = pool.filter(function (t) { return normId(t.trackId != null ? t.trackId : t.id) === tid; })[0];
+        if (!hit) hit = { trackId: tid, albumId: albumId };
+        const idx = pool.indexOf(hit);
+        playItems(pool.length ? pool : [hit], idx < 0 ? 0 : idx);
+        return;
+      }
+      if (act === 'play-history') {
+        const tid = normId(el.getAttribute('data-tid') || id);
+        const items = continueItems();
+        const it = items.filter(function (x) { return String(x.trackId) === tid; })[0] || { trackId: tid };
+        const cur = P.current;
+        if (cur && cur.xmly && String(cur.trackId) === tid && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
+        playItems([it], 0);
+        return;
+      }
+      if (act === 'me-tab') { S.me.tab = id || 'subs'; repaint(true); return; }
+      if (act === 'me-more-subs') { loadMeMore('subs'); return; }
+      if (act === 'me-more-likes') { loadMeMore('likes'); return; }
+      if (act === 'cycle-quality') { cycleQuality(); return; }
+      if (act === 'logout') {
+        openConfirm({ title: '退出喜马拉雅登录？', message: '全站共用该账号；退出后订阅、历史与收藏将不可用，本地资源库不受影响。', okText: '退出登录', danger: true }).then(function (ok) {
+          if (!ok) return;
+          X.logout().then(function () {
+            resetXmlyData(); S.status = null;
+            closeLayers();
+            getStatus(true).then(function () { repaint(false); });
+            toast('已退出喜马拉雅登录');
+          }, function (e) { toast(errMsg(e), 'warn'); });
+        });
+        return;
+      }
+      if (act === 'dl-remove') {
+        const tid = normId(id);
+        if (FM.android && typeof FM.android.removeDownload === 'function') {
+          try { FM.android.removeDownload('xmly:' + tid); } catch (e) {}
+        }
+        S.dls = dls().filter(function (x) { return String(x.trackId) !== tid; });
+        saveDls(); repaint(true); return;
+      }
+      if (act === 'dl-clear') {
+        openConfirm({ title: '清空下载记录？', message: '这里只清空应用内的下载记录，已保存到磁盘的音频文件不会删除。', okText: '清空', danger: true }).then(function (ok) {
+          if (!ok) return;
+          S.dls = []; saveDls(); repaint(true);
+        });
+        return;
+      }
+    });
+
+    wrap.addEventListener('submit', function (e) {
+      const f = e.target.closest('[data-xa-form="search"]');
+      if (!f) return;
+      e.preventDefault();
+      const inp = f.querySelector('input[name="q"]');
+      const q = inp ? String(inp.value || '').trim() : '';
+      if (!q) { S.searchQ = ''; S.searchRes = null; repaint(true); return; }
+      S.searchQ = q; S.searchKind = 'album'; S.searchRes = null; S.searchPage = 1; S.searchErr = '';
+      if (X.pushSearchHistory) X.pushSearchHistory(q);
+      doSearch(1, false);
+    });
+  }
+
+  /* 渲染入口：sub 为 #/audiobook/online 之后的路径段数组 */
+  function view(sub) {
+    sub = sub || [];
+    const page = pageOf(sub);
+    const h = String(location.hash || '');
+    if (h !== lastLayersHash) { lastLayersHash = h; closeLayers(); }
+    const wrap = document.createElement('div');
+    wrap.className = 'xa-view';
+    wrap.setAttribute('data-xa-page', page);
+    let html = '';
+    try {
+      if (!X) {
+        html = '<div class="xa-empty"><b>在线有声书模块未加载</b></div>';
+      } else if (page === 'home') {
+        html = viewHome();
+        ensureHome();
+      } else if (page === 'cat') {
+        const sid = sub[1] ? String(sub[1]) : '';
+        if (sid && sid !== String(S.catId)) {
+          S.catId = sid; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+        }
+        if (!S.cats && !S.catsErr) ensureCats();
+        html = viewCat(sub);
+        if (S.cats) setImmediateSafe(ensureCatPage);
+      } else if (page === 'rank') {
+        const rid = sub[1] ? String(sub[1]) : '';
+        const rc = rid !== '' ? (Number(rid) || 0) : 0;
+        if (rc !== Number(S.rankCat || 0)) { S.rankCat = rc; S.rank = null; S.rankErr = ''; S.rankLoading = false; }
+        html = viewRank(sub);
+        setImmediateSafe(ensureRankPage);
+      } else if (page === 'search') {
+        html = viewSearch(sub);
+        getStatus().then(function () {});
+      } else if (page === 'album') {
+        const aid = sub[1] ? String(sub[1]) : '';
+        if (!aid) { html = subHead('专辑详情') + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
+        else { html = viewAlbum(sub, aid); ensureAlbum(aid); }
+      } else if (page === 'me') {
+        const hadStatus = !!S.status;
+        html = viewMe(sub);
+        getStatus().then(function (st) {
+          if (!hadStatus && st) { repaint(true); return; }
+          if (st && st.loggedIn && !S.me.loaded && !S.me.loading) loadMe(false);
+          if (st && st.loggedIn) ensureContinue();
+        });
+      } else if (page === 'downloads') {
+        html = viewDownloads(sub);
+      } else {
+        html = viewHome();
+        ensureHome();
+      }
+    } catch (e) {
+      html = emptyHtml('refresh', '页面渲染失败', (e && e.message) || '请重试',
+        '<button type="button" class="xa-btn pri sm" data-xa="retry-home">重试</button>');
+    }
+    wrap.innerHTML = html;
+    S.lastPage = page;
+    bind(wrap, sub);
+    setTimeout(syncPlaying, 0);
+    return wrap;
+  }
+  let lastLayersHash = '';
+  function setImmediateSafe(fn) {
+    Promise.resolve().then(function () {
+      try { fn(); } catch (e) {}
+    });
+  }
+
+  /* 本地资源库视图里的频道头部（.xa-view-embed）不在 xmly view 的 wrap 里，这里全局代理它的少量按钮 */
+  function bindGlobal() {
+    document.addEventListener('click', function (e) {
+      const el = e.target.closest ? e.target.closest('[data-xa]') : null;
+      if (!el) return;
+      const embed = el.closest('.xa-view-embed');
+      if (!embed || el.closest('.xa-view:not(.xa-view-embed)')) return;
+      const act = el.getAttribute('data-xa');
+      if (act === 'lv1') {
+        hashTo(el.getAttribute('data-to') === 'local' ? '#/audiobook' : '#/audiobook/online');
+      } else if (act === 'tab') {
+        const to = el.getAttribute('data-to');
+        hashTo('#/audiobook/online' + (to ? '/' + to : ''));
+      } else if (act === 'open-search') {
+        hashTo('#/audiobook/online/search');
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      const order = ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot'];
+      for (let i = 0; i < order.length; i++) {
+        const el = document.getElementById(order[i]);
+        if (el) { removeEl(order[i]); if (order[i] === 'xaLoginRoot') S.login.modal = null; return; }
+      }
+    });
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) bindGlobal();
+
+  FM.xmlyUI = {
+    view: view,
+    channelHead: channelHead,
+    closeLayers: closeLayers,
+    showTabbar: showTabbar,
+    openLogin: openLoginModal,
+    openConfirm: openConfirm,
+    openSheetMenu: openSheetMenu,
+    resetData: resetXmlyData,
+    downloadsChanged: downloadsChanged,
+    _internals: {
+      S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
+      continueItems: continueItems, pageOf: pageOf, showTabbarFromHash: function (hash) {
+        const old = location.hash;
+        try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }
+      }
+    }
+  };
+})(window);

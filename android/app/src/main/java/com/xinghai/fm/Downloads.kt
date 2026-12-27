@@ -54,7 +54,10 @@ object Dl {
         val title: String,
         val ext: String,
         val size: Long,
-        val uid: String = ""
+        val uid: String = "",
+        /* 来源：空/本地库 = 本地库；"xmly" = 喜马拉雅在线（rel 形如 xmly:<trackId>） */
+        val src: String = "",
+        val quality: String = ""
     )
 
     private const val DIR = "downloads"
@@ -124,23 +127,12 @@ object Dl {
 
     private fun root(): File = File(appCtx!!.filesDir, DIR)
 
-    private fun fileFor(it: Item): File {
-        val dir = File(root(), safe(it.libId) + "/" + safe(it.album))
-        return File(dir, sha1(it.rel) + "." + it.ext.ifEmpty { "bin" })
-    }
+    private fun fileFor(it: Item): File =
+        DlPaths.fileAt(root(), it.libId, it.album, it.rel, it.ext, it.src)
 
-    private fun safe(v: String): String {
-        val s = v.replace(Regex("[^\\p{L}\\p{N}._-]"), "_").trim('_')
-        return if (s.isEmpty()) "x" else s.take(48)
-    }
+    private fun safe(v: String): String = DlPaths.safe(v)
 
-    private fun sha1(v: String): String {
-        val md = MessageDigest.getInstance("SHA-1")
-        val bytes = md.digest(v.toByteArray(Charsets.UTF_8))
-        val sb = StringBuilder()
-        for (b in bytes) sb.append(String.format("%02x", b))
-        return sb.toString()
-    }
+    private fun sha1(v: String): String = DlPaths.sha1(v)
 
     /* 当前登录用户：下载按用户隔离，换账号不串数据 */
     private fun currentUid(): String = try {
@@ -149,8 +141,9 @@ object Dl {
 
     private fun partOf(it: Item): File = File(fileFor(it).parentFile, fileFor(it).name + ".part")
 
-    /* 索引按「用户 + 相对路径」存，两个账号指向同一目录也不会互相顶掉 */
-    private fun keyOf(uid: String, rel: String): String = uid + "|" + rel
+    /* 索引按「用户 + 相对路径」存，两个账号指向同一目录也不会互相顶掉；
+       喜马拉雅在线任务用 xmly|uid|trackId，与本地库 rel 分开 */
+    private fun keyOf(uid: String, rel: String): String = DlPaths.keyOf(uid, rel)
 
     /* 进程被杀留下的 .part 没有续传价值，启动时清掉，免得白占空间 */
     private fun cleanParts() {
@@ -173,7 +166,8 @@ object Dl {
                 val o = arr.optJSONObject(i) ?: continue
                 val it = Item(
                     o.optString("libId"), o.optString("libName"), o.optString("album"),
-                    o.optString("rel"), o.optString("title"), o.optString("ext"), o.optLong("size")
+                    o.optString("rel"), o.optString("title"), o.optString("ext"), o.optLong("size"),
+                    src = o.optString("src"), quality = o.optString("quality")
                 )
                 if (it.rel.isEmpty()) continue
                 if (!fileFor(it).exists()) continue
@@ -191,7 +185,7 @@ object Dl {
                 arr.put(JSONObject()
                     .put("libId", it.libId).put("libName", it.libName).put("album", it.album)
                     .put("rel", it.rel).put("title", it.title).put("ext", it.ext).put("size", it.size)
-                    .put("uid", it.uid))
+                    .put("uid", it.uid).put("src", it.src).put("quality", it.quality))
             }
             val root = root()
             root.mkdirs()
@@ -316,6 +310,8 @@ object Dl {
                     .put("title", it.title)
                     .put("ext", it.ext)
                     .put("size", it.size)
+                    .put("src", it.src)
+                    .put("quality", it.quality)
                     .put("state", state)
                     .put("loaded", loaded)
                     .put("total", total)
@@ -428,7 +424,11 @@ object Dl {
         /* 带上 libId：服务端按 query 里的 libId 选库，不传就回退到「账户当前激活库」。
            同一账号多设备/多会话时，激活库可能已被切成别的库，不带 libId 会下错库的同名文件。 */
         val libQ = if (it.libId.isEmpty()) "" else "?libId=" + Uri.encode(it.libId)
-        val url = base + "/api/media/" + it.rel.split("/").joinToString("/") { Uri.encode(it) } + libQ
+        val url = if (it.src == DlPaths.XMLY || DlPaths.isXmlyRel(it.rel)) {
+            base + DlPaths.xmlyStreamPath(DlPaths.trackIdOf(it.rel), it.quality)
+        } else {
+            base + "/api/media/" + it.rel.split("/").joinToString("/") { Uri.encode(it) } + libQ
+        }
         val cookie = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (e: Exception) { "" }
         val token = try {
             c.getSharedPreferences("fm", Context.MODE_PRIVATE).getString("token", "").orEmpty()
@@ -485,7 +485,9 @@ object Dl {
             failed.remove(it.rel)
             states.remove(it.rel)
             /* 视频下完了顺手把字幕也带下来（离线播放用），失败不影响视频本身 */
-            httpWorkers.execute { runCatching { fetchSubs(base, it) } }
+            if (it.src != DlPaths.XMLY && !DlPaths.isXmlyRel(it.rel)) {
+                httpWorkers.execute { runCatching { fetchSubs(base, it) } }
+            }
         } catch (e: Exception) {
             val msg = e.message ?: ""
             if (cancelled.remove(it.rel)) {
@@ -814,8 +816,16 @@ object Dl {
             val key = try { URLDecoder.decode(path.substring((if (isSub) subPrefix else vidPrefix).length), "UTF-8") } catch (e: Exception) { "" }
             val sep = key.indexOf('|')
             if (sep <= 0) { writeStatus(out, 404, "not found"); return }
-            /* 只给当前登录用户放行，换账号后旧会话地址也拿不到别人下好的文件 */
-            if (key.substring(0, sep) != currentUid()) { writeStatus(out, 403, "forbidden"); return }
+            /* 只给当前登录用户放行，换账号后旧会话地址也拿不到别人下好的文件。
+               本地键 uid|rel；喜马拉雅键 xmly|uid|trackId，第二段是 uid */
+            val me0 = currentUid()
+            val okUid = if (key.startsWith(DlPaths.XMLY + "|")) {
+                val seg = key.split("|")
+                seg.size >= 3 && seg[1] == me0
+            } else {
+                key.substring(0, sep) == me0
+            }
+            if (!okUid) { writeStatus(out, 403, "forbidden"); return }
             var subName = ""
             val it: Item?
             if (isSub) {

@@ -64,6 +64,10 @@ const YT = require('./yt');
 const GEO = require('./geo');
 /* 在线音乐（网易云）：管理员扫码登录，Cookie 存 fm.db，全站用户共用 */
 const NETEASE = require('./netease');
+/* 喜马拉雅有声书：管理员登录，账号站点共享，凭据加密存 fm.db */
+const XMLY = require('./xmly');
+/* 喜马拉雅音频反代：CDN 白名单 / Range 透传 / 过期重签一次 / 大小与超时限制 */
+const XSTREAM = require('./xmly-stream');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -1499,7 +1503,7 @@ const server = http.createServer(async function (req, res) {
     viaCookie = !!ck;
     if (!sess) {
       /* 转码缓存也是媒体，用同一张 media 票据（<audio>/<video> 带不了 Authorization 头） */
-      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download')
+      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download' || p === '/api/xmly/stream')
         ? 'media'
         : (p.indexOf('/api/cover/') === 0 ? 'cover'
           : (p === '/api/alist/raw' ? 'alist'
@@ -2770,6 +2774,153 @@ const server = http.createServer(async function (req, res) {
     } catch (e) {
       console.warn('[online] ' + sub + ' 失败：' + (e && e.message));
       return send(res, (e && e.status) || 502, (e && e.message) || '网易云接口失败', { 'content-type': 'text/plain; charset=utf-8' });
+    }
+  }
+
+  /* ── 喜马拉雅有声书（/api/xmly/<name>）：逆向移动端协议，凭据只在服务端使用 ──
+     读接口所有已登录用户可用；登录/导入/退出仅管理员。写接口走 writeAllowed 限流。
+     错误回纯文本中文，并带 x-xmly-code 头（前端按 code 区分冷却/凭据失效等）。 */
+  if (p.indexOf('/api/xmly/') === 0) {
+    const sub = p.slice('/api/xmly/'.length);
+    const xstore = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (e) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (e) {} }
+    };
+    const xopts = {
+      secret: DB.secret(db),
+      fetchImpl: fetch,
+      skipCache: u.searchParams.get('refresh') === '1'
+    };
+    const textH = { 'content-type': 'text/plain; charset=utf-8' };
+    const xadmin = function (msg) {
+      if (!me || me.role !== 'admin') { send(res, 403, msg, textH); return false; }
+      return true;
+    };
+    const readJson = async function (max) {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > (max || 65536)) { const er = new Error('请求体过大'); er.status = 413; throw er; }
+      }
+      if (!body) return {};
+      try {
+        const j = JSON.parse(body);
+        return j && typeof j === 'object' ? j : {};
+      } catch (e) { const er = new Error('请求格式错误'); er.status = 400; throw er; }
+    };
+    try {
+      const qp = function (k, d) {
+        const v = u.searchParams.get(k);
+        return v == null || v === '' ? (d == null ? '' : d) : v;
+      };
+      if (sub === 'stream') {
+        if (req.method !== 'GET') return send(res, 405, 'method not allowed', textH);
+        const out = await XSTREAM.openStream({
+          trackId: qp('trackId') || qp('id'),
+          quality: String(qp('quality', 'auto')),
+          range: req.headers.range || '',
+          fetchImpl: fetch,
+          resolve: function (trackId, quality) {
+            return XMLY.resolveStreamUrl(xstore, { trackId: trackId, quality: quality }, xopts);
+          }
+        });
+        if (out.error) return send(res, out.status || 502, out.error, textH);
+        res.writeHead(out.status, out.headers);
+        const stream = out.stream;
+        stream.on('error', function () { try { res.destroy(); } catch (e) {} });
+        res.on('close', function () { try { stream.destroy(); } catch (e) {} });
+        stream.pipe(res);
+        return;
+      }
+      if (sub === 'download-info') {
+        return json(res, await XMLY.downloadInfo(xstore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, xopts));
+      }
+      if (sub === 'status') return json(res, XMLY.status(xstore, xopts));
+      if (sub === 'login/config') return json(res, XMLY.loginConfig());
+      if (sub === 'home') return json(res, await XMLY.home(xstore, xopts));
+      if (sub === 'categories') return json(res, await XMLY.categories(xstore, xopts));
+      if (sub === 'catalogue') {
+        return json(res, await XMLY.catalogue(xstore, {
+          categoryId: qp('categoryId'), sort: qp('sort', 1), page: qp('page', 1), pageSize: qp('pageSize', 20)
+        }, xopts));
+      }
+      if (sub === 'ranking') return json(res, await XMLY.ranking(xstore, { categoryId: qp('categoryId', 0) }, xopts));
+      if (sub === 'search') {
+        return json(res, await XMLY.search(xstore, {
+          q: qp('q') || qp('kw'), kind: qp('kind') || qp('type', 'all'), page: qp('page', 1), pageSize: qp('pageSize', 20)
+        }, xopts));
+      }
+      if (sub === 'hotwords') return json(res, await XMLY.hotwords(xstore, xopts));
+      if (sub === 'album') return json(res, await XMLY.album(xstore, { albumId: qp('albumId') }, xopts));
+      if (sub === 'albumTracks') {
+        const ascRaw = u.searchParams.get('asc');
+        return json(res, await XMLY.albumTracks(xstore, {
+          albumId: qp('albumId'), page: qp('page', 1), pageSize: qp('pageSize', 50),
+          asc: ascRaw == null || ascRaw === '' ? undefined : !(ascRaw === '0' || ascRaw === 'false')
+        }, xopts));
+      }
+      if (sub === 'track') return json(res, await XMLY.track(xstore, { trackId: qp('trackId') || qp('id') }, xopts));
+      if (sub === 'url') return json(res, await XMLY.url(xstore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, xopts));
+      if (sub === 'related') return json(res, await XMLY.related(xstore, { albumId: qp('albumId') }, xopts));
+      if (sub === 'profile') return json(res, await XMLY.profile(xstore, xopts));
+      if (sub === 'subscriptions') return json(res, await XMLY.subscriptions(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 30) }, xopts));
+      if (sub === 'likes') return json(res, await XMLY.likes(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 30) }, xopts));
+      if (sub === 'history') return json(res, await XMLY.history(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 20) }, xopts));
+      if (sub === 'progress') {
+        if (req.method === 'GET') return json(res, { items: DB.userProgressMap(db, uid, DB.libRootKey('xmly')) });
+        if (req.method !== 'POST') return send(res, 405, 'GET/POST only', textH);
+        if (!writeAllowed(ip, 10, 'xmly-progress')) return send(res, 429, '写得太频繁，请稍后再试', textH);
+        const rec = await readJson(65536);
+        const patch = {};
+        if (rec.items && typeof rec.items === 'object') {
+          Object.keys(rec.items).slice(0, 200).forEach(function (id) {
+            const b = rec.items[id];
+            if (b && typeof b === 'object' && /^xmly:[0-9]+$/.test(id)) {
+              patch[id] = { p: Number(b.p) || 0, d: Number(b.d) || 0, done: !!b.done, t: Number(b.t) || Date.now() };
+            }
+          });
+        } else if (rec.id) {
+          const tid = String(rec.id);
+          if (!/^xmly:[0-9]+$/.test(tid)) return send(res, 400, '声音 id 不合法', textH);
+          const p2 = Number(rec.p);
+          if (!isFinite(p2) || p2 < 0) return send(res, 400, 'bad progress', textH);
+          patch[tid] = { p: p2, d: Number(rec.d) || 0, done: !!rec.done, t: Number(rec.t) || Date.now() };
+        }
+        if (!Object.keys(patch).length) return json(res, { ok: true, count: 0 });
+        const n = DB.userProgressWrite(db, uid, DB.libRootKey('xmly'), patch);
+        return json(res, { ok: true, count: n });
+      }
+      if (req.method === 'POST') {
+        if (!writeAllowed(ip, 10, 'xmly')) return send(res, 429, '写得太频繁，请稍后再试', textH);
+        const body = await readJson(65536);
+        if (sub === 'login/sms') {
+          if (!xadmin('只有管理员可以登录喜马拉雅')) return;
+          return json(res, await XMLY.loginSms(xstore, { mobile: body.mobile, captcha: body.captcha }, xopts));
+        }
+        if (sub === 'login/verify') {
+          if (!xadmin('只有管理员可以登录喜马拉雅')) return;
+          return json(res, await XMLY.loginVerify(xstore, { challengeId: body.challengeId, code: body.code }, xopts));
+        }
+        if (sub === 'login/import') {
+          if (!xadmin('只有管理员可以登录喜马拉雅')) return;
+          return json(res, await XMLY.importCred(xstore, { credential: body.credential, deviceId: body.deviceId }, xopts));
+        }
+        if (sub === 'logout') {
+          if (!xadmin('只有管理员可以退出喜马拉雅')) return;
+          return json(res, await XMLY.logout(xstore, xopts));
+        }
+        if (sub === 'subscribe') return json(res, await XMLY.subscribe(xstore, { albumId: body.albumId, on: body.on }, xopts));
+        if (sub === 'like') return json(res, await XMLY.like(xstore, { trackId: body.trackId, albumId: body.albumId, on: body.on }, xopts));
+        if (sub === 'history/sync') return json(res, await XMLY.historySync(xstore, body, xopts));
+        return send(res, 404, 'not found', textH);
+      }
+      return send(res, 404, 'not found', textH);
+    } catch (e) {
+      console.warn('[xmly] ' + sub + ' 失败：' + (e && e.message));
+      const headers = { 'content-type': 'text/plain; charset=utf-8' };
+      if (e && e.code) headers['x-xmly-code'] = String(e.code);
+      if (e && e.retryAfterMs) headers['retry-after'] = String(Math.ceil(e.retryAfterMs / 1000));
+      return send(res, (e && e.status) || 502, (e && e.message) || '喜马拉雅接口失败', headers);
     }
   }
 

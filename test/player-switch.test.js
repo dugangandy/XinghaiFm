@@ -47,6 +47,12 @@ function makeEnv() {
       load() {
         const url = this.src;
         if (!url) return;
+        if (this.__failUrls && this.__failUrls[url]) {
+          this.readyState = 0;
+          this.error = { code: 2 };
+          Promise.resolve().then(() => { if (this.src === url) this.emit('error', { type: 'error' }); });
+          return;
+        }
         this.readyState = 0;
         this.error = null;
         this.paused = true;
@@ -89,6 +95,10 @@ function makeEnv() {
   const srcCalls = [];
   const onlineCalls = [];
   let songUrlHandler = function () { return Promise.resolve({ url: 'http://cdn/x.mp3' }); };
+  const xmlyCalls = [];
+  let xmlyUrlHandler = function (tid) {
+    return Promise.resolve({ url: 'https://cdn.xmcdn.com/' + tid + '.m4a', quality: 'm4a_64' });
+  };
 
   const FM = {
     util: {
@@ -125,6 +135,16 @@ function makeEnv() {
         onlineCalls.push({ mid, opts });
         return Promise.resolve().then(() => songUrlHandler(mid, opts));
       }
+    },
+    xmly: {
+      quality: () => 'auto',
+      songUrl(tid, opts) {
+        xmlyCalls.push({ tid, opts });
+        return Promise.resolve().then(() => xmlyUrlHandler(tid, opts));
+      },
+      progressOf() { return null; },
+      saveProgress() {},
+      historySync() { return Promise.resolve({ ok: true }); }
     }
   };
 
@@ -178,9 +198,10 @@ function makeEnv() {
 
   return {
     FM, P: FM.player, events, progress, appState, audioEl, videoEl,
-    srcCalls, onlineCalls,
+    srcCalls, onlineCalls, xmlyCalls,
     setSrcHandler(fn) { srcHandler = fn; },
     setSongUrlHandler(fn) { songUrlHandler = fn; },
+    setXmlyUrlHandler(fn) { xmlyUrlHandler = fn; },
     resetEvents() { events.length = 0; },
     tracks: { A, B, C, X }
   };
@@ -485,4 +506,84 @@ test('下一首播放：传入列表里的重复 id 与无 id 项被去重 / 丢
   const added2 = P.playNext([tracks.X, tracks.X, noId, tracks.B]);
   assert.deepEqual(added2.map(t => t.id), ['X'], '非空队列：入参重复的 X 只插一次，无 id 丢弃，已在队列的 B 跳过');
   assert.deepEqual(P.queue.map(t => t.id), ['A', 'X', 'B']);
+});
+
+test('有声书：按需取签名直链播放，并预取下一章', async () => {
+  const env = makeEnv();
+  const { P } = env;
+  const X1 = { id: 'xmly:1001', trackId: '1001', kind: 'audio', xmly: true, title: '第一章', duration: 120 };
+  const X2 = { id: 'xmly:1002', trackId: '1002', kind: 'audio', xmly: true, title: '第二章', duration: 130 };
+  P.setQueue([X1, X2], 0, { autoplay: true });
+  await tick(60);
+  assert.equal(P.current.id, 'xmly:1001');
+  assert.equal(env.audioEl.src, 'https://cdn.xmcdn.com/1001.m4a');
+  assert.equal(P.playing, true);
+  assert.equal(X1.directUrl, 'https://cdn.xmcdn.com/1001.m4a', '直链缓存在曲目上');
+  assert.equal(X1.quality, 'm4a_64');
+  assert.ok(env.xmlyCalls.some(c => c.tid === '1001'));
+  assert.ok(env.xmlyCalls.some(c => c.tid === '1002'), '起播后应预取下一章直链');
+  assert.equal(X2.directUrl, 'https://cdn.xmcdn.com/1002.m4a');
+  const before = env.xmlyCalls.filter(c => c.tid === '1002').length;
+  P.next();
+  await tick(40);
+  assert.equal(P.current.id, 'xmly:1002');
+  assert.equal(env.audioEl.src, 'https://cdn.xmcdn.com/1002.m4a');
+  assert.equal(env.xmlyCalls.filter(c => c.tid === '1002').length, before, '已预取的下一章不再重复取链');
+});
+
+test('有声书取链失败：旧曲目保持，报 xmly 错误并收 loading', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.setQueue([tracks.A], 0, { autoplay: true });
+  await tick(40);
+  const X1 = { id: 'xmly:1001', trackId: '1001', kind: 'audio', xmly: true, title: '第一章', duration: 120 };
+  env.setXmlyUrlHandler(() => Promise.reject(new Error('该声音暂无可用音频')));
+  env.resetEvents();
+  P.setQueue([tracks.A, X1], 1, { autoplay: true });
+  await tick(40);
+  assert.equal(P.current.id, 'A', '取链失败仍是旧曲目');
+  assert.equal(env.audioEl.src, '/src/a.mp3', '旧源没被清掉');
+  assert.equal(P.playing, true, '旧曲目继续播放');
+  assert.ok(!env.events.some(e => e.name === 'track' && e.id === 'xmly:1001'));
+  const errEv = env.events.find(e => e.name === 'error');
+  assert.ok(errEv, '要报错');
+  assert.equal(errEv.code, 'xmly');
+  assert.equal(errEv.message, '该声音暂无可用音频');
+  const loads = env.events.filter(e => e.name === 'loading');
+  assert.equal(loads[loads.length - 1].on, false, 'loading 要收掉');
+});
+
+test('有声书直链加载失败（403/过期）：丢弃直链重取一次后恢复', async () => {
+  const env = makeEnv();
+  const { P } = env;
+  const X1 = { id: 'xmly:1001', trackId: '1001', kind: 'audio', xmly: true, title: '第一章', duration: 120 };
+  let n = 0;
+  env.setXmlyUrlHandler(() => {
+    n++;
+    return Promise.resolve({ url: n === 1 ? 'https://cdn/bad.m4a' : 'https://cdn/good.m4a', quality: 'm4a_64' });
+  });
+  env.audioEl.__failUrls = { 'https://cdn/bad.m4a': true };
+  P.setQueue([X1], 0, { autoplay: true });
+  await tick(80);
+  assert.equal(n, 2, '媒体错误后应重取一次直链');
+  assert.equal(env.audioEl.src, 'https://cdn/good.m4a');
+  assert.equal(P.playing, true);
+  assert.equal(X1.directUrl, 'https://cdn/good.m4a');
+  assert.ok(!env.events.some(e => e.name === 'error' && e.code === 'xmly'));
+});
+
+test('有声书直链重取后仍失败：给出中文提示并停播', async () => {
+  const env = makeEnv();
+  const { P } = env;
+  const X1 = { id: 'xmly:1001', trackId: '1001', kind: 'audio', xmly: true, title: '第一章', duration: 120 };
+  let n = 0;
+  env.setXmlyUrlHandler(() => { n++; return Promise.resolve({ url: 'https://cdn/bad.m4a', quality: 'm4a_64' }); });
+  env.audioEl.__failUrls = { 'https://cdn/bad.m4a': true };
+  P.setQueue([X1], 0, { autoplay: true });
+  await tick(100);
+  assert.equal(n, 2, '只重取一次，不无限重试');
+  const errEv = env.events.find(e => e.name === 'error' && e.code === 'xmly');
+  assert.ok(errEv, '应报 xmly 错误');
+  assert.equal(errEv.message, '有声书加载失败，可能直链已过期，请稍后重试');
+  assert.equal(P.playing, false);
 });

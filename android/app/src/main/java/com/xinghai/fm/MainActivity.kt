@@ -1433,6 +1433,49 @@ class MainActivity : Activity() {
             runOnUiThread { DownloadQueue.enqueue(this@MainActivity, batch) }
         }
 
+        /* 网页点有声书章节「下载」：传 [{trackId,albumId,quality,title,ext,size}]（或单个对象），
+           落到 Dl 的 xmly 任务：键 xmly|uid|trackId，文件 downloads/xmly/<albumId>/<trackId>.<ext>，
+           经同源 /api/xmly/stream?trackId=&quality= 带会话凭据下载（自动享受 Range 续传/断 WIFI 暂停） */
+        @JavascriptInterface
+        fun downloadXmly(json: String?) {
+            if (json.isNullOrBlank()) return
+            val arr = runCatching { JSONArray(json) }.getOrNull()
+                ?: runCatching { JSONObject(json) }.getOrNull()?.let { JSONArray().put(it) }
+                ?: return
+            val batch = ArrayList<Dl.Item>()
+            for (k in 0 until arr.length()) {
+                val o = arr.optJSONObject(k) ?: continue
+                val tid = o.optString("trackId").ifEmpty { o.optString("id") }.trim()
+                if (!DlPaths.isTrackId(tid)) continue
+                val ext = o.optString("ext").ifEmpty {
+                    val nm = o.optString("name")
+                    val dot = nm.lastIndexOf('.')
+                    if (dot > 0) nm.substring(dot + 1).lowercase() else ""
+                }.ifEmpty { "m4a" }
+                val title = o.optString("title").ifEmpty {
+                    val nm = o.optString("name")
+                    val dot = nm.lastIndexOf('.')
+                    if (dot > 0) nm.substring(0, dot) else nm
+                }.ifEmpty { "声音 " + tid }
+                val album = o.optString("albumId").ifEmpty { o.optString("album") }.ifEmpty { "0" }
+                batch.add(
+                    Dl.Item(
+                        libId = DlPaths.XMLY,
+                        libName = DlPaths.XMLY_LIB_NAME,
+                        album = album,
+                        rel = DlPaths.xmlyRel(tid),
+                        title = title,
+                        ext = ext,
+                        size = o.optLong("size"),
+                        src = DlPaths.XMLY,
+                        quality = o.optString("quality")
+                    )
+                )
+            }
+            if (batch.isEmpty()) return
+            runOnUiThread { DownloadQueue.enqueue(this@MainActivity, batch) }
+        }
+
         /* 网页点在线歌曲「下载」：WebView 没有下载监听器，a[download] 不会落盘；
            改由系统 DownloadManager 存到「下载/星海FM」（Android 10 以下退到应用专属下载目录） */
         @JavascriptInterface
@@ -1508,7 +1551,7 @@ class MainActivity : Activity() {
         fun freeSpace(): Long =
             runCatching { StatFs(filesDir.absolutePath).availableBytes }.getOrDefault(0L)
 
-        /* 已下载清单：[{rel,libId,album,title,ext,size}]，网页据此画下载管理页和已下载标记 */
+        /* 已下载清单：[{rel,libId,album,title,ext,size,src,quality,state,loaded,total}]，网页据此画下载管理页和已下载标记 */
         @JavascriptInterface
         fun downloads(): String = runCatching {
             Dl.init(this@MainActivity)

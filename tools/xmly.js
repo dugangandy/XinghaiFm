@@ -1,0 +1,1656 @@
+'use strict';
+/* ── xmly.js · 喜马拉雅有声书后端模块 ─────────────────────────────────────
+ *
+ * 按 XMPlus 逆向的移动端协议在 Node 重新实现（不复制其 AGPL Dart 源码）：
+ *   - 传输层：origin 白名单、Accept/UA/Cookie、x-tk 签名、不跟随重定向、2MiB 响应上限、
+ *     25s 超时、429 按 origin 冷却、只读退避重试（1/2/4/8/16s，最多 4 次）、写不重放；
+ *   - 登录：passport mobile/nonce → sms/v3/send（极验五字段 + RSA 手机号）→ sms/v2/verify →
+ *     login/quick/v2；挑战 600s、最多 5 次、同号 180s 冷却、lot 600s 防重放；
+ *   - 凭据：AES-256-GCM（DB.secret 派生）存 settings['online:xmly:auth']；
+ *   - 内容门面与个人数据：推荐/分类/榜单/搜索/专辑/章节/单曲/播放地址/相关推荐、
+ *     订阅/收藏/历史/进度；进程内 TTL 缓存（URL、登录态、个人数据永不缓存）。
+ *
+ * 所有函数接受 store={get,set}，opts 可注入 fetchImpl/now/sleep/secret/timeoutMs。
+ */
+
+const crypto = require('node:crypto');
+const XC = require('./xmly-crypto');
+
+const ORIGINS = {
+  mobile: 'https://mobile.ximalaya.com',
+  cachedAlbum: 'https://mobwsa.ximalaya.com',
+  search: 'https://www.ximalaya.com',
+  pc: 'https://pc.ximalaya.com',
+  hotWords: 'https://search.ximalaya.com',
+  collector: 'https://xdcs-collector.ximalaya.com',
+  welfare: 'https://m.ximalaya.com',
+  paid: 'https://mpaywsa.ximalaya.com',
+  passport: 'https://passport.ximalaya.com'
+};
+const UA_MOBILE = 'ting_3.4.10.3(Android,30)';
+const UA_LOGIN = 'ting_9.5.1(M2102J2SC,Android31)';
+const KEY_AUTH = 'online:xmly:auth';
+const KEY_ENABLED = 'online:xmly:enabled';
+const MAX_RESPONSE = 2 * 1024 * 1024;
+const MAX_LOGIN_RESPONSE = 512 * 1024;
+const TIMEOUT_MS = 25000;
+const MAX_RETRIES = 4;
+const QUALITIES = ['m4a_128', 'm4a_64', 'mp3_64', 'mp3_32', 'm4a_24'];
+const HISTORY_MATERIAL = '23627d1451047b8d257a96af5db359538f081d651df75b4aa169508547208159';
+const SMS_COOLDOWN_MS = 180 * 1000;
+const LOT_WINDOW_MS = 600 * 1000;
+const CHALLENGE_TTL_MS = 600 * 1000;
+const MAX_VERIFY_ATTEMPTS = 5;
+const ALBUM_PAGE_MAX = 200;
+const MAX_PAGE = 10000;
+const TTL = { home: 5 * 60 * 1000, search: 2 * 60 * 1000, album: 10 * 60 * 1000, category: 30 * 60 * 1000, rank: 10 * 60 * 1000 };
+
+/* ── 运行状态（进程内）── */
+const cooldowns = new Map();   /* originKey → untilMs */
+const caches = new Map();      /* name\x00key → {exp, value} */
+const CACHE_MAX = 240;
+const pending = new Map();     /* challengeId → 挑战状态 */
+const smsCooldown = new Map(); /* phoneHash → untilMs */
+const usedLots = new Map();    /* lotHash → untilMs */
+const expiredAccounts = new Set(); /* 凭据指纹：401 后标记失效，重新保存时清除 */
+
+function resetState() {
+  cooldowns.clear();
+  caches.clear();
+  pending.clear();
+  smsCooldown.clear();
+  usedLots.clear();
+  expiredAccounts.clear();
+}
+
+/* ── 错误 ── */
+function makeErr(code, message, status, extra) {
+  const e = new Error(message || '喜马拉雅接口失败');
+  e.code = code || 'xmly';
+  e.status = status || 502;
+  if (extra && typeof extra === 'object') {
+    Object.keys(extra).forEach(function (k) { if (k !== 'code' && k !== 'status') e[k] = extra[k]; });
+  }
+  return e;
+}
+function retryableErr(e, ms) {
+  e.retryable = true;
+  if (ms != null) e.retryAfterMs = Math.max(0, Math.round(ms));
+  return e;
+}
+
+function envOf(opts) {
+  const o = opts || {};
+  return {
+    fetchImpl: o.fetchImpl || (typeof fetch === 'function' ? fetch : null),
+    now: o.now || Date.now,
+    sleep: o.sleep || function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); },
+    secret: o.secret != null ? String(o.secret) : '',
+    timeoutMs: o.timeoutMs || TIMEOUT_MS
+  };
+}
+
+/* ── 凭据加密存储（与 tools/alist.js 的 cred 格式一致，AES-256-GCM）── */
+function cipherKey(secret) {
+  return crypto.createHash('sha256').update(String(secret || ''), 'utf8').digest();
+}
+function encryptCred(secret, obj) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', cipherKey(secret), iv);
+  const data = Buffer.concat([c.update(JSON.stringify(obj || {}), 'utf8'), c.final()]);
+  return JSON.stringify({ v: 1, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') });
+}
+function decryptCred(secret, text) {
+  try {
+    const j = JSON.parse(String(text || ''));
+    if (j.v !== 1) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', cipherKey(secret), Buffer.from(j.iv, 'base64'));
+    d.setAuthTag(Buffer.from(j.tag, 'base64'));
+    return JSON.parse(Buffer.concat([d.update(Buffer.from(j.data, 'base64')), d.final()]).toString('utf8'));
+  } catch (e) { return null; }
+}
+
+function credKeyOf(creds) {
+  try {
+    const t = XC.tokenOf(creds);
+    return crypto.createHash('sha256').update(t.uid + '|' + t.token + '|' + t.deviceId, 'utf8').digest('hex');
+  } catch (e) { return ''; }
+}
+
+function saveCred(store, creds, env) {
+  const t = XC.tokenOf(creds);
+  const obj = {
+    uid: t.uid,
+    token: t.token.slice(t.uid.length + 1),
+    deviceId: t.deviceId,
+    nickname: String((creds && creds.nickname) || ''),
+    avatar: String((creds && creds.avatar) || ''),
+    vip: !!(creds && creds.vip),
+    updatedAt: env.now()
+  };
+  store.set(KEY_AUTH, encryptCred(env.secret, obj));
+  expiredAccounts.delete(credKeyOf({ uid: obj.uid, token: obj.token, deviceId: obj.deviceId }));
+  return obj;
+}
+
+function readCreds(store, env) {
+  let raw = '';
+  try { raw = store.get(KEY_AUTH, ''); } catch (e) { raw = ''; }
+  if (!raw) return null;
+  const j = decryptCred(env.secret, raw);
+  if (!j || !j.uid || !j.token || !j.deviceId) return null;
+  try {
+    const t = XC.tokenOf({ uid: j.uid, token: j.token, deviceId: j.deviceId });
+    if (expiredAccounts.has(credKeyOf({ uid: t.uid, token: j.token, deviceId: t.deviceId }))) return null;
+    return { uid: t.uid, token: j.token, deviceId: t.deviceId, nickname: j.nickname || '', avatar: j.avatar || '', vip: !!j.vip, updatedAt: j.updatedAt || 0 };
+  } catch (e) { return null; }
+}
+
+/* ── 端点白名单（方法 + 路径）── */
+const RX = {
+  track: /^\/mobile\/track\/[1-9][0-9]{0,18}$/,
+  homePage: /^\/fmobile-user\/homePage\/ts-[0-9]+$/,
+  albumRec: /^\/fmobile-album\/album\/rec\/detail\/ts-[0-9]+$/,
+  similar: /^\/album-mobile\/album\/similar\/querySimilarAlbumList\/ts-[0-9]+$/,
+  subPages: /^\/lite-mobile\/index\/v1\/(?:subPages|modules)\/[0-9]+$/,
+  subRank: /^\/fsubscribe-web\/subscribe\/comprehensive\/rank\/[0-9]+$/,
+  playpage: /^\/fmobile-track\/fmobile\/track\/playpage\/[1-9][0-9]{0,18}\/ts-[0-9]+$/,
+  anchorTracks: /^\/m-revision\/common\/anchor\/queryAnchorTracksByPage$/
+};
+const MOBILE_GET = new Set([
+  '/mobile/v1/album/info', '/mobile/v1/album/track/v2', '/mobile-album/album/plant/detail',
+  '/lite-mobile/like/v1/user-likes', '/mobile-album/album/plant/grass/ts-0'
+]);
+const MOBILE_POST = new Set([
+  '/fmobile-track/fmobile/track/v2/baseInfo', '/lite-mobile/audi/func/v1/config',
+  '/lite-mobile/audi/func/v1/report', '/favourite-business/favorite/track',
+  '/lite-mobile/like/v1/like', '/lite-mobile/like/v1/dislike',
+  '/subscribe/album/subscribe/delete', '/subscribe/album-subscribe/and/ask-anchor-info'
+]);
+const SEARCH_GET = new Set([
+  '/revision/search', '/revision/track/simple', '/revision/user/basic',
+  '/revision/album/v1/simple', '/revision/category/v2/allCategory',
+  '/revision/category/v2/albums', '/revision/rank/v3/cluster', '/revision/rank/v3/element'
+]);
+const PC_GET = new Set([
+  '/simple-revision-for-pc/user/basic', '/simple-revision-for-pc/user/pub', '/simple-revision-for-pc/user/track',
+  '/simple-revision-for-pc/metadata/v2/group/all', '/simple-revision-for-pc/metadata/v2/group/channels',
+  '/simple-revision-for-pc/metadata/v2/channel/info', '/simple-revision-for-pc/metadata/v2/channel/albums',
+  '/simple-revision-for-pc/rank/v4/rankTabs', '/simple-revision-for-pc/rank/v4/element',
+  '/simple-revision-for-pc/play/v1/show'
+]);
+
+function isAllowed(originKey, method, path) {
+  if (typeof path !== 'string' || path.charAt(0) !== '/' || path.indexOf('//') >= 0) return false;
+  if (originKey === 'mobile') {
+    if (method === 'GET') return MOBILE_GET.has(path) || RX.track.test(path) || RX.homePage.test(path) ||
+      RX.albumRec.test(path) || RX.similar.test(path) || RX.subPages.test(path) || RX.subRank.test(path) ||
+      RX.playpage.test(path);
+    if (method === 'POST') return MOBILE_POST.has(path);
+    return false;
+  }
+  if (originKey === 'cachedAlbum') return method === 'GET' && path === '/nyx/v1/history/query/android';
+  if (originKey === 'collector') return method === 'POST' && path === '/nyx/v1/history/merge/android';
+  if (originKey === 'search') return method === 'GET' && SEARCH_GET.has(path);
+  if (originKey === 'pc') return method === 'GET' && PC_GET.has(path);
+  if (originKey === 'hotWords') return (method === 'GET' && path === '/hotWordBillboard/list/2.0') ||
+    (method === 'POST' && path === '/front-vertical');
+  if (originKey === 'welfare') return method === 'GET' && path === '/m-revision/common/anchor/queryAnchorTracksByPage';
+  return false;
+}
+function isSignedAllowed(originKey, method, path) {
+  return (method === 'POST' && originKey === 'mobile' && (path === '/fmobile-track/fmobile/track/v2/baseInfo' || path === '/fans/follow')) ||
+    RX.playpage.test(path) || /^\/mobile-album\/album\/plant\/grass\/ts-[0-9]+$/.test(path);
+}
+function isPublicRead(originKey, method, path) {
+  if (method !== 'GET' || originKey !== 'mobile') return false;
+  return path === '/mobile/v1/album/track/v2' || path === '/mobile/v1/album/info' || RX.track.test(path) ||
+    RX.subPages.test(path) || RX.similar.test(path) || RX.homePage.test(path) || RX.albumRec.test(path);
+}
+function isReadOnlyRequest(originKey, method, path) {
+  if (method === 'GET') return true;
+  return originKey === 'mobile' && method === 'POST' &&
+    (path === '/fmobile-track/fmobile/track/v2/baseInfo' || path === '/lite-mobile/audi/func/v1/config');
+}
+
+/* ── 缓存 ── */
+function cacheGet(nowMs, name, key) {
+  const k = name + '\x00' + key;
+  const e = caches.get(k);
+  if (!e) return null;
+  if (e.exp <= nowMs) { caches.delete(k); return null; }
+  return e.value;
+}
+function cacheSet(nowMs, name, key, ttl, value) {
+  caches.set(name + '\x00' + key, { exp: nowMs + ttl, value: value });
+  while (caches.size > CACHE_MAX) {
+    const first = caches.keys().next().value;
+    caches.delete(first);
+  }
+  return value;
+}
+async function cached(env, name, key, ttl, skip, fn) {
+  if (!skip) {
+    const hit = cacheGet(env.now(), name, key);
+    if (hit !== null) return hit;
+  }
+  const val = await fn();
+  if (!skip) cacheSet(env.now(), name, key, ttl, val);
+  return val;
+}
+
+/* ── 传输：单次请求 ── */
+function buildUrl(origin, path, query) {
+  const u = new URL(origin + path);
+  if (query && typeof query === 'object') {
+    Object.keys(query).forEach(function (k) {
+      const v = query[k];
+      if (v == null || v === '') return;
+      u.searchParams.set(k, String(v));
+    });
+  }
+  return u.toString();
+}
+
+async function readCapped(res, max) {
+  let buf;
+  if (res && res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const r = await reader.read();
+      if (r.done) break;
+      const v = r.value;
+      const b = Buffer.isBuffer(v) ? v : Buffer.from(v);
+      total += b.length;
+      if (total > max) {
+        try { await reader.cancel(); } catch (e) {}
+        throw makeErr('response_too_large', '响应超过 ' + Math.round(max / 1024 / 1024) + ' MiB 上限', 502);
+      }
+      chunks.push(b);
+    }
+    buf = Buffer.concat(chunks);
+  } else if (res && typeof res.arrayBuffer === 'function') {
+    buf = Buffer.from(await res.arrayBuffer());
+  } else if (res && typeof res.text === 'function') {
+    buf = Buffer.from(await res.text(), 'utf8');
+  } else if (res && typeof res.json === 'function') {
+    buf = Buffer.from(JSON.stringify(await res.json()), 'utf8');
+  } else {
+    buf = Buffer.alloc(0);
+  }
+  if (buf.length > max) throw makeErr('response_too_large', '响应超过 ' + Math.round(max / 1024 / 1024) + ' MiB 上限', 502);
+  return buf;
+}
+
+function headerOf(res, name) {
+  try {
+    if (res && res.headers && typeof res.headers.get === 'function') return res.headers.get(name) || '';
+    if (res && res.headers && res.headers[name.toLowerCase()] != null) return String(res.headers[name.toLowerCase()]);
+  } catch (e) {}
+  return '';
+}
+function parseRetryAfterMs(v) {
+  if (!v) return 0;
+  const n = Number(v);
+  if (Number.isFinite(n) && n > 0) return n * 1000;
+  const t = Date.parse(v);
+  if (Number.isFinite(t)) return Math.max(0, t - Date.now());
+  return 0;
+}
+
+function setCooldown(originKey, ms, nowMs) {
+  const until = nowMs + Math.max(1000, ms || 30000);
+  const prev = cooldowns.get(originKey) || 0;
+  if (until > prev) cooldowns.set(originKey, until);
+  return until - nowMs;
+}
+
+async function fetchWithTimeout(env, url, init) {
+  if (!env.fetchImpl) throw makeErr('network', '网络模块不可用', 502);
+  let timer = null;
+  const timeout = new Promise(function (_, rej) {
+    timer = setTimeout(function () { rej(retryableErr(makeErr('timeout', '请求失败或超时', 504))); }, env.timeoutMs);
+  });
+  const run = Promise.resolve().then(function () { return env.fetchImpl(url, init); }).catch(function (e) {
+    if (e && e.retryable) throw e;
+    throw retryableErr(makeErr('network', '请求失败或超时', 502));
+  });
+  try {
+    return await Promise.race([run, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function attempt(store, method, originKey, path, p, env, authenticated, creds) {
+  const origin = ORIGINS[originKey];
+  if (p.signed && !creds) throw makeErr('login_required', '登录后使用该功能', 401);
+  const headers = {
+    'Accept': originKey === 'collector' ? '*/*' : 'application/json',
+    'User-Agent': UA_MOBILE
+  };
+  if (authenticated && creds) {
+    headers['Cookie'] = XC.cookieHeader(creds);
+    if (originKey === 'search') {
+      headers['Origin'] = ORIGINS.search;
+      headers['Referer'] = ORIGINS.search + '/';
+    }
+  }
+  if (p.signed) {
+    const attrs = RX.playpage.test(path) ? ('b=lite&s=play&u=' + creds.uid) : null;
+    headers['x-tk'] = XC.freshTicket(creds, attrs != null ? { attributes: attrs } : undefined);
+  }
+  const url = buildUrl(origin, path, p.query);
+  let body;
+  if (method !== 'GET' && p.data !== undefined) {
+    if (p.form) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      const usp = new URLSearchParams();
+      Object.keys(p.data || {}).forEach(function (k) {
+        const v = p.data[k];
+        if (v != null) usp.set(k, String(v));
+      });
+      body = usp.toString();
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(p.data);
+    }
+  }
+  const res = await fetchWithTimeout(env, url, {
+    method: method, headers: headers, body: body, redirect: 'manual'
+  });
+  const status = Number(res && res.status) || 0;
+  if (status === 429) {
+    const wait = setCooldown(originKey, parseRetryAfterMs(headerOf(res, 'retry-after')) || 30000, env.now());
+    throw retryableErr(makeErr('rate_limited', '请求过于频繁，请在 ' + Math.ceil(wait / 1000) + ' 秒后重试', 429, { retryAfterMs: wait }));
+  }
+  if (status === 401) {
+    if (authenticated && creds) expiredAccounts.add(credKeyOf(creds));
+    const e = makeErr(authenticated ? 'login_expired' : 'login_required', authenticated ? '登录信息已失效，请重新登录' : '请先登录喜马拉雅', 401);
+    if (authenticated && isPublicRead(originKey, method, path)) e.anonymousRetry = true;
+    throw e;
+  }
+  if (status === 403) throw makeErr('permission_denied', '本次请求被拒绝，请稍后重试', 403);
+  if (status >= 300 && status < 400) throw makeErr('rejected', '接口返回重定向（HTTP ' + status + '）', 502);
+  if (status >= 500 && status <= 599) throw retryableErr(makeErr('network', '喜马拉雅服务暂时不可用', 502));
+  if (status !== 200) throw makeErr(status >= 400 && status < 500 ? 'rejected' : 'protocol', '接口返回 HTTP ' + status, status >= 400 && status < 500 ? status : 502);
+
+  const cl = Number(headerOf(res, 'content-length'));
+  if (Number.isFinite(cl) && cl > MAX_RESPONSE) throw makeErr('response_too_large', '响应超过 2 MiB 上限', 502);
+  const buf = await readCapped(res, MAX_RESPONSE);
+  if (!buf.length) throw makeErr('invalid_json', '接口响应为空', 502);
+  let payload;
+  try {
+    payload = JSON.parse(buf.toString('utf8'));
+  } catch (e) {
+    throw makeErr('invalid_json', '接口返回无效 JSON', 502);
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw makeErr('invalid_json', '接口返回无效 JSON', 502);
+
+  const structured = originKey === 'hotWords' && path === '/front-vertical' && payload.response && typeof payload.response === 'object';
+  const rawCode = payload.ret !== undefined ? payload.ret : (payload.status !== undefined ? payload.status : (structured ? 200 : 0));
+  const code = String(rawCode);
+  const successCode = (originKey === 'search' || originKey === 'pc' || originKey === 'hotWords') ? '200' : '0';
+  const allow = Array.isArray(p.allowCodes) ? p.allowCodes.map(String) : [];
+  if (code !== successCode && allow.indexOf(code) < 0) {
+    if (code === '429' || (code === '-101' && payload.msg === '请勿重复请求')) {
+      const wait = setCooldown(originKey, 30000, env.now());
+      throw retryableErr(makeErr('rate_limited', '请求过于频繁，请在 ' + Math.ceil(wait / 1000) + ' 秒后重试', 429, { retryAfterMs: wait }));
+    }
+    if (code === '500' && method === 'GET' && originKey === 'search' && (path === '/revision/search' || path === '/revision/track/simple')) {
+      throw retryableErr(makeErr('network', '喜马拉雅服务暂时不可用', 502));
+    }
+    if (code === '401') {
+      if (authenticated && creds) expiredAccounts.add(credKeyOf(creds));
+      const e = makeErr(authenticated ? 'login_expired' : 'login_required', authenticated ? '登录信息已失效，请重新登录' : '请先登录喜马拉雅', 401);
+      if (authenticated && isPublicRead(originKey, method, path)) e.anonymousRetry = true;
+      throw e;
+    }
+    if (originKey === 'mobile' && code === '924') throw makeErr('content_removed', '该内容已下架', 404);
+    if (code === '5' || code === '403' || code === '726') {
+      if (originKey === 'mobile' && path === '/fmobile-track/fmobile/track/v2/baseInfo') {
+        throw makeErr('paid_content', '该内容为付费或 VIP 内容，暂不支持播放', 403);
+      }
+      throw makeErr('permission_denied', '本次请求被拒绝，请稍后重试', 403);
+    }
+    if (originKey === 'mobile' && path === '/subscribe/album-subscribe/and/ask-anchor-info' && code === '792') {
+      throw makeErr('subscription_limit', '订阅专辑数已达上限，请先取消部分订阅', 400);
+    }
+    if (originKey === 'mobile' && path === '/fmobile-track/fmobile/track/v2/baseInfo' && code === '927') {
+      throw makeErr('region_restricted', '所属地区暂时无版权', 403);
+    }
+    throw makeErr('rejected', '喜马拉雅拒绝了请求（错误码 ' + code + '）', 502, { apiCode: code });
+  }
+  payload.__xmlyRet = code;
+  return payload;
+}
+
+/* 传输入口：白名单 → 账号态 → 冷却/重试 → 匿名回退 */
+async function request(store, method, originKey, path, params, opts) {
+  const p = params || {};
+  const env = envOf(opts);
+  if (!ORIGINS[originKey] || originKey === 'passport') throw makeErr('invalid_endpoint', '请求地址不受支持', 400);
+  if (!isAllowed(originKey, method, path)) throw makeErr('invalid_endpoint', '请求地址不受支持', 400);
+  if (p.signed && !isSignedAllowed(originKey, method, path)) throw makeErr('invalid_endpoint', '签名请求地址不受支持', 400);
+
+  const reqCreds = opts && opts.credsOverride ? opts.credsOverride : readCreds(store, env);
+  const account = p.account === true ? true : (p.account === 'auto' ? !!reqCreds : (p.account === false ? false : !!reqCreds));
+  let authenticated = account && !!reqCreds;
+  if (account === true && !reqCreds) throw makeErr('login_required', '请先登录喜马拉雅', 401);
+  if (p.signed && !authenticated) throw makeErr('login_required', '登录后使用该功能', 401);
+
+  const readOnly = isReadOnlyRequest(originKey, method, path);
+  for (let pass = 0; pass < 2; pass++) {
+    let failures = 0;
+    for (;;) {
+      const nowMs = env.now();
+      const until = cooldowns.get(originKey) || 0;
+      try {
+        if (until > nowMs) {
+          const wait = until - nowMs;
+          throw retryableErr(makeErr('rate_limited', '请求过于频繁，请在 ' + Math.ceil(wait / 1000) + ' 秒后重试', 429, { retryAfterMs: wait }));
+        }
+        return await attempt(store, method, originKey, path, p, env, authenticated, authenticated ? reqCreds : null);
+      } catch (e) {
+        if (e && e.anonymousRetry && pass === 0 && authenticated && isPublicRead(originKey, method, path)) {
+          authenticated = false;
+          break;
+        }
+        if (!readOnly) {
+          if (e && e.retryable && e.code !== 'rate_limited') throw makeErr('uncertain', '请求结果未知，请核对后重试', 504);
+          throw e;
+        }
+        if (!e || !e.retryable) throw e;
+        if (failures >= MAX_RETRIES) {
+          if (e.code === 'rate_limited') throw makeErr('rate_limited', '请求过于频繁，请稍后重试', 429, { retryAfterMs: e.retryAfterMs || 0 });
+          throw makeErr('network', e.code === 'timeout' ? '请求失败或超时，请稍后重试' : '喜马拉雅服务暂时不可用', 502);
+        }
+        failures++;
+        const backoff = 1000 * Math.pow(2, Math.min(failures - 1, 4)); /* 1,2,4,8,16s */
+        const delay = Math.max(backoff, e.retryAfterMs || 0);
+        await env.sleep(delay);
+      }
+    }
+  }
+  throw makeErr('login_expired', '登录信息已失效，请重新登录', 401);
+}
+
+/* ── 登录：passport ── */
+async function passportCall(method, path, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const deviceId = o.deviceId;
+  const headers = {
+    'User-Agent': UA_LOGIN,
+    'Cookie': '1&_device=android&' + deviceId + '&9.5.1;channel=and-d10;impl=com.ximalaya.ting.android;qimei36=;osversion=31;device_model=M2102J2SC;XIM=;net-mode=WIFI;manufacturer=Xiaomi;',
+    'Accept': 'application/json, text/plain, */*',
+    'Cookie2': '$version=1',
+    'Content-Type': 'application/json'
+  };
+  const url = buildUrl(ORIGINS.passport, '/' + path, null);
+  let body;
+  if (method === 'POST') {
+    const values = o.values || {};
+    const signed = Object.assign({}, values, { signature: XC.loginSignature(values) });
+    body = JSON.stringify(signed);
+  }
+  const res = await fetchWithTimeout(env, url, { method: method, headers: headers, body: body, redirect: 'manual' });
+  const status = Number(res && res.status) || 0;
+  if (status !== 200) throw makeErr('http_error', '登录服务请求失败（HTTP ' + status + '）', 502, { retryable: method === 'GET' && (status === 429 || status >= 500) });
+  const cl = Number(headerOf(res, 'content-length'));
+  if (Number.isFinite(cl) && cl > MAX_LOGIN_RESPONSE) throw makeErr('response_too_large', '登录响应超出大小限制', 502);
+  const buf = await readCapped(res, MAX_LOGIN_RESPONSE);
+  let payload;
+  try { payload = JSON.parse(buf.toString('utf8')); } catch (e) { throw makeErr('invalid_response', '登录服务返回无效数据', 502); }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw makeErr('invalid_response', '登录服务返回无效数据', 502);
+  return payload;
+}
+
+function checkLoginRet(payload, operation) {
+  if (!Object.prototype.hasOwnProperty.call(payload, 'ret')) return;
+  const raw = payload.ret;
+  if (!/^-?[0-9]{1,9}$/.test(String(raw))) throw makeErr('invalid_response', '登录响应状态无效', 502);
+  const ret = parseInt(String(raw), 10);
+  if (ret !== 0) {
+    throw makeErr(operation + '_rejected', '登录请求未成功（错误码 ' + ret + '），请重新验证', 400, { upstreamCode: ret });
+  }
+}
+
+async function passportGetNonce(deviceId, opts) {
+  const env = envOf(opts);
+  const payload = await passportCall('GET', 'mobile/nonce/' + env.now(), { deviceId: deviceId, fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs });
+  checkLoginRet(payload, 'nonce');
+  const nonce = payload.nonce;
+  if (typeof nonce !== 'string' || !nonce || nonce.length > 1024) throw makeErr('invalid_response', '登录响应缺少有效 nonce', 502);
+  return nonce;
+}
+
+function pruneMap(map, nowMs) {
+  for (const [k, v] of map) { if (v <= nowMs) map.delete(k); }
+  while (map.size > 128) map.delete(map.keys().next().value);
+}
+
+function loginConfig() {
+  return XC.loginConfig();
+}
+
+async function loginSms(store, params, opts) {
+  const env = envOf(opts);
+  const p = params || {};
+  const mobile = String(p.mobile == null ? '' : p.mobile).trim();
+  if (!XC.isMobile(mobile)) throw makeErr('invalid_mobile', '手机号格式无效', 400);
+  const captcha = XC.validateCaptcha(p.captcha);
+  if (!captcha) throw makeErr('invalid_captcha', '安全验证字段无效', 400);
+  const nowMs = env.now();
+  pruneMap(smsCooldown, nowMs);
+  pruneMap(usedLots, nowMs);
+  const phoneHash = crypto.createHash('sha256').update(mobile.replace(/^\+/, ''), 'utf8').digest('hex');
+  const lotHash = crypto.createHash('sha256').update(captcha.lot_number, 'utf8').digest('hex');
+  const cool = smsCooldown.get(phoneHash) || 0;
+  if (cool > nowMs) {
+    const sec = Math.ceil((cool - nowMs) / 1000);
+    throw makeErr('sms_cooldown', '请在 ' + sec + ' 秒后重新发送短信', 429, { retryAfterMs: cool - nowMs });
+  }
+  const lot = usedLots.get(lotHash) || 0;
+  if (lot > nowMs) throw makeErr('captcha_reused', '本次安全验证已使用，请重新验证', 400);
+
+  const deviceId = XC.uuidV4();
+  const callOpts = { deviceId: deviceId, fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs };
+  const nonce = await passportGetNonce(deviceId, opts);
+  const encrypted = XC.encryptMobile(mobile);
+  const payload = await passportCall('POST', 'mobile/sms/v3/send', Object.assign({}, callOpts, {
+    values: { mobile: encrypted, sendType: '1', biz: '1', nonce: nonce, fdsOtp: JSON.stringify(captcha) }
+  }));
+  checkLoginRet(payload, 'sms_send');
+
+  smsCooldown.set(phoneHash, nowMs + SMS_COOLDOWN_MS);
+  usedLots.set(lotHash, nowMs + LOT_WINDOW_MS);
+  const id = XC.challengeId();
+  pending.set(id, {
+    id: id, phoneHash: phoneHash, lotHash: lotHash, deviceId: deviceId,
+    encryptedMobile: encrypted, expiresAt: nowMs + CHALLENGE_TTL_MS, attempts: 0, smsKey: ''
+  });
+  while (pending.size > 64) pending.delete(pending.keys().next().value);
+  return { challenge_id: id, retry_after_seconds: 180, expires_in_seconds: 600 };
+}
+
+function pickLoginCred(payload) {
+  const nested = payload && payload.data && typeof payload.data === 'object' ? payload.data : {};
+  function pick(a, b) {
+    const ok = function (v) { return v != null && v !== '' && v !== false && v !== 0; };
+    return ok(a) ? a : b;
+  }
+  const uid = pick(payload.uid, nested.uid);
+  const token = pick(payload.token, nested.token);
+  const uidStr = String(uid == null ? '' : uid);
+  if (!XC.isUid(uidStr) || typeof token !== 'string' || !XC.isToken(token)) {
+    throw makeErr('invalid_response', '登录响应缺少有效账号凭据', 502);
+  }
+  return { uid: uidStr, token: token };
+}
+
+function pickSmsKey(payload) {
+  const ok = function (v) { return v != null && v !== '' && v !== false && v !== 0; };
+  const key = ok(payload.bizKey) ? payload.bizKey : payload.smsKey;
+  if (typeof key !== 'string' || !key || key.length > 8192) throw makeErr('invalid_response', '登录响应缺少有效短信密钥', 502);
+  return key;
+}
+
+async function loginVerify(store, params, opts) {
+  const env = envOf(opts);
+  const p = params || {};
+  const cid = String(p.challengeId == null ? '' : p.challengeId);
+  if (!XC.isChallengeId(cid)) throw makeErr('challenge_invalid', '需要有效的短信验证请求', 400);
+  const code = String(p.code == null ? '' : p.code).trim();
+  if (!XC.isSmsCode(code)) throw makeErr('invalid_code', '短信验证码必须为 4 至 8 位数字', 400);
+  const nowMs = env.now();
+  const ch = pending.get(cid);
+  if (!ch) throw makeErr('challenge_invalid', '短信验证不存在或已完成', 400);
+  if (nowMs >= ch.expiresAt) { pending.delete(cid); throw makeErr('challenge_expired', '短信验证已过期，请重新发送', 400); }
+  if (ch.attempts >= MAX_VERIFY_ATTEMPTS) {
+    pending.delete(cid);
+    throw makeErr('too_many_attempts', '验证尝试次数过多，请重新发送短信', 429);
+  }
+  ch.attempts++;
+  const callOpts = { deviceId: ch.deviceId, fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs };
+  const nonce = await passportGetNonce(ch.deviceId, opts);
+  const verified = await passportCall('POST', 'mobile/sms/v2/verify', Object.assign({}, callOpts, {
+    values: { mobile: ch.encryptedMobile, code: code, nonce: nonce }
+  }));
+  checkLoginRet(verified, 'sms_verify');
+  const smsKey = pickSmsKey(verified);
+  const nonce2 = await passportGetNonce(ch.deviceId, opts);
+  const login = await passportCall('POST', 'mobile/login/quick/v2', Object.assign({}, callOpts, {
+    values: { mobile: ch.encryptedMobile, smsKey: smsKey, nonce: nonce2 }
+  }));
+  checkLoginRet(login, 'quick_login');
+  const got = pickLoginCred(login);
+  const creds = { uid: got.uid, token: got.token, deviceId: ch.deviceId };
+  let prof = null;
+  try {
+    const fres = await request(store, 'GET', 'mobile', '/fmobile-user/homePage/ts-' + env.now(),
+      { query: { device: 'android', uid: creds.uid }, account: false }, Object.assign({}, opts, { fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs }));
+    prof = profOf(fres);
+  } catch (e) { prof = null; }
+  pending.delete(cid);
+  saveCred(store, { uid: creds.uid, token: creds.token, deviceId: creds.deviceId, nickname: prof ? prof.nickname : '', avatar: prof ? prof.avatar : '' }, env);
+  return { loggedIn: true, uid: creds.uid, nickname: (prof && prof.nickname) || '', avatar: (prof && prof.avatar) || '', vip: !!(prof && prof.vip) };
+}
+
+async function importCred(store, params, opts) {
+  const env = envOf(opts);
+  const p = params || {};
+  let parsed;
+  try {
+    parsed = XC.parseCredentialInput(p.credential != null ? p.credential : p.token, p.deviceId);
+  } catch (e) {
+    if (e && e.code === 'invalid_credentials') throw makeErr('invalid_credentials', e.message, 400);
+    throw e;
+  }
+  const probeOpts = Object.assign({}, opts, { fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs, credsOverride: parsed });
+  let probe;
+  try {
+    probe = await request(store, 'GET', 'mobile', '/fsubscribe-web/subscribe/comprehensive/rank/' + env.now(),
+      { query: { pageId: 1, sign: 2, size: 1 }, account: true }, probeOpts);
+  } catch (e) {
+    if (e && (e.code === 'login_expired' || e.code === 'login_required' || e.code === 'permission_denied')) {
+      throw makeErr('invalid_credentials', '登录凭据无效或已过期，请重新获取', 401);
+    }
+    throw e;
+  }
+  let prof = null;
+  try {
+    const fres = await request(store, 'GET', 'mobile', '/fmobile-user/homePage/ts-' + env.now(),
+      { query: { device: 'android', uid: parsed.uid }, account: false }, probeOpts);
+    prof = profOf(fres);
+  } catch (e) { prof = null; }
+  saveCred(store, { uid: parsed.uid, token: parsed.token, deviceId: parsed.deviceId, nickname: prof ? prof.nickname : '', avatar: prof ? prof.avatar : '' }, env);
+  return { loggedIn: true, uid: parsed.uid, nickname: (prof && prof.nickname) || '', avatar: (prof && prof.avatar) || '', vip: !!(prof && prof.vip), probe: probe ? 1 : 0 };
+}
+
+async function logout(store, opts) {
+  const env = envOf(opts);
+  try { store.set(KEY_AUTH, ''); } catch (e) {}
+  return { loggedIn: false };
+}
+
+function enabledOf(store) {
+  let v = '1';
+  try { v = store.get(KEY_ENABLED, '1'); } catch (e) { v = '1'; }
+  return !(v === '0' || v === 0 || v === false || v === 'false' || v === 'off');
+}
+
+function status(store, opts) {
+  const env = envOf(opts);
+  const creds = readCreds(store, env);
+  return {
+    enabled: enabledOf(store),
+    loggedIn: !!creds,
+    uid: creds ? creds.uid : '',
+    nickname: creds ? creds.nickname : '',
+    avatar: creds ? creds.avatar : '',
+    vip: !!(creds && creds.vip),
+    qualities: QUALITIES.slice(),
+    captcha: XC.loginConfig()
+  };
+}
+
+/* ── 归一化 ── */
+function text(v) {
+  if (v == null) return '';
+  if (typeof v === 'object') return '';
+  return String(v);
+}
+function toInt(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.trunc(v) : 0;
+  const n = parseInt(String(v == null ? '' : v), 10);
+  return Number.isFinite(n) ? n : 0;
+}
+function nonNeg(v) {
+  const n = toInt(v);
+  return n > 0 ? n : 0;
+}
+function posId(v) {
+  const s = String(v == null ? '' : v).trim().replace(/^xmly:/, '');
+  return /^[1-9][0-9]{0,18}$/.test(s) ? s : '';
+}
+function requireId(v, label) {
+  const s = posId(v);
+  if (!s) throw makeErr('invalid_id', (label || '喜马拉雅') + ' ID 必须是正整数', 400);
+  return s;
+}
+function coverOf(row) {
+  if (!row || typeof row !== 'object') return '';
+  const keys = ['coverLarge', 'coverMiddle', 'coverSmall', 'cover_path', 'album_cover_path', 'cover_url',
+    'albumCoverPath', 'albumImage', 'albumCover', 'cover', 'avatarPath', 'smallPic', 'avatarUrl', 'avatar', 'smallLogo',
+    'mobileMiddleLogo', 'mobileSmallLogo', 'mobileLargeLogo'];
+  for (let i = 0; i < keys.length; i++) {
+    const v = row[keys[i]];
+    if (typeof v !== 'string' || !v || v.length > 16384 || /[\x00-\x20]/.test(v)) continue;
+    let s = v.startsWith('//') ? 'https:' + v : v;
+    if (s.startsWith('storages/') || /^group\d+\//.test(s)) s = 'https://imagev2.xmcdn.com/' + s;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      if (!u.hostname) continue;
+      if (u.protocol === 'http:' && /(^|\.)xmcdn\.com$/i.test(u.hostname)) u.protocol = 'https:';
+      return u.toString();
+    } catch (e) {}
+  }
+  return '';
+}
+function flag(v) { return v === true || v === 1 || v === '1' || v === 'true'; }
+
+function albumOf(row) {
+  const r = row && typeof row === 'object' ? row : {};
+  const id = posId(r.albumId != null ? r.albumId : r.id);
+  const scoreRaw = r.score != null ? r.score : r.albumScore;
+  const score = scoreRaw != null && Number.isFinite(Number(scoreRaw)) ? Math.max(0, Math.min(10, Number(scoreRaw))) : 0;
+  return {
+    id: id,
+    title: text(r.title != null ? r.title : (r.albumTitle != null ? r.albumTitle : r.name)),
+    artist: text(r.nickname || r.albumUserNickName || r.anchorName || r.artist),
+    intro: text(r.intro || r.albumIntro || r.description || r.detail),
+    cover: coverOf(r),
+    total: nonNeg(r.tracks != null ? r.tracks : (r.totalCount != null ? r.totalCount : (r.albumTrackCount != null ? r.albumTrackCount : r.trackCount))),
+    playCount: nonNeg(r.playCount != null ? r.playCount : r.albumPlayCount),
+    subscribeCount: nonNeg(r.subscribeCount),
+    score: score,
+    isPaid: flag(r.isPaid != null ? r.isPaid : r.is_paid),
+    finished: r.isFinished === 2 || r.isFinished === true || r.finished === true,
+    uid: posId(r.uid),
+    categoryId: nonNeg(r.categoryId)
+  };
+}
+
+function trackOf(row, opts) {
+  const r = row && typeof row === 'object' ? row : {};
+  const o = opts || {};
+  const album = o.album || null;
+  const id = posId(r.trackId != null ? r.trackId : (r.id != null ? r.id : r.resourceId));
+  const albumId = posId(r.albumId != null ? r.albumId : (r.album_id != null ? r.album_id : (album ? album.id : '')));
+  const artist = text(r.nickname || r.anchorName || r.albumUserNickName || (album ? album.artist : ''));
+  const duration = Math.max(0, toInt(r.duration));
+  const order = o.position != null ? o.position
+    : (r.orderNo != null ? r.orderNo : (r.orderNum != null ? r.orderNum : (r.sequence != null ? r.sequence : (r.episode != null ? r.episode : r.order_no))));
+  return {
+    id: id,
+    trackId: id,
+    albumId: albumId,
+    albumTitle: text(r.albumTitle != null ? r.albumTitle : (r.album_title != null ? r.album_title : (album ? album.title : ''))),
+    title: text(r.title != null ? r.title : r.name),
+    artist: artist,
+    duration: duration,
+    cover: coverOf(r) || (album ? album.cover : ''),
+    orderNo: nonNeg(order),
+    isPaid: flag(r.isPaid != null ? r.isPaid : r.is_paid),
+    playCount: nonNeg(r.playtimes != null ? r.playtimes : (r.playCount != null ? r.playCount : (r.play != null ? r.play : r.count_play))),
+    createdAt: nonNeg(r.createdAt != null ? r.createdAt : r.created_at),
+    hasAudio: !!(r.playUrl64 || r.playUrl32 || r.playUrlList)
+  };
+}
+
+function profOf(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  return {
+    uid: text(p.uid),
+    nickname: text(p.nickname).trim(),
+    avatar: coverOf(p),
+    vip: !!(p.isVip || p.vip || (p.vipType && String(p.vipType) !== '0')),
+    intro: text(p.personalDescription || p.personDescribe || p.intro),
+    fans: nonNeg(p.fansCount != null ? p.fansCount : p.followers_counts),
+    albums: nonNeg(p.albumCount != null ? p.albumCount : p.album_counts)
+  };
+}
+
+function unwrapTrack(payload) {
+  const p = payload || {};
+  if (p.data && typeof p.data === 'object' && p.data.trackInfo && typeof p.data.trackInfo === 'object') return p.data.trackInfo;
+  if (p.data && typeof p.data === 'object' && p.data.trackId != null) return p.data;
+  if (p.trackInfo && typeof p.trackInfo === 'object') return p.trackInfo;
+  return p;
+}
+
+/* ── 内容门面 ── */
+function sectionOf(rows, title, isRanking) {
+  const albums = [];
+  const stats = {};
+  const seen = {};
+  (Array.isArray(rows) ? rows : []).forEach(function (raw) {
+    if (!raw || typeof raw !== 'object') return;
+    const a = albumOf(raw);
+    if (!a.id || seen[a.id]) return;
+    seen[a.id] = 1;
+    a.isRanking = !!isRanking;
+    albums.push(a);
+    stats[a.id] = {
+      playCount: a.playCount,
+      score: a.score,
+      subscribeCount: a.subscribeCount,
+      finished: a.finished
+    };
+  });
+  return { title: title || '推荐专辑', isRanking: !!isRanking, albums: albums, stats: stats };
+}
+
+async function home(store, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  return cached(env, 'home', 'v1', TTL.home, !!o.skipCache, async function () {
+    const ts = env.now();
+    const subs = await request(store, 'GET', 'mobile', '/lite-mobile/index/v1/subPages/' + ts,
+      { query: { latestTheaterViewTimestamp: 0, theaterDefaultMark: 0 }, account: 'auto' }, o);
+    const subList = Array.isArray(subs.data && subs.data.subPages) ? subs.data.subPages : [];
+    const channels = subList.map(function (s) {
+      return { pageId: nonNeg(s && s.pageId), title: text(s && s.title).trim() };
+    }).filter(function (c) { return c.pageId > 0; });
+    let pageId = nonNeg(o.pageId);
+    if (!pageId && channels.length) pageId = channels[0].pageId;
+    if (!pageId) throw makeErr('invalid_response', '推荐内容暂时不可用', 502);
+    const res = await request(store, 'GET', 'mobile', '/lite-mobile/index/v1/modules/' + ts,
+      { query: { pageId: pageId }, account: 'auto' }, o);
+    const data = res.data || {};
+    const mods = (data.modules && Array.isArray(data.modules.list)) ? data.modules.list : [];
+    const tabs = [];
+    const sections = [];
+    for (let i = 0; i < mods.length; i++) {
+      const m = mods[i];
+      if (!m || typeof m !== 'object') continue;
+      if (m.moduleCode === 'pageTab' && Array.isArray(m.list)) {
+        m.list.forEach(function (t) {
+          const id = nonNeg(t && t.tabId);
+          const title = text(t && t.title).trim();
+          if (id > 0 && title && !tabs.some(function (x) { return x.id === id; })) tabs.push({ id: id, title: title });
+        });
+      } else if (m.moduleCode === 'rankingLists' && Array.isArray(m.list)) {
+        m.list.forEach(function (rk) {
+          if (!rk || rk.isDefault !== true) return;
+          const sec = sectionOf(rk.list, text(rk.rankingListName) || '排行榜', true);
+          if (sec.albums.length) sections.push(sec);
+        });
+      } else if (m.moduleCode === 'feedStream' && Array.isArray(m.list)) {
+        const rows = [];
+        m.list.forEach(function (it) {
+          if (it && it.itemType === 'ALBUM' && it.item && typeof it.item === 'object') rows.push(it.item);
+        });
+        const sec = sectionOf(rows, text(m.title) || '推荐专辑', false);
+        if (sec.albums.length) sections.push(sec);
+      } else if (m.moduleCode === 'contentPool' && Array.isArray(m.list)) {
+        const sec = sectionOf(m.list, text(m.title) || '推荐专辑', false);
+        if (sec.albums.length) sections.push(sec);
+      }
+    }
+    return { channels: channels, pageId: pageId, tabs: tabs, sections: sections };
+  });
+}
+
+async function categories(store, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  return cached(env, 'categories', 'v1', TTL.category, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'search', '/revision/category/v2/allCategory', { account: false }, o);
+    const rows = (res.data && Array.isArray(res.data.categories)) ? res.data.categories : [];
+    const out = [];
+    const seen = {};
+    rows.forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      if (r.isDisplay === false) return;
+      if (toInt(r.parentId) !== 0) return;
+      const id = nonNeg(r.id);
+      const title = text(r.title != null ? r.title : r.name).trim();
+      if (!id || !title || seen[id]) return;
+      seen[id] = 1;
+      out.push({ id: id, title: title });
+    });
+    if (!out.length) throw makeErr('invalid_response', '分类暂时不可用，请稍后重试', 502);
+    return out;
+  });
+}
+
+async function catalogue(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const categoryId = nonNeg(p.categoryId);
+  const sort = p.sort == null || p.sort === '' ? 1 : toInt(p.sort);
+  if ([1, 2, 3].indexOf(sort) < 0) throw makeErr('invalid_sort', '排序方式无效', 400);
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 60) pageSize = Math.min(60, Math.max(1, pageSize || 20));
+  const key = [categoryId, sort, page, pageSize].join(':');
+  return cached(env, 'catalogue', key, 5 * 60 * 1000, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'search', '/revision/category/v2/albums', {
+      query: { categoryId: categoryId || '', pageNum: page, pageSize: pageSize, sort: sort },
+      account: false
+    }, o);
+    const data = res.data || {};
+    const rows = Array.isArray(data.albums) ? data.albums : [];
+    const total = nonNeg(data.total);
+    const albums = [];
+    const seen = {};
+    rows.forEach(function (r) {
+      if (!r || r.isDeleted === true) return;
+      const a = albumOf(r);
+      if (!a.id || seen[a.id]) return;
+      seen[a.id] = 1;
+      a.finished = r.isFinished === 2 || r.isFinished === true;
+      albums.push(a);
+    });
+    const size = Math.max(1, nonNeg(data.pageSize) || pageSize);
+    return { page: page, pageSize: pageSize, total: total, hasMore: total > 0 && page * size < total, albums: albums };
+  });
+}
+
+async function ranking(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const categoryId = nonNeg(p.categoryId);
+  return cached(env, 'ranking', String(categoryId), TTL.rank, !!o.skipCache, async function () {
+    const clusters = await request(store, 'GET', 'search', '/revision/rank/v3/cluster', { account: false }, o);
+    const groups = (clusters.data && Array.isArray(clusters.data.clusterType)) ? clusters.data.clusterType : [];
+    let group = null;
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (g && g.rankClusterTypeCode === 'hot' && toInt(g.rankType) === 2) { group = g; break; }
+    }
+    if (!group) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    const typeId = nonNeg(group.rankClusterTypeId);
+    const cats = Array.isArray(group.rankClusterCategories) ? group.rankClusterCategories : [];
+    let selected = null;
+    for (let i = 0; i < cats.length; i++) { if (cats[i] && toInt(cats[i].categoryId) === categoryId) { selected = cats[i]; break; } }
+    if (!selected) { for (let i = 0; i < cats.length; i++) { if (cats[i] && toInt(cats[i].categoryId) === 0) { selected = cats[i]; break; } } }
+    if (!selected || !typeId) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    const clusterId = nonNeg(selected.rankClusterId);
+    const rankId = nonNeg(selected.rankId);
+    if (!clusterId || !rankId) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    const res = await request(store, 'GET', 'search', '/revision/rank/v3/element', {
+      query: { typeId: typeId, clusterId: clusterId }, account: false
+    }, o);
+    const data = res.data || {};
+    const rankRows = Array.isArray(data.rankList) ? data.rankList : [];
+    let rank = null;
+    for (let i = 0; i < rankRows.length; i++) { if (rankRows[i] && toInt(rankRows[i].rankId) === rankId) { rank = rankRows[i]; break; } }
+    if (!rank) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    let title = text(rank.title).trim() || '热播榜';
+    if (categoryId === 0 && title === '热播榜') title = '全站热播榜';
+    const rows = Array.isArray(rank.albums) ? rank.albums : [];
+    const albums = [];
+    const seen = {};
+    rows.forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      const a = albumOf({
+        albumId: r.id, albumTitle: r.albumTitle, nickname: r.anchorName, intro: r.description,
+        tracks: r.trackCount, cover: r.cover, isPaid: r.isPaid, playCount: r.playCount
+      });
+      if (!a.id || seen[a.id]) return;
+      seen[a.id] = 1;
+      a.isRanking = true;
+      albums.push(a);
+    });
+    return { title: title, categoryId: categoryId, albums: albums };
+  });
+}
+
+async function search(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const q = String(p.q == null ? '' : p.q).trim();
+  if (!q || q.length > 200) throw makeErr('invalid_search', '请输入 1..200 字的关键词', 400);
+  let kind = String(p.kind || p.type || 'all').toLowerCase();
+  if (['all', 'album', 'track', 'user'].indexOf(kind) < 0) kind = 'all';
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 50) pageSize = 20;
+  const key = [kind, page, pageSize, q].join(':');
+  return cached(env, 'search', key, TTL.search, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'search', '/revision/search', {
+      query: {
+        kw: q, core: kind, page: page, rows: pageSize,
+        device: 'iPhone', condition: 'relation', spellchecker: 'true'
+      },
+      account: false
+    }, o);
+    const result = (res.data && res.data.result) || {};
+    const albums = [];
+    const tracks = [];
+    const anchors = [];
+    const totals = { album: 0, track: 0, user: 0 };
+
+    function parseSection(section, dataObj) {
+      const docs = (dataObj && Array.isArray(dataObj.docs)) ? dataObj.docs : [];
+      totals[section] = nonNeg(dataObj && dataObj.numFound);
+      docs.forEach(function (doc) {
+        if (!doc || typeof doc !== 'object') return;
+        if (section === 'album') {
+          const a = albumOf({
+            albumId: doc.albumId != null ? doc.albumId : doc.id, title: doc.title != null ? doc.title : doc.albumTitle,
+            nickname: doc.nickname, intro: doc.intro, coverLarge: doc.coverLarge, coverMiddle: doc.coverMiddle, coverSmall: doc.coverSmall, cover: doc.cover,
+            tracks: doc.tracks != null ? doc.tracks : doc.trackCount, playCount: doc.playCount, isPaid: doc.isPaid,
+            isFinished: doc.isFinished, uid: doc.uid
+          });
+          if (a.id) albums.push(a);
+        } else if (section === 'track') {
+          const t = trackOf({
+            trackId: doc.trackId != null ? doc.trackId : doc.id, albumId: doc.albumId, albumTitle: doc.albumTitle,
+            title: doc.title, nickname: doc.nickname, duration: doc.duration, coverLarge: doc.coverLarge,
+            coverSmall: doc.coverSmall, cover: doc.cover, playtimes: doc.playtimes, playCount: doc.playCount,
+            isPaid: doc.isPaid, createdAt: doc.createdAt
+          });
+          if (t.id) tracks.push(t);
+        } else if (section === 'user') {
+          const uid = posId(doc.uid != null ? doc.uid : doc.id);
+          if (!uid) return;
+          anchors.push({
+            uid: uid,
+            nickname: text(doc.nickname),
+            avatar: coverOf({ smallPic: doc.smallPic, avatarPath: doc.avatarPath, cover: doc.cover }),
+            tracksCount: nonNeg(doc.tracks_counts != null ? doc.tracks_counts : doc.tracksCount),
+            followersCount: nonNeg(doc.followers_counts != null ? doc.followers_counts : doc.followersCount),
+            albumsCount: nonNeg(doc.album_counts != null ? doc.album_counts : doc.albumCount),
+            description: text(doc.description != null ? doc.description : doc.personDescribe),
+            verified: doc.isVerified === true
+          });
+        }
+      });
+    }
+
+    if (kind === 'all') {
+      ['album', 'track', 'user'].forEach(function (section) {
+        const sec = result[section] && typeof result[section] === 'object' ? result[section] : {};
+        parseSection(section, sec.response && typeof sec.response === 'object' ? sec.response : sec);
+      });
+    } else {
+      const sec = result[kind] && typeof result[kind] === 'object' ? result[kind] : {};
+      parseSection(kind, sec.response && typeof sec.response === 'object' ? sec.response : sec);
+    }
+    return {
+      kind: kind, page: page, pageSize: pageSize,
+      total: totals.album + totals.track + totals.user,
+      totals: totals, albums: albums, tracks: tracks, anchors: anchors
+    };
+  });
+}
+
+async function hotwords(store, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  return cached(env, 'hotwords', 'v1', TTL.search, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'hotWords', '/hotWordBillboard/list/2.0', {
+      query: { categoryId: -1, size: 20 }, account: false
+    }, o);
+    const rows = Array.isArray(res.hotWordResultList) ? res.hotWordResultList : [];
+    const out = [];
+    rows.forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      const word = text(r.word).trim();
+      if (!word) return;
+      const display = text(r.display_word != null ? r.display_word : r.displayWord).trim();
+      out.push({ word: word, displayWord: display || word });
+    });
+    return out;
+  });
+}
+
+async function album(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const albumId = requireId(params && params.albumId, '专辑');
+  return cached(env, 'album', albumId, TTL.album, !!o.skipCache, async function () {
+    const info = await albumInfo(store, albumId, env, o);
+    let richIntro = '';
+    let anchor = null;
+    try {
+      const det = await request(store, 'GET', 'mobile', '/fmobile-album/album/rec/detail/ts-' + env.now(), {
+        query: { albumId: albumId, supportWebp: 'true' }, account: 'auto'
+      }, o);
+      const data = det.data || {};
+      const intro = (data.detail && typeof data.detail === 'object') ? data.detail : {};
+      const base = (data.album && typeof data.album === 'object') ? data.album : {};
+      richIntro = text(intro.introRich || base.introRich || intro.richIntro);
+      const an = (data.anchor && typeof data.anchor === 'object') ? data.anchor : null;
+      if (an) anchor = { uid: posId(an.uid), nickname: text(an.nickname || an.name), avatar: coverOf(an), intro: text(an.personalDescription || an.intro) };
+      if (!info.cover) info.cover = coverOf(base);
+      if (!info.artist) info.artist = text(base.nickname);
+    } catch (e) { /* 详情失败不影响基础信息 */ }
+    info.richIntro = richIntro;
+    info.anchor = anchor;
+    return info;
+  });
+}
+
+async function albumInfo(store, albumId, env, opts) {
+  const res = await request(store, 'GET', 'mobile', '/mobile/v1/album/info', {
+    query: { albumId: albumId, device: 'android' }, account: 'auto'
+  }, opts);
+  const data = (res.data && typeof res.data === 'object') ? res.data : res;
+  const a = albumOf({
+    albumId: data.albumId != null ? data.albumId : albumId,
+    title: data.title != null ? data.title : data.albumTitle,
+    nickname: data.nickname != null ? data.nickname : data.anchorName,
+    intro: data.intro != null ? data.intro : data.detail,
+    coverLarge: data.coverLarge, coverMiddle: data.coverMiddle, coverSmall: data.coverSmall,
+    tracks: data.tracks != null ? data.tracks : data.totalCount,
+    playCount: data.playCount != null ? data.playCount : data.albumPlayCount,
+    subscribeCount: data.subscribeCount, isPaid: data.isPaid, isFinished: data.isFinished,
+    uid: data.uid, categoryId: data.categoryId, score: data.score
+  });
+  if (!a.id) a.id = albumId;
+  a.isRecordDesc = data.isRecordDesc === true;
+  a.tags = Array.isArray(data.tags) ? data.tags.map(text).filter(Boolean).slice(0, 8) : [];
+  a.updateAt = nonNeg(data.updatedAt != null ? data.updatedAt : data.updateAt);
+  a.createdAt = nonNeg(data.createdAt);
+  return a;
+}
+
+async function albumTracks(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const albumId = requireId(p.albumId, '专辑');
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 50 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > ALBUM_PAGE_MAX) pageSize = Math.min(ALBUM_PAGE_MAX, Math.max(1, pageSize || 50));
+  const asc = p.asc == null ? true : (p.asc !== false && p.asc !== 'false' && p.asc !== '0' && p.asc !== 0);
+  const key = [albumId, page, pageSize, asc ? 1 : 0].join(':');
+  return cached(env, 'albumTracks', key, TTL.album, !!o.skipCache, async function () {
+    let info = null;
+    try { info = await albumInfo(store, albumId, env, o); } catch (e) { info = null; }
+    const defaultDesc = !!(info && info.isRecordDesc);
+    const res = await request(store, 'GET', 'mobile', '/mobile/v1/album/track/v2', {
+      query: {
+        albumId: albumId, pageId: page, pageSize: pageSize,
+        isAsc: String(asc !== defaultDesc), device: 'android'
+      },
+      account: 'auto'
+    }, o);
+    const data = (res.data && typeof res.data === 'object') ? res.data : res;
+    const rows = Array.isArray(data.list) ? data.list : (Array.isArray(data.tracks) ? data.tracks : []);
+    const total = nonNeg(data.totalCount != null ? data.totalCount : data.total);
+    const albumRef = info ? { id: info.id, title: info.title, artist: info.artist, cover: info.cover } : { id: albumId, title: '', artist: '', cover: '' };
+    const tracks = [];
+    const seen = {};
+    rows.forEach(function (row, idx) {
+      if (!row || typeof row !== 'object') return;
+      const offset = (page - 1) * pageSize + idx;
+      const position = asc ? offset + 1 : Math.max(1, total - offset);
+      const t = trackOf(row, { album: albumRef, position: position });
+      if (!t.id || seen[t.id]) return;
+      seen[t.id] = 1;
+      tracks.push(t);
+    });
+    return {
+      albumId: albumId, page: page, pageSize: pageSize, total: total,
+      hasMore: page * pageSize < total, ascending: asc, tracks: tracks
+    };
+  });
+}
+
+async function track(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const trackId = requireId(params && (params.trackId != null ? params.trackId : params.id), '声音');
+  return cached(env, 'track', trackId, TTL.album, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'mobile', '/mobile/track/' + trackId, {
+      query: { device: 'android' }, account: 'auto'
+    }, o);
+    const info = unwrapTrack(res);
+    return trackOf(info);
+  });
+}
+
+/* ── 播放地址（永不缓存）── */
+function isCdnAllowed(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    return h === 'xmcdn.com' || h.endsWith('.xmcdn.com');
+  } catch (e) { return false; }
+}
+function isValidMediaUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.username || u.password || u.hash) return '';
+    if (u.port && u.port !== '80' && u.port !== '443') return '';
+    if (String(rawUrl).length > 16384 || /[\x00-\x20]/.test(String(rawUrl))) return '';
+    const h = u.hostname.toLowerCase();
+    if (h === 'xmcdn.com' || h.endsWith('.xmcdn.com')) return u.toString();
+    if (h === 'mobile.ximalaya.com' && !u.search &&
+      /^\/mobile\/redirect\/free\/play\/[1-9][0-9]{0,18}(?:\/[01])?$/.test(u.pathname)) {
+      u.protocol = 'https:';
+      if (u.port && u.port !== '443') u.port = '';
+      return u.toString();
+    }
+  } catch (e) {}
+  return '';
+}
+
+function expiresOfUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const keys = ['expires', 'expire', 'expiration', 'deadline', 'e'];
+    for (let i = 0; i < keys.length; i++) {
+      const v = u.searchParams.get(keys[i]);
+      if (!v) continue;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      let ms = n;
+      if (n > 1e12) ms = n; else if (n > 1e9) ms = n * 1000; else continue;
+      ms = Math.max(0, ms - 5000);
+      return Math.round(ms);
+    }
+  } catch (e) {}
+  return 0;
+}
+
+async function fetchTrackInfoForUrl(store, trackId, env, opts) {
+  const creds = readCreds(store, env);
+  let info = null;
+  if (creds) {
+    try {
+      const res = await request(store, 'POST', 'mobile', '/fmobile-track/fmobile/track/v2/baseInfo', {
+        data: { data: XC.encrypt({ device: 'android', trackId: trackId }, XC.PLAY_KEY) },
+        signed: true, account: true
+      }, opts);
+      const enc = res && res.data;
+      if (typeof enc === 'string' && enc) {
+        const dec = XC.decrypt(enc, XC.PLAY_KEY);
+        let parsed = JSON.parse(dec);
+        if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+        if (parsed && parsed.trackInfo) {
+          info = typeof parsed.trackInfo === 'string' ? JSON.parse(parsed.trackInfo) : parsed.trackInfo;
+        } else {
+          info = parsed;
+        }
+      }
+    } catch (e) {
+      if (e && e.code === 'rate_limited') throw e;
+      info = null;
+    }
+  }
+  if (!info || typeof info !== 'object') {
+    const res = await request(store, 'GET', 'mobile', '/mobile/track/' + trackId, {
+      query: { device: 'android' }, account: 'auto'
+    }, opts);
+    info = unwrapTrack(res);
+  }
+  return info;
+}
+
+function collectCandidates(info) {
+  const out = {};
+  if (info && typeof info === 'object') {
+    if (typeof info.playUrl64 === 'string' && info.playUrl64) out.mp3_64 = info.playUrl64;
+    if (typeof info.playUrl32 === 'string' && info.playUrl32) out.mp3_32 = info.playUrl32;
+    let list = info.playUrlList;
+    if (typeof list === 'string') { try { list = JSON.parse(list); } catch (e) { list = null; } }
+    if (Array.isArray(list)) {
+      list.forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        const type = text(item.type).toLowerCase();
+        if (QUALITIES.indexOf(type) < 0) return;
+        let url = text(item.url).trim();
+        if (!url) return;
+        if (!/^https?:\/\//i.test(url)) {
+          try { url = XC.decrypt(url, XC.PLAY_KEY).trim().replace(/^"|"$/g, ''); } catch (e) { return; }
+        }
+        if (!out[type]) out[type] = url;
+      });
+    }
+  }
+  const clean = {};
+  Object.keys(out).forEach(function (q) {
+    const u = isValidMediaUrl(out[q]);
+    if (u) clean[q] = u;
+  });
+  return clean;
+}
+
+async function url(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const trackId = requireId(p.trackId != null ? p.trackId : p.id, '声音');
+  const requested = String(p.quality || 'auto');
+  if (requested !== 'auto' && QUALITIES.indexOf(requested) < 0) throw makeErr('invalid_quality', '音质设置无效', 400);
+  const info = await fetchTrackInfoForUrl(store, trackId, env, o);
+  const candidates = collectCandidates(info);
+  const ladder = requested !== 'auto' && candidates[requested] ? [requested] : QUALITIES;
+  let chosen = '';
+  for (let i = 0; i < ladder.length; i++) { if (candidates[ladder[i]]) { chosen = ladder[i]; break; } }
+  if (!chosen) {
+    if (flag(info.isPaid != null ? info.isPaid : info.is_paid)) {
+      throw makeErr('paid_content', '该内容为付费或 VIP 内容，暂不支持播放', 403);
+    }
+    throw makeErr('no_audio', '该声音暂无可用音频', 404);
+  }
+  const media = candidates[chosen];
+  return {
+    url: media,
+    quality: chosen,
+    expiresAt: expiresOfUrl(media),
+    track: trackOf(info, { position: nonNeg(info.orderNo) || undefined })
+  };
+}
+
+/* 下载/代理用：解析并跟随一次 mobile 跳转（只接受白名单 CDN 落地地址） */
+async function resolveStreamUrl(store, params, opts) {
+  const env = envOf(opts);
+  const p = params || {};
+  const show = await url(store, p, opts);
+  let media = show.url;
+  try {
+    const u = new URL(media);
+    if (u.hostname.toLowerCase() === 'mobile.ximalaya.com') {
+      const res = await fetchWithTimeout(env, media, { method: 'GET', redirect: 'manual' });
+      const loc = headerOf(res, 'location');
+      const next = loc ? new URL(loc, media).toString() : '';
+      if (!next || !isCdnAllowed(next)) throw makeErr('invalid_media', '不受支持的音频来源', 502);
+      media = next;
+    }
+  } catch (e) {
+    if (e && e.code) throw e;
+  }
+  if (!isCdnAllowed(media)) throw makeErr('invalid_media', '不受支持的音频来源', 502);
+  return { url: media, quality: show.quality, expiresAt: expiresOfUrl(media), track: show.track };
+}
+
+async function related(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const albumId = requireId(params && params.albumId, '专辑');
+  return cached(env, 'related', albumId, TTL.album, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'mobile', '/album-mobile/album/similar/querySimilarAlbumList/ts-' + env.now(), {
+      query: { albumId: albumId }, account: 'auto'
+    }, o);
+    const data = res.data || {};
+    function listOf(v) {
+      if (!v) return [];
+      if (Array.isArray(v)) return v;
+      if (typeof v === 'object') {
+        if (Array.isArray(v.list)) return v.list;
+        if (Array.isArray(v.albums)) return v.albums;
+      }
+      return [];
+    }
+    const recRows = listOf(data.recommendAlbumResult).filter(function (r) { return r && r.adInfo == null; });
+    const anchorRows = listOf(data.anchorOtherAlbums).filter(function (r) { return r && r.adInfo == null; });
+    return {
+      recommendations: sectionOf(recRows, '收听本专辑的人也在听', false).albums,
+      anchorAlbums: sectionOf(anchorRows, '主播其他专辑', false).albums
+    };
+  });
+}
+
+async function profile(store, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const creds = readCreds(store, env);
+  if (!creds) throw makeErr('login_required', '请先登录喜马拉雅', 401);
+  const res = await request(store, 'GET', 'mobile', '/fmobile-user/homePage/ts-' + env.now(), {
+    query: { device: 'android', uid: creds.uid }, account: 'auto'
+  }, o);
+  const prof = profOf(res);
+  prof.uid = prof.uid || creds.uid;
+  prof.nickname = prof.nickname || creds.nickname || '';
+  prof.avatar = prof.avatar || creds.avatar || '';
+  prof.loggedIn = true;
+  return prof;
+}
+
+/* ── 个人数据（登录态，不缓存）── */
+function requireCreds(store, env) {
+  const creds = readCreds(store, env);
+  if (!creds) throw makeErr('login_required', '请先登录喜马拉雅', 401);
+  return creds;
+}
+
+async function subscriptions(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  requireCreds(store, env);
+  const p = params || {};
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 30 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 50) pageSize = 30;
+  const res = await request(store, 'GET', 'mobile', '/fsubscribe-web/subscribe/comprehensive/rank/' + env.now(), {
+    query: { pageId: page, sign: page === 1 ? 2 : 1, size: pageSize }, account: true
+  }, o);
+  const data = res.data || {};
+  const rows = Array.isArray(data.albumResults) ? data.albumResults : [];
+  const items = [];
+  const seen = {};
+  rows.forEach(function (row) {
+    if (!row || typeof row !== 'object') return;
+    const a = albumOf(row);
+    if (!a.id || seen[a.id]) return;
+    seen[a.id] = 1;
+    items.push({
+      album: a,
+      latestTitle: text(row.trackTitle),
+      unreadCount: nonNeg(row.unreadNum),
+      updatedAt: nonNeg(row.lastUpdateAt)
+    });
+  });
+  return { items: items, page: page, pageSize: pageSize, hasMore: data.hasMore === true };
+}
+
+async function subscribe(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  requireCreds(store, env);
+  const p = params || {};
+  const albumId = requireId(p.albumId, '专辑');
+  const on = p.on !== false && p.on !== 0 && p.on !== '0' && p.on !== 'false';
+  const path = on ? '/subscribe/album-subscribe/and/ask-anchor-info' : '/subscribe/album/subscribe/delete';
+  const res = await request(store, 'POST', 'mobile', path, {
+    data: { albumId: albumId }, form: true, account: true,
+    allowCodes: on ? ['791'] : []
+  }, o);
+  return { subscribed: on, already: on && (res.__xmlyRet === 791 || res.__xmlyRet === '791') };
+}
+
+async function likes(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  requireCreds(store, env);
+  const p = params || {};
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 30 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 50) pageSize = 30;
+  const res = await request(store, 'GET', 'mobile', '/lite-mobile/like/v1/user-likes', {
+    query: { pageId: page, pageSize: pageSize }, account: true
+  }, o);
+  let data = res.data;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { data = null; } }
+  data = (data && typeof data === 'object') ? data : {};
+  const rows = Array.isArray(data.dataList) ? data.dataList : [];
+  const maxPage = nonNeg(data.maxPageId);
+  const items = [];
+  const seen = {};
+  rows.forEach(function (row) {
+    if (!row || typeof row !== 'object') return;
+    if (nonNeg(row.resourceType) !== 1) return;
+    const t = trackOf({
+      trackId: row.trackId != null ? row.trackId : (row.id != null ? row.id : row.resourceId),
+      albumId: row.albumId, albumTitle: row.albumTitle, title: row.title, nickname: row.nickname,
+      duration: row.duration, coverLarge: row.coverLarge, coverSmall: row.coverSmall, cover: row.cover,
+      playtimes: row.playtimes, playCount: row.playCount, isPaid: row.paid != null ? row.paid : row.isPaid,
+      createdAt: row.createdAt
+    });
+    if (!t.id || !t.albumId || seen[t.id]) return;
+    seen[t.id] = 1;
+    items.push(t);
+  });
+  return {
+    items: items, page: page, pageSize: pageSize,
+    total: nonNeg(data.totalCount), hasMore: maxPage > 0 ? page < maxPage : false
+  };
+}
+
+async function like(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  requireCreds(store, env);
+  const p = params || {};
+  const trackId = requireId(p.trackId != null ? p.trackId : p.id, '声音');
+  let albumId = posId(p.albumId);
+  const on = p.on !== false && p.on !== 0 && p.on !== '0' && p.on !== 'false';
+  if (!albumId) {
+    const info = await request(store, 'GET', 'mobile', '/mobile/track/' + trackId, { query: { device: 'android' }, account: 'auto' }, o);
+    const t = trackOf(unwrapTrack(info));
+    albumId = t.albumId;
+  }
+  if (!albumId) throw makeErr('invalid_id', '专辑 ID 必须是正整数', 400);
+  await request(store, 'POST', 'mobile', on ? '/lite-mobile/like/v1/like' : '/lite-mobile/like/v1/dislike', {
+    data: { resourceId: trackId, albumId: albumId, resourceType: '1' }, form: true, account: true
+  }, o);
+  return { liked: on, trackId: trackId, albumId: albumId };
+}
+
+/* ── 云端收听历史 ── */
+function historySignature(params) {
+  const canonical = Object.keys(params || {}).sort().map(function (k) { return k + '=' + params[k] + '&'; }).join('') + HISTORY_MATERIAL;
+  let lower = '';
+  for (let i = 0; i < canonical.length; i++) {
+    const c = canonical.charCodeAt(i);
+    lower += (c >= 65 && c <= 90) ? String.fromCharCode(c + 32) : canonical.charAt(i);
+  }
+  return crypto.createHash('md5').update(lower, 'utf8').digest('hex');
+}
+
+function normalizeHistoryRow(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = toInt(raw.type);
+  if (type !== 1 && type !== 9) return null;
+  if (toInt(raw.deleteTime) > 0) return null;
+  const trackId = posId(raw.childId);
+  const albumId = posId(raw.itemId);
+  if (!trackId || !albumId) return null;
+  const duration = Math.max(0, Math.min(2147483647, toInt(raw.length)));
+  let position = Math.max(0, Math.min(2147483647, toInt(raw.breakSecond)));
+  if (duration > 0) position = Math.min(position, duration);
+  const cover = coverOf({ coverSmall: raw.itemCoverUrl, cover_url: raw.itemCoverUrl, cover: raw.itemCoverUrl });
+  const updatedAt = Math.max(0, Math.min(2115354119000, toInt(raw.endedAt))) / 1000;
+  return {
+    trackId: trackId, albumId: albumId, albumTitle: text(raw.itemTitle),
+    title: text(raw.childTitle), cover: cover,
+    position: position, duration: duration, updatedAt: updatedAt
+  };
+}
+
+async function historyAll(store, env, opts) {
+  const creds = requireCreds(store, env);
+  const items = new Map();
+  const pages = new Set();
+  for (let page = 1; page <= 10; page++) {
+    const res = await request(store, 'GET', 'cachedAlbum', '/nyx/v1/history/query/android', {
+      query: { pageId: String(page), pageSize: '100', syncPoint: '0', timeStamp: String(env.now()), uid: creds.uid },
+      account: true
+    }, opts);
+    let data = res.data;
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { data = null; } }
+    if (!data || typeof data !== 'object') throw makeErr('invalid_response', '历史记录格式无效', 502);
+    const raw = Array.isArray(data.listenModels) ? data.listenModels : null;
+    if (!raw || typeof data.hasMore !== 'boolean') throw makeErr('invalid_response', '历史分页格式无效', 502);
+    const sig = JSON.stringify(raw);
+    if (raw.length && pages.has(sig)) throw makeErr('repeated_page', '历史服务返回重复分页', 502);
+    pages.add(sig);
+    raw.forEach(function (row) {
+      const it = normalizeHistoryRow(row);
+      if (!it) return;
+      const prev = items.get(it.trackId);
+      if (!prev || it.updatedAt > prev.updatedAt) items.set(it.trackId, it);
+    });
+    if (!data.hasMore) break;
+    if (!raw.length) throw makeErr('invalid_response', '历史分页未返回记录', 502);
+  }
+  return Array.from(items.values()).sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+}
+
+async function history(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 50) pageSize = 20;
+  const all = await historyAll(store, env, o);
+  const sliced = all.slice((page - 1) * pageSize, page * pageSize);
+  return { items: sliced, page: page, pageSize: pageSize, total: all.length, hasMore: page * pageSize < all.length };
+}
+
+async function historySync(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const creds = requireCreds(store, env);
+  const p = params || {};
+  const trackId = requireId(p.trackId != null ? p.trackId : p.id, '声音');
+  const albumId = requireId(p.albumId, '专辑');
+  const position = Number(p.position);
+  if (!Number.isFinite(position) || position < 0 || position > 2147483647) throw makeErr('invalid_progress', '播放进度无效', 400);
+  const nowMs = Math.max(1, Math.min(2115354119000, Number(p.endedAt) || env.now()));
+  const startedAt = Math.max(1, Math.min(nowMs, Number(p.startedAt) || (nowMs - 1000)));
+  const duration = Number(p.duration);
+  const pos = (Number.isFinite(duration) && duration > 0) ? Math.min(position, duration) : position;
+  const t = XC.tokenOf(creds);
+  const rawToken = t.token.slice(t.uid.length + 1);
+  const ctx = {
+    uid: t.uid, token: rawToken, device: 'android', deviceId: t.deviceId,
+    version: '3.4.10', channel: 'and-f5', impl: 'com.ximalaya.ting.lite'
+  };
+  const base = {
+    mergeRecords: JSON.stringify([{
+      endedAt: String(Math.round(nowMs)), startedAt: String(Math.round(startedAt)), type: '1',
+      itemId: albumId, childId: trackId, breakSecond: String(Math.trunc(pos)), direction: 0
+    }])
+  };
+  const signature = historySignature(Object.assign({}, base, ctx));
+  const res = await request(store, 'POST', 'collector', '/nyx/v1/history/merge/android', {
+    data: Object.assign({}, base, { signature: signature }), form: true, account: true
+  }, o);
+  let data = res.data;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) { data = null; } }
+  const syncPoint = (data && typeof data === 'object' && data.syncPoint != null) ? toInt(data.syncPoint) : -1;
+  if (syncPoint < 0) throw makeErr('history_unconfirmed', '未能确认历史进度同步', 502);
+  return { ok: true, syncPoint: syncPoint };
+}
+
+/* 下载信息（供 UI 展示文件名/音质） */
+async function downloadInfo(store, params, opts) {
+  const p = params || {};
+  const trackId = requireId(p.trackId != null ? p.trackId : p.id, '声音');
+  const quality = String(p.quality || 'auto');
+  if (quality !== 'auto' && QUALITIES.indexOf(quality) < 0) throw makeErr('invalid_quality', '音质设置无效', 400);
+  const r = await url(store, { trackId: trackId, quality: quality }, opts);
+  const ext = /^m4a/.test(r.quality) ? 'm4a' : 'mp3';
+  const base = [r.track.artist || '', r.track.title || ''].map(function (s) { return String(s).trim(); }).filter(Boolean).join(' - ') || ('喜马拉雅-' + trackId);
+  const safe = base.replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_').replace(/[. ]+$/g, '').trim().slice(0, 80) || ('喜马拉雅-' + trackId);
+  return { trackId: trackId, quality: r.quality, ext: ext, fileName: safe + '.' + ext, expiresAt: r.expiresAt, track: r.track };
+}
+
+module.exports = {
+  ORIGINS, QUALITIES, KEY_AUTH, KEY_ENABLED,
+  status, loginConfig, loginSms, loginVerify, importCred, logout,
+  home, categories, catalogue, ranking, search, hotwords, album, albumTracks, track, url, related,
+  profile, subscriptions, subscribe, likes, like, history, historySync, downloadInfo,
+  resolveStreamUrl, isCdnAllowed, isValidMediaUrl,
+  _internals: {
+    request, attempt, isAllowed, isSignedAllowed, isPublicRead, isReadOnlyRequest,
+    encryptCred, decryptCred, readCreds, saveCred, historySignature, normalizeHistoryRow,
+    albumOf, trackOf, coverOf, collectCandidates, expiresOfUrl,
+    resetState, cooldowns, caches, pending, smsCooldown, usedLots, envOf, buildUrl
+  }
+};

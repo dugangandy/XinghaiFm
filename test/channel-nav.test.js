@@ -75,6 +75,9 @@ test('ofTrack：在线 / 视频 / 电台 / 空曲目', function () {
   assert.strictEqual(C.ofTrack({ track: { radio: true } }), 'radio');
   assert.strictEqual(C.ofTrack({ track: { kind: 'video', albumId: 'a1' }, albumOrigin: 'audiobook' }), 'video');
   assert.strictEqual(C.ofTrack({ track: { music: true }, albumOrigin: 'audiobook' }), 'music');
+  /* 喜马拉雅在线曲目固定归有声书频道 */
+  assert.strictEqual(C.ofTrack({ track: { xmly: true, kind: 'audio' }, view: 'music' }), 'audiobook');
+  assert.strictEqual(C.ofTrack({ track: { xmly: true }, albumOrigin: 'home' }), 'audiobook');
 });
 
 test('ofTrack：本地音频按专辑来源 / 当前频道判定，不被共用库的 music 标记带偏', function () {
@@ -114,6 +117,8 @@ test('ofView：顶层 tab 与各子页归属', function () {
   assert.strictEqual(C.ofView('cat', ''), 'home');
   /* 有声书频道的「查看全部」分类页归有声书频道 */
   assert.strictEqual(C.ofView('abcat', ''), 'audiobook');
+  /* 喜马拉雅在线有声书视图归有声书频道 */
+  assert.strictEqual(C.ofView('xmly', ''), 'audiobook');
   assert.strictEqual(C.ofView('hot', ''), 'home');
   ['fav', 'favTracks', 'continue', 'recent', 'stats', 'albumManage', 'downloads', 'dlAlbum', 'dlMore', 'dlRemove'].forEach(function (v) {
     assert.strictEqual(C.ofView(v, ''), 'me');

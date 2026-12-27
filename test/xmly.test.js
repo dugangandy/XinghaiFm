@@ -1,0 +1,454 @@
+/* 喜马拉雅门面（tools/xmly.js）单测：归一化、缓存、音质阶梯与解密、专辑排序、搜索/榜单、
+   历史与个人数据、流解析。全部 mock fetch。
+   跑法：node --test test/xmly.test.js */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const X = require('../tools/xmly');
+const XC = require('../tools/xmly-crypto');
+const nodeCrypto = require('node:crypto');
+function rawEncryptUrl(text) {
+  const c = nodeCrypto.createCipheriv('aes-128-ecb', XC.PLAY_KEY, null);
+  const out = Buffer.concat([c.update(Buffer.from(text, 'utf8')), c.final()]).toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+  return out + '\n';
+}
+
+function memStore() {
+  const data = {};
+  return {
+    data: data,
+    get(k, d) { return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : d; },
+    set(k, v) { data[k] = v; }
+  };
+}
+function jsonRes(obj, status, headers) {
+  const text = JSON.stringify(obj);
+  const h = {};
+  Object.keys(headers || {}).forEach(function (k) { h[k.toLowerCase()] = String(headers[k]); });
+  return {
+    status: status == null ? 200 : status,
+    headers: { get(n) { return h[String(n).toLowerCase()] != null ? h[String(n).toLowerCase()] : null; } },
+    async arrayBuffer() { return Buffer.from(text, 'utf8'); }
+  };
+}
+function makeFetch(handler) {
+  const calls = [];
+  function fetchImpl(url, init) {
+    calls.push({ url: String(url), method: (init && init.method) || 'GET', headers: (init && init.headers) || {}, body: init && init.body });
+    return Promise.resolve(handler(String(url), init || {}, calls.length - 1));
+  }
+  fetchImpl.calls = calls;
+  return fetchImpl;
+}
+const NOW = () => 1700000000000;
+
+test('categories：过滤隐藏/子分类并去重，结果缓存', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 200,
+    data: { categories: [
+      { id: 1, title: '有声书', parentId: 0, isDisplay: true },
+      { id: 1, title: '重复', parentId: 0 },
+      { id: 2, title: '隐藏', parentId: 0, isDisplay: false },
+      { id: 3, title: '子类', parentId: 1 },
+      { id: 4, title: ' 相声评书 ', parentId: '0' }
+    ] }
+  }));
+  const a = await X.categories(store, { fetchImpl, now: NOW });
+  assert.deepEqual(a, [{ id: 1, title: '有声书' }, { id: 4, title: '相声评书' }]);
+  const b = await X.categories(store, { fetchImpl, now: NOW });
+  assert.deepEqual(b, a);
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.calls[0].headers['Cookie'], undefined);
+});
+
+test('catalogue：封面相对路径补 imagev2 域名、分页 hasMore、sort/page 校验', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 200,
+    data: {
+      pageNum: 1, pageSize: 2, total: 5,
+      albums: [
+        { albumId: 11, albumTitle: '书一', albumUserNickName: '主播甲', albumCoverPath: 'storages/a/b.jpg', albumTrackCount: 12, albumPlayCount: 3456, isPaid: false, isFinished: 2 },
+        { albumId: 12, albumTitle: '书二', albumUserNickName: '主播乙', albumCoverPath: 'group1/M00/x.jpg', albumTrackCount: '8', albumPlayCount: 10, isPaid: true },
+        { albumId: 11, albumTitle: '重复', albumUserNickName: '主播甲' },
+        { albumId: 13, albumTitle: '已删', isDeleted: true }
+      ]
+    }
+  }));
+  const r = await X.catalogue(store, { categoryId: 7, sort: 2, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 5);
+  assert.equal(r.hasMore, true);
+  assert.equal(r.albums.length, 2);
+  assert.equal(r.albums[0].cover, 'https://imagev2.xmcdn.com/storages/a/b.jpg');
+  assert.equal(r.albums[1].cover, 'https://imagev2.xmcdn.com/group1/M00/x.jpg');
+  assert.equal(r.albums[0].artist, '主播甲');
+  assert.equal(r.albums[0].total, 12);
+  assert.equal(r.albums[0].finished, true);
+  assert.equal(r.albums[1].isPaid, true);
+  const u = new URL(fetchImpl.calls[0].url);
+  assert.equal(u.searchParams.get('categoryId'), '7');
+  assert.equal(u.searchParams.get('sort'), '2');
+  await assert.rejects(X.catalogue(store, { sort: 9 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_sort');
+  await assert.rejects(X.catalogue(store, { page: 0 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
+});
+
+test('album / albumTracks：跟随专辑默认顺序计算 isAsc 与集序号', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 100, title: '专辑', nickname: '主播', coverLarge: 'https://imagev2.xmcdn.com/c.jpg', intro: '简介', tracks: 3, isRecordDesc: true, isPaid: false, uid: 9 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: { album: { albumId: 100, coverLarge: 'https://imagev2.xmcdn.com/c.jpg' }, detail: { introRich: '富文本简介' }, anchor: { uid: 9, nickname: '主播', avatarPath: 'storages/av.jpg' } } });
+    }
+    if (url.indexOf('/mobile/v1/album/track/v2') >= 0) {
+      return jsonRes({ ret: 0, data: { totalCount: 3, pageId: 1, pageSize: 2, list: [
+        { trackId: 1001, title: '第1集', duration: 60, playUrl64: 'https://a.xmcdn.com/1.mp3', playtimes: 5 },
+        { trackId: 1002, title: '第2集', duration: 70, playUrl64: 'https://a.xmcdn.com/2.mp3' }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al = await X.album(store, { albumId: '100' }, { fetchImpl, now: NOW });
+  assert.equal(al.title, '专辑');
+  assert.equal(al.richIntro, '富文本简介');
+  assert.equal(al.anchor.nickname, '主播');
+  assert.equal(al.anchor.avatar, 'https://imagev2.xmcdn.com/storages/av.jpg');
+  assert.equal(al.isRecordDesc, true);
+
+  const tr = await X.albumTracks(store, { albumId: 100, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  const q = new URL(fetchImpl.calls.filter((c) => c.url.indexOf('/mobile/v1/album/track/v2') >= 0)[0].url).searchParams;
+  assert.equal(q.get('isAsc'), 'false');
+  assert.equal(q.get('pageId'), '1');
+  assert.equal(tr.total, 3);
+  assert.equal(tr.hasMore, true);
+  assert.equal(tr.ascending, true);
+  assert.equal(tr.tracks[0].orderNo, 1);
+  assert.equal(tr.tracks[1].orderNo, 2);
+  assert.equal(tr.tracks[0].albumId, '100');
+  assert.equal(tr.tracks[0].albumTitle, '专辑');
+  assert.equal(tr.tracks[0].cover, 'https://imagev2.xmcdn.com/c.jpg');
+  assert.equal(tr.tracks[0].hasAudio, true);
+
+  const desc = await X.albumTracks(store, { albumId: 100, page: 1, pageSize: 2, asc: false }, { fetchImpl, now: NOW });
+  const q2 = new URL(fetchImpl.calls.filter((c) => c.url.indexOf('/mobile/v1/album/track/v2') >= 0)[1].url).searchParams;
+  assert.equal(q2.get('isAsc'), 'true');
+  assert.equal(desc.tracks[0].orderNo, 3);
+  assert.equal(desc.tracks[1].orderNo, 2);
+});
+
+test('url：匿名取链按音质阶梯选择、解析过期时间、拒绝非 CDN 域名、不缓存', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const encM4a = rawEncryptUrl('https://audio.xmcdn.com/m4a128.m4a?expires=1700003600');
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 0,
+    trackId: 2001, title: '声音', albumId: 100, albumTitle: '专辑', nickname: '主播', duration: 120,
+    playUrl64: 'https://audio.xmcdn.com/64.mp3?expires=1700003600',
+    playUrl32: 'https://audio.xmcdn.com/32.mp3',
+    playUrlList: JSON.stringify([
+      { type: 'm4a_128', url: encM4a },
+      { type: 'm4a_24', url: 'https://audio.xmcdn.com/24.m4a' }
+    ])
+  }));
+  const r = await X.url(store, { trackId: '2001' }, { fetchImpl, now: NOW });
+  assert.equal(r.quality, 'm4a_128');
+  assert.equal(r.url, 'https://audio.xmcdn.com/m4a128.m4a?expires=1700003600');
+  assert.equal(r.expiresAt, 1700003600 * 1000 - 5000);
+  assert.equal(r.track.trackId, '2001');
+  const r64 = await X.url(store, { trackId: '2001', quality: 'mp3_64' }, { fetchImpl, now: NOW });
+  assert.equal(r64.quality, 'mp3_64');
+  assert.equal(r64.url, 'https://audio.xmcdn.com/64.mp3?expires=1700003600');
+  const rBad = await X.url(store, { trackId: '2001', quality: 'm4a_24' }, { fetchImpl, now: NOW });
+  assert.equal(rBad.quality, 'm4a_24');
+  assert.equal(fetchImpl.calls.length, 3, 'url 不缓存');
+  await assert.rejects(X.url(store, { trackId: '2001', quality: 'bad' }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_quality');
+
+  const evil = makeFetch(() => jsonRes({
+    ret: 0, trackId: 2002, playUrl64: 'https://evil.example.com/a.mp3'
+  }));
+  await assert.rejects(X.url(store, { trackId: '2002' }, { fetchImpl: evil, now: NOW }), (e) => e.code === 'no_audio');
+
+  const paid = makeFetch(() => jsonRes({ ret: 0, trackId: 2003, isPaid: true }));
+  await assert.rejects(X.url(store, { trackId: '2003' }, { fetchImpl: paid, now: NOW }), (e) => e.code === 'paid_content' && e.status === 403);
+
+  const redirect = await X.url(store, { trackId: '2004' }, {
+    fetchImpl: makeFetch(() => jsonRes({ ret: 0, trackId: 2004, playUrl64: 'http://mobile.ximalaya.com/mobile/redirect/free/play/2004/0' })),
+    now: NOW
+  });
+  assert.equal(redirect.url, 'https://mobile.ximalaya.com/mobile/redirect/free/play/2004/0');
+  await assert.rejects(X.url(store, { trackId: '2005' }, {
+    fetchImpl: makeFetch(() => jsonRes({ ret: 0, trackId: 2005, playUrl64: 'https://mobile.ximalaya.com/mobile/redirect/free/play/2005/0?x=1' })),
+    now: NOW
+  }), (e) => e.code === 'no_audio');
+});
+
+test('url：登录态走加密 baseInfo（AES 请求体 + 解密响应），失效回退匿名', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '888', token: 'tok8', deviceId: 'dev-8' }, { now: () => 1, secret: 'sec' });
+  let attempts = 0;
+  const fetchImpl = makeFetch((url, init) => {
+    if (url.indexOf('/fmobile-track/fmobile/track/v2/baseInfo') >= 0) {
+      attempts++;
+      if (attempts === 1) return jsonRes({}, 401);
+      const req = JSON.parse(init.body);
+      const decoded = JSON.parse(XC.decrypt(req.data.data, XC.PLAY_KEY));
+      assert.equal(decoded.trackId, '3001');
+      assert.equal(decoded.device, 'android');
+      const info = {
+        trackId: 3001, title: '登录态声音', albumId: 9, albumTitle: '专辑', duration: 30,
+        playUrlList: [{ type: 'm4a_64', url: 'https://audio.xmcdn.com/login.m4a?e=1700007200' }]
+      };
+      return jsonRes({ ret: 0, data: XC.encrypt({ trackInfo: info }, XC.PLAY_KEY) });
+    }
+    if (url.indexOf('/mobile/track/3001') >= 0) {
+      return jsonRes({ ret: 0, trackId: 3001, title: '匿名声音', duration: 30, playUrl64: 'https://audio.xmcdn.com/anon.mp3' });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r1 = await X.url(store, { trackId: '3001' }, { fetchImpl, secret: 'sec', now: NOW, sleep: () => Promise.resolve() });
+  assert.equal(r1.quality, 'mp3_64', '首次凭据失效回退匿名');
+  assert.match(fetchImpl.calls[0].headers['x-tk'], /^TAC/);
+
+  X._internals.resetState();
+  X._internals.saveCred(store, { uid: '888', token: 'tok8', deviceId: 'dev-8' }, { now: () => 1, secret: 'sec' });
+  const fetchImpl2 = makeFetch((url, init) => {
+    if (url.indexOf('/fmobile-track/fmobile/track/v2/baseInfo') >= 0) {
+      const info = {
+        trackId: 3001, title: '登录态声音', albumId: 9, albumTitle: '专辑', duration: 30,
+        playUrlList: [{ type: 'm4a_64', url: 'https://audio.xmcdn.com/login.m4a?e=1700007200' }]
+      };
+      return jsonRes({ ret: 0, data: XC.encrypt({ trackInfo: info }, XC.PLAY_KEY) });
+    }
+    if (url.indexOf('/mobile/track/3001') >= 0) {
+      return jsonRes({ ret: 0, trackId: 3001, title: '匿名声音', duration: 30, playUrl64: 'https://audio.xmcdn.com/anon.mp3' });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const prev = X._internals.saveCred(store, { uid: '888', token: 'tok8', deviceId: 'dev-8' }, { now: () => 1, secret: 'sec' });
+  const r2 = await X.url(store, { trackId: '3001' }, { fetchImpl: fetchImpl2, secret: 'sec', now: NOW, sleep: () => Promise.resolve() });
+  /* 上一次 401 已经把凭据标记失效；重新保存后恢复 */
+  assert.ok(prev);
+  assert.equal(r2.quality, 'm4a_64');
+  assert.equal(r2.url, 'https://audio.xmcdn.com/login.m4a?e=1700007200');
+  assert.equal(r2.track.title, '登录态声音');
+});
+
+test('search：all 三栏解析、单栏 kind、关键词与分页校验', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 200,
+    data: { result: {
+      album: { response: { numFound: 2, docs: [
+        { albumId: 21, title: '搜索专辑', nickname: '主播', coverLarge: 'https://imagev2.xmcdn.com/a.jpg', trackCount: 9, playCount: 100 }
+      ] } },
+      track: { response: { numFound: 1, docs: [
+        { id: 31, albumId: 21, albumTitle: '搜索专辑', title: '搜索声音', nickname: '主播', duration: 99, coverSmall: 'https://imagev2.xmcdn.com/s.jpg', playtimes: 7 }
+      ] } },
+      user: { response: { numFound: 1, docs: [
+        { uid: 41, nickname: '主播甲', smallPic: 'https://imagev2.xmcdn.com/u.jpg', tracks_counts: 5, followers_counts: 6, album_counts: 7, description: '介绍', isVerified: true }
+      ] } }
+    } }
+  }));
+  const r = await X.search(store, { q: ' 测试 ', kind: 'all', page: 1 }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 4);
+  assert.equal(r.albums.length, 1);
+  assert.equal(r.albums[0].id, '21');
+  assert.equal(r.tracks.length, 1);
+  assert.equal(r.tracks[0].id, '31');
+  assert.equal(r.tracks[0].title, '搜索声音');
+  assert.equal(r.anchors.length, 1);
+  assert.equal(r.anchors[0].uid, '41');
+  assert.equal(r.anchors[0].followersCount, 6);
+  const q = new URL(fetchImpl.calls[0].url).searchParams;
+  assert.equal(q.get('kw'), '测试');
+  assert.equal(q.get('core'), 'all');
+  assert.equal(q.get('device'), 'iPhone');
+  await assert.rejects(X.search(store, { q: '' }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_search');
+  await assert.rejects(X.search(store, { q: 'a', page: 0 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
+});
+
+test('ranking / hotwords / related：归一化', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
+      return jsonRes({ ret: 200, data: { clusterType: [
+        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 5, rankClusterCategories: [
+          { categoryId: 0, rankClusterId: 80, rankId: 90 },
+          { categoryId: 1, rankClusterId: 81, rankId: 91 }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/revision/rank/v3/element') >= 0) {
+      return jsonRes({ ret: 200, data: { typeId: 5, clusterId: 80, rankList: [
+        { rankId: 90, title: '热播榜', count: 2, albums: [
+          { id: 71, albumTitle: '榜一', anchorName: '主播', cover: 'https://imagev2.xmcdn.com/r.jpg', trackCount: 10, playCount: 999, description: 'd' }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/hotWordBillboard/list/2.0') >= 0) {
+      return jsonRes({ ret: 200, hotWordResultList: [
+        { word: '小说', display_word: '悬疑小说' }, { word: '   ' }, { word: '历史' }
+      ] });
+    }
+    if (url.indexOf('/querySimilarAlbumList/') >= 0) {
+      return jsonRes({ ret: 0, data: {
+        recommendAlbumResult: { list: [
+          { albumId: 81, albumTitle: '相关书', nickname: '主播', coverLarge: 'https://imagev2.xmcdn.com/x.jpg' },
+          { albumId: 81, albumTitle: '重复' },
+          { albumId: 82, adInfo: { x: 1 } }
+        ] },
+        anchorOtherAlbums: { list: [{ albumId: 83, albumTitle: '主播其他' }] }
+      } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const rk = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
+  assert.equal(rk.title, '全站热播榜');
+  assert.equal(rk.albums.length, 1);
+  assert.equal(rk.albums[0].title, '榜一');
+  assert.equal(rk.albums[0].playCount, 999);
+  const hw = await X.hotwords(store, { fetchImpl, now: NOW });
+  assert.deepEqual(hw, [{ word: '小说', displayWord: '悬疑小说' }, { word: '历史', displayWord: '历史' }]);
+  const rel = await X.related(store, { albumId: '100' }, { fetchImpl, now: NOW });
+  assert.equal(rel.recommendations.length, 1);
+  assert.equal(rel.recommendations[0].id, '81');
+  assert.equal(rel.anchorAlbums[0].id, '83');
+});
+
+test('个人数据：订阅列表/订阅（791 视为已订阅）/收藏/点赞/主页', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '555', token: 'tok5', deviceId: 'dev-5' }, { now: () => 1, secret: 's' });
+  const fetchImpl = makeFetch((url, init) => {
+    if (url.indexOf('/fsubscribe-web/subscribe/comprehensive/rank/') >= 0) {
+      return jsonRes({ ret: 0, data: { hasMore: true, albumResults: [
+        { albumId: 61, albumTitle: '订阅书', nickname: '主播', albumCoverPath: 'storages/s.jpg', albumTrackCount: 5, unreadNum: 2, trackTitle: '最新一集', lastUpdateAt: 1700000000000 }
+      ] } });
+    }
+    if (url.indexOf('/subscribe/album-subscribe/and/ask-anchor-info') >= 0) return jsonRes({ ret: 791 });
+    if (url.indexOf('/subscribe/album/subscribe/delete') >= 0) return jsonRes({ ret: 0 });
+    if (url.indexOf('/lite-mobile/like/v1/user-likes') >= 0) {
+      return jsonRes({ ret: 0, data: { pageId: 1, pageSize: 2, maxPageId: 1, totalCount: 1, dataList: [
+        { resourceType: 1, resourceId: 7001, albumId: 61, albumTitle: '订阅书', title: '喜欢的声音', nickname: '主播', duration: 33, coverSmall: 'https://imagev2.xmcdn.com/l.jpg', paid: false }
+      ] } });
+    }
+    if (url.indexOf('/lite-mobile/like/v1/like') >= 0) return jsonRes({ ret: 0 });
+    if (url.indexOf('/lite-mobile/like/v1/dislike') >= 0) return jsonRes({ ret: 0 });
+    if (url.indexOf('/fmobile-user/homePage/') >= 0) {
+      return jsonRes({ ret: 0, uid: 555, nickname: '我的号', mobileSmallLogo: '//imagev2.xmcdn.com/me.jpg', isVip: true, fansCount: 12 });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 's', now: NOW };
+  const subs = await X.subscriptions(store, { page: 1, pageSize: 5 }, o);
+  assert.equal(subs.items.length, 1);
+  assert.equal(subs.items[0].album.title, '订阅书');
+  assert.equal(subs.items[0].latestTitle, '最新一集');
+  assert.equal(subs.items[0].unreadCount, 2);
+  assert.equal(subs.hasMore, true);
+  const sub1 = await X.subscribe(store, { albumId: '61', on: true }, o);
+  assert.equal(sub1.subscribed, true);
+  assert.equal(sub1.already, true);
+  const post1 = fetchImpl.calls.filter((c) => c.url.indexOf('ask-anchor-info') >= 0)[0];
+  assert.equal(post1.method, 'POST');
+  assert.equal(post1.body, 'albumId=61');
+  assert.equal(post1.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  const sub2 = await X.subscribe(store, { albumId: '61', on: false }, o);
+  assert.equal(sub2.subscribed, false);
+  const likes = await X.likes(store, { page: 1, pageSize: 2 }, o);
+  assert.equal(likes.items.length, 1);
+  assert.equal(likes.items[0].id, '7001');
+  assert.equal(likes.items[0].title, '喜欢的声音');
+  const lk = await X.like(store, { trackId: '7001', albumId: '61', on: true }, o);
+  assert.equal(lk.liked, true);
+  const lk2 = await X.like(store, { trackId: '7001', albumId: '61', on: false }, o);
+  assert.equal(lk2.liked, false);
+  const prof = await X.profile(store, o);
+  assert.equal(prof.nickname, '我的号');
+  assert.equal(prof.avatar, 'https://imagev2.xmcdn.com/me.jpg');
+  assert.equal(prof.vip, true);
+  assert.equal(prof.fans, 12);
+});
+
+test('history：分页拉取、去重取新、剔除删除/无效行；historySync 签名与确认', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '555', token: 'tok5', deviceId: 'dev-5' }, { now: () => 1, secret: 's' });
+  let pageCalls = 0;
+  const fetchImpl = makeFetch((url, init) => {
+    if (url.indexOf('/nyx/v1/history/query/android') >= 0) {
+      pageCalls++;
+      if (pageCalls === 1) {
+        return jsonRes({ ret: 0, data: JSON.stringify({ hasMore: true, listenModels: [
+          { type: 1, deleteTime: 0, childId: 8001, itemId: 9001, childTitle: '第一章', itemTitle: '书', itemCoverUrl: 'https://imagev2.xmcdn.com/h.jpg', breakSecond: 30, length: 100, endedAt: 1700000000000 },
+          { type: 1, deleteTime: 0, childId: 8002, itemId: 9001, childTitle: '已删', breakSecond: 1, length: 10, endedAt: 1700000001000, deleteTime: 5 }
+        ] }) });
+      }
+      return jsonRes({ ret: 0, data: { hasMore: false, listenModels: [
+        { type: 1, deleteTime: 0, childId: 8001, itemId: 9001, childTitle: '第一章新', itemTitle: '书', breakSecond: 80, length: 100, endedAt: 1700000500000 },
+        { type: 9, deleteTime: 0, childId: 8003, itemId: 9002, childTitle: '二', itemTitle: '书二', breakSecond: 5, length: 50, endedAt: 1700000600000 }
+      ] } });
+    }
+    if (url.indexOf('/nyx/v1/history/merge/android') >= 0) {
+      return jsonRes({ ret: 0, data: JSON.stringify({ syncPoint: 12345 }) });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 's', now: NOW };
+  const h = await X.history(store, { page: 1, pageSize: 10 }, o);
+  assert.equal(h.total, 2);
+  assert.equal(h.items[0].trackId, '8003');
+  assert.equal(h.items[1].trackId, '8001');
+  assert.equal(h.items[1].position, 80);
+  assert.equal(h.items[1].updatedAt, 1700000500);
+  assert.equal(pageCalls, 2);
+  assert.match(fetchImpl.calls[0].url, /uid=555/);
+  const pg = await X.history(store, { page: 2, pageSize: 1 }, o);
+  assert.equal(pg.items.length, 1);
+  assert.equal(pg.hasMore, false);
+
+  const sync = await X.historySync(store, { trackId: '8001', albumId: '9001', position: 80, duration: 100, startedAt: 1700000000000, endedAt: 1700000500000 }, o);
+  assert.equal(sync.ok, true);
+  assert.equal(sync.syncPoint, 12345);
+  const mergeCall = fetchImpl.calls.filter((c) => c.url.indexOf('/history/merge/android') >= 0)[0];
+  const form = new URLSearchParams(mergeCall.body);
+  assert.ok(form.get('signature'));
+  assert.equal(form.get('mergeRecords'), JSON.stringify([{ endedAt: '1700000500000', startedAt: '1700000000000', type: '1', itemId: '9001', childId: '8001', breakSecond: '80', direction: 0 }]));
+
+  const bad = makeFetch(() => jsonRes({ ret: 0, data: { hasMore: false, listenModels: [] } }));
+  const sig = X._internals.historySignature({ a: '1', B: 'x' });
+  assert.match(sig, /^[0-9a-f]{32}$/);
+  const failSync = makeFetch(() => jsonRes({ ret: 0, data: JSON.stringify({}) }));
+  await assert.rejects(X.historySync(store, { trackId: '8001', albumId: '9001', position: 1 }, Object.assign({}, o, { fetchImpl: failSync })), (e) => e.code === 'history_unconfirmed');
+  assert.ok(bad);
+});
+
+test('resolveStreamUrl：跟随 mobile 跳转并校验 CDN 落地地址；非 CDN 拒绝', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  let step = 0;
+  const fetchImpl = makeFetch((url) => {
+    step++;
+    if (url.indexOf('/mobile/track/4001') >= 0) {
+      return jsonRes({ ret: 0, trackId: 4001, playUrl64: 'https://mobile.ximalaya.com/mobile/redirect/free/play/4001/0' });
+    }
+    if (url.indexOf('mobile.ximalaya.com/mobile/redirect') >= 0) {
+      return jsonRes({}, 302, { location: 'https://audio.xmcdn.com/final.mp3' });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r = await X.resolveStreamUrl(store, { trackId: '4001' }, { fetchImpl, now: NOW });
+  assert.equal(r.url, 'https://audio.xmcdn.com/final.mp3');
+  assert.ok(step >= 2);
+  assert.equal(X.isCdnAllowed('https://audio.xmcdn.com/a.mp3'), true);
+  assert.equal(X.isCdnAllowed('https://evil.com/a.mp3'), false);
+  assert.equal(X.isCdnAllowed('https://xmcdn.com.evil.com/a.mp3'), false);
+});

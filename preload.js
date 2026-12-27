@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('fmNative', {
   geo: () => ipcRenderer.invoke('fm:geo'),
   /* 在线音乐（网易云）代理：返回 { ok, data } 或 { ok:false, error } */
   online: (name, params) => ipcRenderer.invoke('fm:online', name, params),
+  /* 喜马拉雅有声书代理：返回 { ok, data } 或 { ok:false, error, status, code } */
+  xmly: (name, params) => ipcRenderer.invoke('fm:xmly', name, params),
   /* 转码：flv 先重封装成 mp4 再播，返回 { url } 或 { error }。
      id 用来取消：页面切到别的集时调 cancelPrepare(id)，主进程会停掉这次转码 */
   prepare: (rel, id) => ipcRenderer.invoke('fm:prepare', rel, id),
