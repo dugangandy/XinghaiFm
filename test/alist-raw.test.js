@@ -80,6 +80,17 @@ test('票据 / 直链路由 / media 分派 / CSP 白名单', async function (t) 
     assert.match(csp, /https:\/\/\*\.music\.126\.net/, 'CSP 应放行网易云 CDN 直链，否则 Electron/网页端会被 media-src 拦掉');
     assert.match(csp, /media-src/);
 
+    /* 喜马拉雅登录的极验 v4（gt4.js + gcaptcha4 iframe + 接口）必须放行，
+       否则页面报「无法加载安全验证」 */
+    const dirOf = function (name) {
+      const d = csp.split(';').map(function (x) { return x.trim(); }).find(function (x) { return x.indexOf(name + ' ') === 0; });
+      return d || '';
+    };
+    assert.match(dirOf('script-src'), /https:\/\/\*\.geetest\.com/, 'script-src 应放行极验脚本');
+    assert.match(dirOf('connect-src'), /https:\/\/\*\.geetest\.com/, 'connect-src 应放行极验接口');
+    assert.match(dirOf('frame-src'), /https:\/\/\*\.geetest\.com/, 'frame-src 应放行极验验证框 iframe');
+    assert.match(dirOf('style-src'), /https:\/\/\*\.geetest\.com/, 'style-src 应放行极验样式');
+
     const rel = '音乐/单曲.flac';
     const ticketRes = await fetch(base + '/api/ticket?scope=alist&libId=l2&rel=' + encodeURIComponent(rel), { headers: H });
     const ticket = await ticketRes.json();

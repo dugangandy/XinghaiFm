@@ -593,20 +593,25 @@ const NETEASE_MEDIA_CSP = ['*.music.126.net', 'music.126.net', '*.music.163.com'
   return 'https://' + h + ' http://' + h;
 }).join(' ');
 const MEDIA_CSP_EXTRA = YT_CSP_EXTRA + ' ' + NETEASE_MEDIA_CSP;
+/* 喜马拉雅登录用极验 v4（gt4.js）：脚本/样式/验证弹层/接口都在 geetest.com 子域，
+   不放行的话页面会报「无法加载安全验证」（只有导入凭据兜底可用）。 */
+const GEETEST_CSP = 'https://*.geetest.com https://geetest.com';
 
 const CSP = [
   "default-src 'self'",
   /* wasm-unsafe-eval：客户端转码要编译 wma/ogg 的 WebAssembly 模块。
      只放开 wasm，不动 'unsafe-eval' 本身。 */
-  "script-src 'self' 'wasm-unsafe-eval'",
-  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'wasm-unsafe-eval' " + GEETEST_CSP,
+  "style-src 'self' 'unsafe-inline' " + GEETEST_CSP,
   "img-src 'self' data: blob: https: http:",
   "media-src 'self' blob: data: http://127.0.0.1:* " + MEDIA_CSP_EXTRA,
-  "connect-src 'self' http://127.0.0.1:* " + YT_CSP_EXTRA,
+  "connect-src 'self' http://127.0.0.1:* " + YT_CSP_EXTRA + ' ' + GEETEST_CSP,
+  /* 极验 v4 的验证框是 gcaptcha4.geetest.com 的 iframe */
+  "frame-src 'self' blob: " + GEETEST_CSP,
   /* hls.js 的 transmux worker 是从 blob: 建的，worker-src 不放行 blob 会把它降级成
      主线程转封装（能播，但更吃 CPU）。放行 blob: 即可，不放宽到任意源。 */
   "worker-src 'self' blob:",
-  "font-src 'self'",
+  "font-src 'self' " + GEETEST_CSP,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",

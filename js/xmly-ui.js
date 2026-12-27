@@ -538,7 +538,12 @@
         if (window.initGeetest4) resolve(window.initGeetest4);
         else reject(new Error('极验脚本不可用'));
       };
-      const bad = function () { if (done) return; done = true; reject(new Error('加载极验脚本失败')); };
+      /* 失败时把 script 标签摘掉：点重试时能重新拉一次，不会卡在已失败的旧标签上 */
+      const bad = function () {
+        if (done) return; done = true;
+        try { if (s && s.parentNode) s.parentNode.removeChild(s); } catch (e) {}
+        reject(new Error('加载极验脚本失败'));
+      };
       s.addEventListener('load', ok);
       s.addEventListener('error', bad);
       setTimeout(function () { if (!done && window.initGeetest4) ok(); else if (!done) bad(); }, 8000);
