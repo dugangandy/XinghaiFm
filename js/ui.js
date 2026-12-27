@@ -27,6 +27,8 @@
   }
   let gridTail = null;        // 还没画出来的专辑（滚动加载用）
   let trackTail = null;       // 手机端还没画出来的曲目（滚动加载用）
+  let abcatTail = null;       // 有声书分类全部页还没画出来的行（滚动加载用）
+  let abcatRowOpts = null;    // 分类全部页行渲染上下文（分区 / 浏览库）
   let gridOpts = null;        // 当前网格的渲染上下文（跨库浏览时带 browseLib，追加批次沿用）
   let trackOpts = null;       // 当前曲目列表的渲染上下文（同上）
   let searchTail = null;      // 搜索结果当前标签下、还没画出来的条目（滚动加载用）
@@ -1234,6 +1236,8 @@
   const channelTrail = [];
   /* 是否已经走过一次路由：冷启动直达深链（如 #/album/x）时没有“上一页”，不能拿初始 state.view 当来源频道 */
   let routeStarted = false;
+  /* 分类全部页是否由站内点进来：冷启动深链 / 刷新后桌面返回不能 history.back()（会离开应用） */
+  let abcatFromApp = false;
   /* 启动时按当前 hash 预置轨迹：走欢迎页（库还没恢复、没调 route）时也先记好首页，
      否则第一次点进音乐 / 广播频道，轨迹里只有频道自己，返回会直接退出 App */
   function initChannelTrail() {
@@ -1389,6 +1393,7 @@
     function navBtn(it, sub) {
       const on = (state.view === it.key
         || (it.key === 'home' && state.view === 'hot')   /* 热听榜单是首页快捷入口的子页 */
+        || (it.key === 'audiobook' && state.view === 'abcat')   /* 有声书分类全部页仍属于有声书频道 */
         || (it.key === 'downloads' && state.view.indexOf('dl') === 0)   /* dlAlbum / dlRemove */
         || (it.key === 'fav' && state.view === 'favTracks')) && !state.q;
       return '<button class="nav-item' + (sub ? ' sub' : '') + (on ? ' active' : '') + '" data-hash="' + it.hash + '">' +
@@ -1747,6 +1752,9 @@
     document.body.classList.toggle('radio-content-route', radioContent);
     /* 音乐频道：本地音乐 / 在线音乐入口与右上角搜索自成一行（手机端据此收起顶栏，见 mobile.css） */
     document.body.classList.toggle('music-route', state.view === 'music' && !state.q);
+    /* 有声书分类全部页：手机端顶栏只留返回箭头 + 居中分类名（见 mobile.css） */
+    const abcatRoute = state.view === 'abcat' && !state.q;
+    document.body.classList.toggle('abcat-route', abcatRoute);
     /* 内容页（有声书 / 影视 / 首页 / 专辑 / 分类 / 收藏 / 下载 / 列表及搜索态）：统一走 --cat-* 设计令牌；
        我的、电台、收听统计、专辑管理保持各自原有视觉 */
     const catalogContent = !!state.q ||
@@ -1762,6 +1770,7 @@
     const cfg = (isPhone() && !state.q)
       ? (radioStation ? { title: RP ? RP.titleFor(state.radioId) : '电台', search: false, settings: false }
         : radioSubTitle ? { title: radioSubTitle, search: false, settings: false }
+        : abcatRoute ? { title: abcatTitle(), search: false, settings: false }
         : PHONE_TOPBAR[state.view])
       : null;
     if (refs.topbar) {
@@ -1837,6 +1846,8 @@
       state.albumLib = seg[2] || '';
     }
     else if (seg[0] === 'cat') { state.view = 'cat'; state.cat = seg[1]; state.catKind = seg[2] || ''; }
+    /* 有声书频道的「查看全部」分类页：带浏览库口径，返回落有声书频道首页 */
+    else if (seg[0] === 'audiobook' && seg[1] === 'cat' && seg[2]) { state.view = 'abcat'; state.cat = seg[2]; }
     else if (seg[0] === 'downloads' && seg[2] === 'more') { state.view = 'dlMore'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[2] === 'remove') { state.view = 'dlRemove'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[1]) { state.view = 'dlAlbum'; state.albumId = seg[1]; }
@@ -1844,6 +1855,8 @@
     else if (seg[0] === 'settings' && seg[1] === 'albums') { state.view = 'albumManage'; }
     else if (seg[0] === 'radio' && seg[1]) { state.view = 'radio'; state.radioId = seg[1]; }
     else { state.view = seg[0]; }
+    /* 分类全部页：只有站内从别的页面点进来才保留历史返回；冷启动深链 / 刷新按回频道首页处理 */
+    if (state.view === 'abcat' && prevView !== 'abcat') abcatFromApp = !firstRoute;
     /* 点进专辑时记下来源频道，供返回落频道首页用：频道 tab、首页热听/分类、我的收藏/下载等
        都算来源（见 FM.channelNav.ofView）；搜索浮层打开的专辑按搜索发起时所在的页面算（state.view
        仍是浮层下面的页面），冷启动深链没有上一页；专辑内再跳到另一个专辑继承当前专辑来源 */
@@ -1868,6 +1881,8 @@
     state.gridShown = GRID_BATCH;   // 换页回到「只画第一批」
     gridTail = null;
     trackTail = null;
+    abcatTail = null;
+    abcatRowOpts = null;
     if (bootVisible()) { bootPending = true; return; }   // 启动遮罩还在：等撤遮罩前再画
     renderMain();
     renderNav();
@@ -1906,11 +1921,13 @@
     v.innerHTML = '';
     gridTail = null;
     trackTail = null;
+    abcatTail = null;
+    abcatRowOpts = null;
     searchTail = null;
     /* 批量下载/删除页：让页面铺满（没有播放条时不留底部空档） */
     /* 空库兜底按「当前视图实际用的模型」判断：跨库浏览时快照里可能有内容，活动库空也不能把页面判成欢迎页；
        跨库浏览遇到无缓存 / 库已丢由 viewKind / viewAlbum 自己给说明页 */
-    const kindB0 = (state.view === 'audiobook' || state.view === 'video' || state.view === 'music') ? kindBrowse(state.view) : null;
+    const kindB0 = (state.view === 'audiobook' || state.view === 'video' || state.view === 'music' || state.view === 'abcat') ? kindBrowse(state.view) : null;
     const albumB0 = state.view === 'album' ? albumBrowse() : null;
     const foreignView0 = !!((kindB0 && kindB0.foreign) || (albumB0 && albumB0.foreign));
     const viewAlbums = kindB0 ? (kindB0.model ? kindB0.model.albums() : null)
@@ -1939,6 +1956,7 @@
     else if (state.view === 'stats') node = viewStats();
     else if (state.view === 'albumManage') node = viewAlbumManage();
     else if (state.view === 'audiobook') node = viewKind('audio');
+    else if (state.view === 'abcat') node = viewAudiobookCat();
     else if (state.view === 'video') node = viewKind('video');
     else if (state.view === 'radio') node = renderRadioRoute(state.radioId);
     else if (state.view === 'music') node = viewKind('music');
@@ -2116,16 +2134,17 @@
   function maybeLoadMore() {
     if (moreTick) return;
     function searchHas() { return !!(searchTail && searchTail.items.length); }
-    if (!gridTail && !trackTail && !searchHas()) return;
+    if (!gridTail && !trackTail && !abcatTail && !searchHas()) return;
     const v = refs.view;
     if (v.scrollTop + v.clientHeight < v.scrollHeight - 900) return;
     moreTick = requestAnimationFrame(function () {
       moreTick = 0;
       if (gridTail) appendGridBatch();
       if (trackTail) appendTrackBatch();
+      if (abcatTail) appendAbcatRows();
       if (searchHas()) appendSearchBatch();
       /* 一批不够铺满（或机型很矮）时接着往下补，不然不会再触发 scroll 就卡住了 */
-      if (gridTail || trackTail || searchHas()) maybeLoadMore();
+      if (gridTail || trackTail || abcatTail || searchHas()) maybeLoadMore();
     });
   }
 
@@ -2209,10 +2228,11 @@
   const HOME_COLS_MAX = 8;          // 桌面宽屏最多每行 8 个
   const HOME_CARD_MIN = 150;        // 桌面每张专辑卡的目标最小宽度（px）
   const HOME_GRID_GAP = 14;         // 与 .home-sec-grid 列间距保持一致
-  const HOME_MAX_W = 1360;          // 与 .home-page max-width 保持一致
+  const HOME_MAX_W = 1360;          // 与 .home-page / .ab-page max-width 保持一致
   let homeColsNow = 0;              // 当前首页实际列数，宽度变化时用来判断是否需要重画
-  /* 首页专辑列数：手机固定 3 列；桌面按主内容区实际可用宽度增加列数，4～8 列自适应 */
-  function homeCols() {
+  /* 首页 / 有声书专辑列数：手机固定 3 列；桌面按主内容区实际可用宽度增加列数，4～8 列自适应。
+     pad 是卡片容器左右内边距之和：首页分类卡片各 14px（默认 28），有声书无卡片容器传 0 */
+  function homeCols(pad) {
     if (isPhone()) return HOME_COLS_MIN;
     let avail = 0;
     try {
@@ -2226,14 +2246,14 @@
       /* 初始化早期拿不到 .view 宽度时的兜底：桌面侧栏 264 + 左右内边距 30 */
       avail = window.innerWidth - (window.innerWidth >= 980 ? 264 + 60 : 32);
     }
-    const contentW = Math.min(avail, HOME_MAX_W) - 28;   /* 分类卡片左右 padding 各 14 */
+    const contentW = Math.min(avail, HOME_MAX_W) - (pad === undefined ? 28 : pad);
     const cols = Math.floor((contentW + HOME_GRID_GAP) / (HOME_CARD_MIN + HOME_GRID_GAP));
     return Math.max(HOME_COLS_MIN, Math.min(HOME_COLS_MAX, cols || HOME_COLS_MIN));
   }
-  /* 宽度跨过列数阈值（窗口缩放 / 桌面侧栏折叠）时，按新列数静默重排首页 */
+  /* 宽度跨过列数阈值（窗口缩放 / 桌面侧栏折叠）时，按新列数静默重排首页 / 有声书页 */
   function homeColsSync() {
-    if (state.view !== 'home' || state.q) return;
-    const cols = homeCols();
+    if ((state.view !== 'home' && state.view !== 'audiobook') || state.q) return;
+    const cols = state.view === 'audiobook' ? homeCols(0) : homeCols();
     if (cols === homeColsNow) return;
     homeColsNow = cols;
     const top = refs && refs.view ? refs.view.scrollTop : 0;
@@ -8165,53 +8185,219 @@
     return wrap;
   }
 
-  /* ── 有声书 / 影视：按固定来源库渲染（别的库走只读快照，不切活动库、不断播）；
-     音乐频道统一走在线音乐外壳（推荐 / 发现 / 榜单 / 歌手 / 精选），来源不在本页切换 ── */
+  /* ── 有声书频道：无页头，按分类分组（与首页同一套分组），每块露 2 行 + 「查看全部」 ──
+     数据口径与首页一致：来源库来自 tabLib，别的库走只读快照；跨库只读时卡片只进只读详情、播放键才切库。 */
+  function audiobookInfo() {
+    const B = kindBrowse('audio');
+    if (!B.model) return { B: B, info: null };
+    return { B: B, info: homeSections(B.model, B.libId) };
+  }
+  /* 「查看全部」分类页的数据：沿用首页分组里的命名分类 / 未分类 / 全部专辑 */
+  function audiobookCatInfo() {
+    const k = audiobookInfo();
+    const id = state.cat || '';
+    k.sec = k.info ? (k.info.secs.filter(function (s) { return s.id === id; })[0] || null) : null;
+    return k;
+  }
+  /* 手机端顶栏标题：分类全部页的分类名 */
+  function abcatTitle() {
+    const k = audiobookCatInfo();
+    return (k.sec && k.sec.name) || '有声书';
+  }
+  function abNoIndexHtml(B, iconName) {
+    return '<div class="empty"><div class="empty-art">' + icon(iconName || 'headphones') + '</div>' +
+      '<h3>「' + esc(browseName(B)) + '」在本机还没有索引</h3>' +
+      '<p>切到这个资源库扫描一次后，就能在这里浏览它（切换会停止当前播放）。</p>' +
+      '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
+      '</div>';
+  }
+  function bindAbScan(wrap, B) {
+    const scan0 = wrap.querySelector('.browse-scan');
+    if (scan0) scan0.onclick = function () { switchLib(B.libId, { keepRoute: true }); };
+  }
+
+  /* ── 影视：按固定来源库渲染（别的库走只读快照，不切活动库、不断播） ── */
   function viewKind(kind) {
     if (kind === 'music') return viewOnlineMusic();
-    const isV = kind === 'video';
-    const title = isV ? '影视' : '有声书';
-    const artIcon = isV ? 'video' : 'headphones';
+    if (kind === 'audio') return viewAudiobook();
     const B = kindBrowse(kind);
     const name = browseName(B);
     const foreign = B.foreign;
     const wrap = U.el('div');
     const head = '<div class="view-head"><div>' +
-          '<div class="page-title">' + title + '</div>' +
+          '<div class="page-title">影视</div>' +
           '<div class="page-sub">' + esc(name) + '</div>' +
-        '</div>' +
-        (isV ? '' : '<button class="chip libpick-chip">' + icon('library') + '选择资源库</button>') +
-        '</div>';
+        '</div></div>';
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
-      wrap.innerHTML = head +
-        '<div class="empty"><div class="empty-art">' + icon(artIcon) + '</div>' +
-          '<h3>「' + esc(name) + '」在本机还没有索引</h3>' +
-          '<p>切到这个资源库扫描一次后，就能在这里浏览它（切换会停止当前播放）。</p>' +
-          '<div class="empty-actions"><button class="btn btn-primary browse-scan">切到该库并扫描</button></div>' +
-        '</div>';
-      const scan0 = wrap.querySelector('.browse-scan');
-      if (scan0) scan0.onclick = function () { switchLib(B.libId, { keepRoute: true }); };
+      wrap.innerHTML = head + abNoIndexHtml(B, 'video');
+      bindAbScan(wrap, B);
       if (foreign && B.libId) wrap.dataset.browse = B.libId;
       return wrap;
     }
-    const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) {
-      if (isV) return a.videoCount > 0;
-      return !a.videoCount;
-    });
+    const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
     if (foreign && B.libId) wrap.dataset.browse = B.libId;
-    const emptyHead = isV
-      ? (foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视')
-      : (foreign ? '「' + esc(name) + '」里没有有声书' : '这里还没有有声书');
-    const emptyTip = isV
-      ? '当前影视来源库没有视频文件。'
-      : '点右上「选择资源库」可以换一个库浏览，不会打断当前播放。';
+    const emptyHead = foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视';
     wrap.innerHTML = head +
       (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
-        : '<div class="empty"><div class="empty-art">' + icon(artIcon) + '</div>' +
-          '<h3>' + emptyHead + '</h3><p>' + emptyTip + '</p></div>');
+        : '<div class="empty"><div class="empty-art">' + icon('video') + '</div>' +
+          '<h3>' + emptyHead + '</h3><p>当前影视来源库没有视频文件。</p></div>');
     const sub = wrap.querySelector('.page-sub');
-    if (sub) sub.textContent = name + ' · ' + (isV ? list.length + ' 部影视' : list.length + ' 个有声书专辑');
+    if (sub) sub.textContent = name + ' · ' + list.length + ' 部影视';
+    return wrap;
+  }
+
+  function viewAudiobook() {
+    const k = audiobookInfo();
+    const B = k.B;
+    const wrap = U.el('div');
+    if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
+    if (!k.info) {
+      wrap.innerHTML = abNoIndexHtml(B);
+      bindAbScan(wrap, B);
+      return wrap;
+    }
+    const info = k.info;
+    if (!info.secs.length) {
+      wrap.innerHTML = '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
+        '<h3>' + esc(B.foreign ? '「' + browseName(B) + '」里没有有声书' : '这里还没有有声书') + '</h3>' +
+        '<p>把有声书专辑放进资源库后重新扫描，就会出现在这里。</p></div>';
+      return wrap;
+    }
+    const cols = homeCols(0);
+    homeColsNow = cols;
+    const preview = cols * 2;
+    const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
+    wrap.innerHTML = '<div class="ab-page" style="--ab-cols:' + cols + '">' +
+      info.secs.map(function (sec) {
+        return '<section class="ab-sec" data-sec="' + esc(sec.id) + '">' +
+          '<header class="ab-sec-head">' +
+            '<h2 class="ab-sec-title">' + esc(sec.name) + '</h2>' +
+            '<button type="button" class="ab-sec-more" data-act="ab-sec-more" data-id="' + esc(sec.id) + '" aria-label="查看' + esc(sec.name) + '全部专辑">查看全部' + icon('chevron') + '</button>' +
+          '</header>' +
+          '<div class="ab-grid">' + sec.albums.slice(0, preview).map(function (a) { return albumCard(a, cardOpts); }).join('') + '</div>' +
+        '</section>';
+      }).join('') +
+    '</div>';
+    return wrap;
+  }
+
+  function abcatPills(a, sec) {
+    const out = [];
+    if (sec && sec.id !== '__all' && sec.name) out.push({ t: sec.name, on: true });
+    const tags = a.tags || [];
+    for (let i = 0; i < tags.length && out.length < 3; i++) {
+      const t = tags[i];
+      if (!t) continue;
+      if (out.some(function (x) { return x.t === t; })) continue;
+      out.push({ t: t, on: false });
+    }
+    return out.map(function (x) {
+      return '<span class="abcat-pill' + (x.on ? ' on' : '') + '">' + esc(x.t) + '</span>';
+    }).join('');
+  }
+  function abcatMeta(a) {
+    const bits = [];
+    if (a.count) bits.push(a.count + ' 集');
+    if (a.duration > 0) bits.push(fmtD(a.duration));
+    return bits.join(' · ');
+  }
+  function abcatRowHtml(a, sec, browseLib) {
+    const initial = initialOf(a);
+    const cover = a.cover || (browseLib && FM.covers ? FM.covers.forAlbum(a, browseLib) : null);
+    const art = cover
+      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+      : '<div class="rings"><i></i><i></i><i></i></div><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
+    const pills = abcatPills(a, sec);
+    const meta = abcatMeta(a);
+    const metaHtml = (pills || meta)
+      ? '<span class="abcat-meta">' +
+          (pills ? '<span class="abcat-tags">' + pills + '</span>' : '') +
+          (meta ? '<span class="abcat-num">' + meta + '</span>' : '') +
+        '</span>'
+      : '';
+    return '<button type="button" class="abcat-row" data-act="open-album" data-id="' + esc(a.id) + '"' +
+      (browseLib ? ' data-browse="' + esc(browseLib) + '"' : '') + '>' +
+      '<span class="card-cover abcat-cov' + (cover ? ' has-photo' : '') + (a.hidden ? ' is-hidden' : '') + '" style="' + U.coverVars(a.seed) + '">' + art +
+        (a.hidden ? '<span class="card-hidden" title="已隐藏">' + icon('eye-off') + '</span>' : '') +
+      '</span>' +
+      '<span class="abcat-info">' +
+        '<span class="abcat-name">' + esc(a.title || '') + '</span>' +
+        metaHtml +
+      '</span>' +
+    '</button>';
+  }
+  function abcatHeadHtml(title, count) {
+    return '<div class="abcat-head">' +
+      '<button type="button" class="abcat-back" data-act="abcat-back" aria-label="返回" title="返回">' + icon('chevron') + '</button>' +
+      '<h2 class="abcat-title">' + esc(title || '有声书') + '</h2>' +
+      (count ? '<span class="abcat-count">' + count + ' 个专辑</span>' : '') +
+    '</div>';
+  }
+  function abcatMoreHtml(rest) {
+    return '<div class="grid-more abcat-more"><button type="button" class="btn" data-act="abcat-more-rows">加载更多（还有 ' + rest + ' 个）</button></div>';
+  }
+  function paintAbcatMoreLabel() {
+    const box = refs.view.querySelector('.abcat-more');
+    if (!box) return;
+    const host = refs.view.querySelector('.abcat-list');
+    const rest = (abcatTail && host) ? Math.max(0, abcatTail.length - host.children.length) : 0;
+    if (!rest) { box.remove(); return; }
+    const btn = box.querySelector('button');
+    if (btn) btn.textContent = '加载更多（还有 ' + rest + ' 个）';
+  }
+  /* 分类全部页分批追加：只往现有 .abcat-list 里塞新行，不重建已经画好的那些 */
+  function appendAbcatRows() {
+    if (!abcatTail || !abcatRowOpts || state.view !== 'abcat') return;
+    const host = refs.view.querySelector('.abcat-list');
+    if (!host) { abcatTail = null; return; }
+    const shown = host.children.length;
+    const next = abcatTail.slice(shown, shown + GRID_BATCH);
+    if (!next.length) { abcatTail = null; paintAbcatMoreLabel(); return; }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = next.map(function (a) {
+      return abcatRowHtml(a, abcatRowOpts.sec, abcatRowOpts.browseLib);
+    }).join('');
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+    host.appendChild(frag);
+    state.gridShown = shown + next.length;
+    if (shown + next.length >= abcatTail.length) abcatTail = null;
+    paintAbcatMoreLabel();
+  }
+
+  function viewAudiobookCat() {
+    const k = audiobookCatInfo();
+    const B = k.B;
+    const sec = k.sec;
+    const wrap = U.el('div');
+    if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
+    let body;
+    if (!k.info) {
+      body = abNoIndexHtml(B);
+      abcatTail = null;
+      abcatRowOpts = null;
+    } else if (!sec || !sec.albums.length) {
+      body = '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
+        '<h3>这个分类里还没有专辑</h3><p>可能分类已被删除，或专辑都移走了。</p></div>';
+      abcatTail = null;
+      abcatRowOpts = null;
+    } else {
+      const browseLib = B.foreign ? B.libId : '';
+      const rows = sec.albums;
+      const shown = Math.min(rows.length, state.gridShown || GRID_BATCH);
+      state.gridShown = shown;
+      abcatRowOpts = { sec: sec, browseLib: browseLib };
+      abcatTail = rows.length > shown ? rows : null;
+      body = '<div class="abcat-list">' +
+        rows.slice(0, shown).map(function (a) { return abcatRowHtml(a, sec, browseLib); }).join('') +
+        '</div>' +
+        (abcatTail ? abcatMoreHtml(rows.length - shown) : '');
+    }
+    wrap.innerHTML = '<div class="abcat-wrap">' +
+      abcatHeadHtml(sec ? sec.name : '有声书', sec ? sec.albums.length : 0) +
+      body + '</div>';
+    bindAbScan(wrap, B);
     return wrap;
   }
 
@@ -11339,6 +11525,9 @@
           if (id === '__video') openLibRoute(actEl.dataset.lib, '#/video');
           else if (id) openLibRoute(actEl.dataset.lib, '#/cat/' + id + '/audio');
           break;
+        case 'ab-sec-more':
+          if (id) go('#/audiobook/cat/' + encodeURIComponent(id));
+          break;
         case 'home-retry': {
           const lid = actEl.dataset.lib || '';
           if (lid) { delete homeScanFailed[lid]; delete homeScanTried[lid]; homeScanForced[lid] = 1; }
@@ -11368,6 +11557,12 @@
         case 'open-downloads': if (FM.android) FM.android.openDownloads(); break;
         /* 桌面端页内返回保持浏览器后退；手机 / 壳内走频道收口，和硬件返回键一致 */
         case 'channel-back': if (inlineBack()) history.back(); else goBack(); break;
+        /* 有声书分类全部页返回：站内从有声书点进来才后退，冷启动深链 / 刷新回有声书首页，别离开应用 */
+        case 'abcat-back':
+          if (navLocked()) { toast(NAV_LOCK_TIP); break; }
+          if (inlineBack() && abcatFromApp) history.back();
+          else goChannelHome('audiobook');
+          break;
         case 'back': history.back(); break;
         case 'resume': { const t = L.track(id); if (t) P.playTrack(t); break; }
         case 'open-album':
@@ -11423,6 +11618,7 @@
           break;
         }
         case 'grid-more': appendGridBatch(); break;
+        case 'abcat-more-rows': appendAbcatRows(); break;
         case 'scan': addLibFlow(); break;
         case 'rescan': doScan(); break;
         case 'retry': location.reload(); break;

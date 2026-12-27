@@ -112,6 +112,8 @@ test('ofView：顶层 tab 与各子页归属', function () {
   assert.strictEqual(C.ofView('album', ''), 'home');
   /* 分类页（含首页「更多」带 /audio 过滤的）归首页，返回落首页而不是有声书频道 */
   assert.strictEqual(C.ofView('cat', ''), 'home');
+  /* 有声书频道的「查看全部」分类页归有声书频道 */
+  assert.strictEqual(C.ofView('abcat', ''), 'audiobook');
   assert.strictEqual(C.ofView('hot', ''), 'home');
   ['fav', 'favTracks', 'continue', 'recent', 'stats', 'albumManage', 'downloads', 'dlAlbum', 'dlMore', 'dlRemove'].forEach(function (v) {
     assert.strictEqual(C.ofView(v, ''), 'me');

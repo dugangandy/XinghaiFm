@@ -56,10 +56,12 @@
   }
 
   /* 子页 → 频道；albumChannel 由调用方按专辑来源算好。
-     分类页只从首页（分类/tab 行）进入，/audio 只是首页分类的音频过滤，不归有声书频道 */
+     分类页只从首页（分类/tab 行）进入，/audio 只是首页分类的音频过滤，不归有声书频道；
+     有声书频道里的「查看全部」分类页（abcat）从有声书页进入，归有声书频道 */
   function ofView(v, albumChannel) {
     if (v === 'album') return albumChannel || 'home';
     if (v === 'cat') return 'home';
+    if (v === 'abcat') return 'audiobook';
     if (v === 'hot') return 'home';
     if (v === 'fav' || v === 'favTracks' || v === 'continue' || v === 'recent' ||
         v === 'stats' || v === 'albumManage' || v === 'downloads' ||
