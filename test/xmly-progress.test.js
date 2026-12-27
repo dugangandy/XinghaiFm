@@ -114,7 +114,7 @@ function waitReady(base, ms) {
   })();
 }
 
-test('/api/xmly/progress：鉴权、校验、按用户隔离与写入限流', async function (t) {
+test('/api/xmly/progress：鉴权、校验、按用户隔离与写入限流；喜马拉雅凭据缺失不回 401', async function (t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-xmly-progress-'));
   const dbFile = path.join(dir, 'fm.db');
   const authFile = path.join(dir, '.auth.json');
@@ -198,4 +198,17 @@ test('/api/xmly/progress：鉴权、校验、按用户隔离与写入限流', as
   const codes = burst.map(x => x.status);
   assert.ok(codes.some(c => c === 429), '超限应返回 429，实际：' + codes.join(','));
   assert.ok(codes.some(c => c === 200), '限额内应成功');
+
+  /* 7. 未登录喜马拉雅时的凭据错误不能回 401：前端 apiFetch 会把 401 当成星海 FM 会话失效跳登录页。
+        返回 403 + x-xmly-code，前端据此显示「请先登录喜马拉雅」/打开喜马拉雅登录弹窗。 */
+  r = await fetch(base + '/api/xmly/profile', { headers: ah(admin) });
+  assert.equal(r.status, 403, '未登录喜马拉雅应 403 而不是 401');
+  assert.equal(r.headers.get('x-xmly-code'), 'login_required');
+  assert.match(await r.text(), /喜马拉雅/);
+  r = await fetch(base + '/api/xmly/history/sync', {
+    method: 'POST', headers: ah(admin),
+    body: JSON.stringify({ trackId: '100', albumId: '9', position: 10, duration: 100 })
+  });
+  assert.equal(r.status, 403, '播放中同步收听历史也不能回 401');
+  assert.equal(r.headers.get('x-xmly-code'), 'login_required');
 });

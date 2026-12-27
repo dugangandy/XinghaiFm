@@ -2814,6 +2814,13 @@ const server = http.createServer(async function (req, res) {
         return j && typeof j === 'object' ? j : {};
       } catch (e) { const er = new Error('请求格式错误'); er.status = 400; throw er; }
     };
+    /* 喜马拉雅账号未登录/失效也会抛 401，但不能原样回给前端：apiFetch 把所有 401
+       当成星海 FM 会话失效直接跳 /__auth 登录页（同网易云的处理）。这里统一转 403，
+       具体原因仍由 x-xmly-code 头带给前端。 */
+    const xstatus = function (st) {
+      const n = Number(st) || 502;
+      return n === 401 ? 403 : n;
+    };
     try {
       const qp = function (k, d) {
         const v = u.searchParams.get(k);
@@ -2830,7 +2837,7 @@ const server = http.createServer(async function (req, res) {
             return XMLY.resolveStreamUrl(xstore, { trackId: trackId, quality: quality }, xopts);
           }
         });
-        if (out.error) return send(res, out.status || 502, out.error, textH);
+        if (out.error) return send(res, xstatus(out.status), out.error, textH);
         res.writeHead(out.status, out.headers);
         const stream = out.stream;
         stream.on('error', function () { try { res.destroy(); } catch (e) {} });
@@ -2926,7 +2933,7 @@ const server = http.createServer(async function (req, res) {
       const headers = { 'content-type': 'text/plain; charset=utf-8' };
       if (e && e.code) headers['x-xmly-code'] = String(e.code);
       if (e && e.retryAfterMs) headers['retry-after'] = String(Math.ceil(e.retryAfterMs / 1000));
-      return send(res, (e && e.status) || 502, (e && e.message) || '喜马拉雅接口失败', headers);
+      return send(res, xstatus(e && e.status), (e && e.message) || '喜马拉雅接口失败', headers);
     }
   }
 
