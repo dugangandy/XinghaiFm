@@ -342,3 +342,19 @@ test('下一首播放：队列为空时直接作为新队列从头播放', async
   assert.equal(P.index, 0);
   assert.equal(P.playing, true);
 });
+
+test('下一首播放：传入列表里的重复 id 与无 id 项被去重 / 丢弃', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  const noId = { title: '无 id' };
+  const added = P.playNext([tracks.B, tracks.B, noId, tracks.C, tracks.C]);
+  assert.deepEqual(added.map(t => t.id), ['B', 'C'], '空队列分支也先去重过滤');
+  await tick(40);
+  assert.deepEqual(P.queue.map(t => t.id), ['B', 'C']);
+
+  P.setQueue([tracks.A, tracks.B], 0, { autoplay: true });
+  await tick(40);
+  const added2 = P.playNext([tracks.X, tracks.X, noId, tracks.B]);
+  assert.deepEqual(added2.map(t => t.id), ['X'], '非空队列：入参重复的 X 只插一次，无 id 丢弃，已在队列的 B 跳过');
+  assert.deepEqual(P.queue.map(t => t.id), ['A', 'X', 'B']);
+});

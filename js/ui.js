@@ -4780,6 +4780,12 @@
       const lb = b.querySelector('[data-odm-dllabel]');
       if (lb) lb.textContent = busy ? '下载中…' : '下载';
     });
+    /* 焦点所在的按钮被禁用（下载一开始就会）时浏览器会把焦点丢到 body，Esc / Tab 就再也到不了抽屉：
+       退回聚焦 sheet 容器（tabindex=-1），键盘仍留在模态里 */
+    if (activeInHost && activeEl && activeEl.isConnected && activeEl.disabled) {
+      const sheet = host.querySelector('.odm-sheet');
+      if (sheet) { try { sheet.focus({ preventScroll: true }); } catch (e) {} }
+    }
   }
   function odMultiRowHtml(item) {
     const id = String(item.id != null ? item.id : '');
@@ -4794,6 +4800,45 @@
         '<span class="odm-sub">' + tagVip + '<span class="odm-art">' + esc(sub || '未知歌手') + '</span></span>' +
       '</span>' +
     '</button>';
+  }
+  function onlineDailyFocusAct(kind) {
+    const host = document.getElementById('odMultiRoot');
+    if (!host) return;
+    const b = host.querySelector('[data-odm-act="' + kind + '"]');
+    if (b && !b.disabled) { try { b.focus({ preventScroll: true }); } catch (e) {} return; }
+    const sheet = host.querySelector('.odm-sheet');
+    if (sheet) { try { sheet.focus({ preventScroll: true }); } catch (e) {} }
+  }
+  /* 抽屉与「添加到」菜单共用的键盘处理：Esc 逐层收（先菜单后抽屉），Tab 把菜单项并进焦点圈 */
+  function onlineDailyMultiKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (menuEl) { closeMenu(); onlineDailyFocusAct('add'); return; }
+      onlineCloseDailyMulti(true);
+      return;
+    }
+    if (e.key !== 'Tab') { e.stopPropagation(); return; }
+    const host = document.getElementById('odMultiRoot');
+    const sheet = host && host.querySelector('.odm-sheet');
+    if (!host || !sheet) return;
+    let list = U.$$('button:not([disabled])', sheet);
+    if (menuEl) {
+      const mItems = U.$$('button:not([disabled])', menuEl);
+      const anchor = host.querySelector('[data-odm-act="add"]');
+      const ai = anchor ? list.indexOf(anchor) : -1;
+      /* 菜单项紧跟触发它的“添加到”按钮：开着菜单按 Tab 先进入菜单，而不是跳去下载 / 下一首 */
+      if (ai >= 0) list = list.slice(0, ai + 1).concat(mItems, list.slice(ai + 1));
+      else list = list.concat(mItems);
+    }
+    e.preventDefault();
+    if (!list.length) return;
+    const active = document.activeElement;
+    const i = list.indexOf(active);
+    const next = i >= 0
+      ? list[(i + (e.shiftKey ? list.length - 1 : 1)) % list.length]
+      : (e.shiftKey ? list[list.length - 1] : list[0]);
+    if (next) next.focus();
   }
   function onlineDailyMultiHost() {
     let host = document.getElementById('odMultiRoot');
@@ -4811,39 +4856,23 @@
       const act = e.target.closest('[data-odm-act]');
       if (act) { onlineDailyMultiAct(act.dataset.odmAct || '', act); return; }
     });
-    host.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        /* 菜单挂在 body 的全局层上：先收菜单，再按一次才关多选 */
-        if (menuEl) { closeMenu(); return; }
-        onlineCloseDailyMulti(true);
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      /* aria-modal：Tab 焦点圈在抽屉里 */
-      const sheet = host.querySelector('.odm-sheet');
-      if (!sheet) return;
-      const list = U.$$('button:not([disabled])', sheet);
-      if (!list.length) { e.preventDefault(); return; }
-      const first = list[0], last = list[list.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !sheet.contains(active)) { e.preventDefault(); last.focus(); }
-      } else if (active === last || !sheet.contains(active)) {
-        e.preventDefault(); first.focus();
-      }
-    });
+    host.addEventListener('keydown', onlineDailyMultiKey);
     return host;
   }
   function onlinePaintDailyMulti() {
     const items = onlineState.daily || [];
-    if (!onlineState.dailySel || state.view !== 'music' || !onlineState.dailyOpen || !items.length) {
-      onlineDailyMultiHide();
+    if (!onlineState.dailySel) { onlineDailyMultiHide(); return; }
+    if (state.view !== 'music' || !onlineState.dailyOpen || !items.length) {
+      /* 状态已不可见：把 dailySel / 已选 / 菜单 / 触发按钮一起复位，别留下“看不见但还勾着”的残留 */
+      onlineCloseDailyMulti(false);
       return;
     }
     const host = onlineDailyMultiHost();
-    /* 整块重绘（打开 / 刷新列表后）会把焦点冲掉：按稳定特征记下当前控件，画完放回去 */
+    const oldList = host.querySelector('.odm-list');
+    const keepTop = oldList ? oldList.scrollTop : 0;
+    /* 整块重绘（打开 / 刷新列表后）会把焦点和滚动都冲掉：按稳定特征记下，画完放回去 */
     const active = document.activeElement;
+    const hadFocus = !!(active && host.contains(active));
     let focusSel = '';
     if (active && host.contains(active) && active.getAttribute) {
       const q = function (v) { return window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'); };
@@ -4869,9 +4898,19 @@
         '<span class="odm-sr" data-odm-live aria-live="polite"></span>' +
       '</section>';
     onlineDailySyncSel();
+    const newList = host.querySelector('.odm-list');
+    if (newList) newList.scrollTop = keepTop;
+    let restored = false;
     if (focusSel) {
       const target = host.querySelector(focusSel);
-      if (target && !target.disabled) { try { target.focus({ preventScroll: true }); } catch (e) {} }
+      if (target && !target.disabled) {
+        try { target.focus({ preventScroll: true }); restored = true; } catch (e) {}
+      }
+    }
+    /* 原焦点控件还在但已不可用（或只剩 sheet 本身）：退回聚焦 sheet，键盘别落到 body */
+    if (hadFocus && !restored) {
+      const sheet = host.querySelector('.odm-sheet');
+      if (sheet) { try { sheet.focus({ preventScroll: true }); } catch (e) {} }
     }
   }
   function onlineOpenDailyMulti() {
@@ -4888,8 +4927,10 @@
       trigger.setAttribute('aria-expanded', 'true');
     }
     onlinePaintDailyMulti();
+    if (!onlineState.dailySel) return;
     const close = document.querySelector('#odMultiRoot [data-odm-close]');
     if (close) { try { close.focus({ preventScroll: true }); } catch (e) {} }
+    onlineDailyBgLock(true);
   }
   function onlineCloseDailyMulti(restoreFocus) {
     const was = !!onlineState.dailySel;
@@ -4913,14 +4954,13 @@
     if (kind === 'next') { onlineDailyPlayNextSel(items); return; }
     if (kind === 'add') {
       const allLiked = items.every(function (it) { return FM.online.isLiked(it.id); });
-      const refocus = function () {
-        const b = document.querySelector('#odMultiRoot [data-odm-act="add"]');
-        if (b && !b.disabled) { try { b.focus({ preventScroll: true }); } catch (e) {} }
-      };
-      openMenu(anchor, [
+      const refocus = function () { onlineDailyFocusAct('add'); };
+      const menu = openMenu(anchor, [
         { label: '加入播放队列', icon: 'queue-add', onClick: function () { onlineDailyQueueSel(items); refocus(); } },
         { label: allLiked ? '取消收藏所选' : '收藏所选', icon: allLiked ? 'heart-fill' : 'heart', onClick: function () { onlineDailyLikeSel(items); refocus(); } }
       ]);
+      /* 菜单挂在 body 上不在抽屉里：单独挂同一套键盘处理，Tab 才能进菜单、Esc 才能逐层收 */
+      if (menu) menu.addEventListener('keydown', onlineDailyMultiKey);
     }
   }
   function onlineDailyQueueSel(items) {
@@ -4943,7 +4983,8 @@
   function onlineDailyPlayNextSel(items) {
     const tracks = (items || []).map(function (it) { return FM.online.buildTrack(it); }).filter(function (t) { return t.mid; });
     if (!tracks.length) return;
-    const idle = !(P.queue && P.queue.length && P.current);
+    /* 与 playNext 的空队列判定保持一致：队列里有歌但还没起播（P.current 为空）时也是插入、不自动开播 */
+    const idle = !(P.queue && P.queue.length);
     const added = P.playNext(tracks);
     syncOnlineRows(refs.view || document);
     if (idle) toast('已开始播放所选歌曲（' + added.length + ' 首）');
@@ -4960,26 +5001,39 @@
     });
     if (!todo.length) { toast('所选歌曲已下载过或正在下载中'); return; }
     onlineState.dailyDlBusy = true;
+    /* 先把本轮要下的都标 busy：首帧重绘就是「下载中…」，不会先闪一下可按的下载 */
+    todo.forEach(function (it) { const id = String(it.id || ''); if (id) dl[id] = 'busy'; });
     onlineDailySyncSel();
     let ok = 0, fail = 0, saved = 0, lastErr = '';
-    for (let i = 0; i < todo.length; i++) {
-      const it = todo[i];
-      const id = String(it.id || '');
-      dl[id] = 'busy';
-      try {
-        const res = await FM.online.download(it, { level: FM.online.quality() });
-        dl[id] = 'done';
-        ok++;
-        if (res && res.filePath) saved++;
-      } catch (e) {
-        delete dl[id];
-        fail++;
-        lastErr = (e && e.message) || '网络异常';
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        const it = todo[i];
+        const id = String(it.id || '');
+        dl[id] = 'busy';
+        try {
+          const res = await FM.online.download(it, { level: FM.online.quality() });
+          dl[id] = 'done';
+          ok++;
+          if (res && res.filePath) saved++;
+        } catch (e) {
+          delete dl[id];
+          fail++;
+          lastErr = (e && e.message) || '网络异常';
+        }
+        onlineDailySyncSel();
       }
+    } catch (e) {
+      if (fail === 0) fail++;
+      if (!lastErr) lastErr = (e && e.message) || '网络异常';
+    } finally {
+      /* 无论中途出什么岔子都要解锁按钮并清掉残留的 busy，别让抽屉卡在「下载中…」 */
+      todo.forEach(function (it) {
+        const id = String(it.id || '');
+        if (dl[id] === 'busy') delete dl[id];
+      });
+      onlineState.dailyDlBusy = false;
       onlineDailySyncSel();
     }
-    onlineState.dailyDlBusy = false;
-    onlineDailySyncSel();
     if (!ok) toast('下载失败：' + lastErr, 'warn');
     else if (saved === ok && !fail) toast('已保存 ' + ok + ' 首到「下载/星海FM」');
     else if (!fail) toast('已开始下载 ' + ok + ' 首');
@@ -13797,6 +13851,8 @@
         if (e.key === 'Escape') document.activeElement.blur();
         return;
       }
+      /* 多选抽屉内的按键由抽屉自己处理（空格激活按钮、方向键滚列表）；挂在 body 的「添加到」菜单也不吃全局快捷键 */
+      if (e.target && e.target.closest && (e.target.closest('#odMultiRoot') || (onlineState.dailySel && e.target.closest('.menu-pop')))) return;
       /* 首页自动补扫期间临时切库：播放快捷键全部停用，避免暂停中的曲目被播放/切集到别的库 */
       if (document.body.classList.contains('home-scanning')) return;
       /* 「我的」页也显示底部迷你播放条，播放快捷键与其它顶层页保持一致 */
@@ -13832,6 +13888,13 @@
         case ']': if (!live) { P.cycleRate(1); toast('倍速 ' + P.rate + 'x'); } break;
         case 'Escape':
           if (layerStack.length) { e.preventDefault(); layerStack[layerStack.length - 1](); break; }
+          /* 多选抽屉开着、焦点却漏到 body（按钮被禁用等）时也要能逐层收起：先菜单再抽屉 */
+          if (onlineState.dailySel) {
+            e.preventDefault();
+            if (menuEl) { closeMenu(); onlineDailyFocusAct('add'); break; }
+            onlineCloseDailyMulti(true);
+            break;
+          }
           if (refs.sheet.classList.contains('open') && refs.sheet.classList.contains('is-music') && mpLrcOpen) {
             e.preventDefault(); mpCloseLyrics(); break;
           }
