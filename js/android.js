@@ -466,6 +466,9 @@
     onAudioError,
     onUpdateProgress,
     back,
+    resetBackConfirm: function () {
+      try { if (typeof NATIVE.resetBackConfirm === 'function') NATIVE.resetBackConfirm(); } catch (e) {}
+    },
     fullscreen,
     lockPortrait,
     setDarkChrome,

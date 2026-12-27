@@ -143,6 +143,8 @@ class MainActivity : Activity() {
     }
 
     private var loadFailed = false
+    /* JS 桥线程（resetBackConfirm）也会写，用 @Volatile 保证返回键在 UI 线程读到最新值 */
+    @Volatile
     private var lastBack = 0L
     private var authRetried = false
     /* 用户主动退出登录：之后任何一次 /__auth 导航都不许再把 prefs 里的 token 种回 cookie，
@@ -1190,6 +1192,10 @@ class MainActivity : Activity() {
            （VideoPlayerActivity.publish），网页这边的推送让路：
            两边都往同一条通知上写，会互相覆盖成「暂停」。current 是 @Volatile，JS 线程读没问题 */
         private fun videoOwnsNotice(): Boolean = VideoPlayerActivity.current != null
+
+        /* 网页换页后调一次：清零「再按一次返回」计时，避免在首页按过一次后站内跳回首页再按直接退出 */
+        @JavascriptInterface
+        fun resetBackConfirm() { lastBack = 0L }
 
         /* 网页换完封面后调一次：新图和旧图可能同名（服务端同名覆盖），
            壳里缓存的是旧字节，得把那条删掉，否则重启后永远显示旧图。

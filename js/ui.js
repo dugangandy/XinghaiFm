@@ -170,7 +170,7 @@
     /* 冷启动直接落在深链（#/me、#/video 等）时先把路由解析掉：库还没恢复完也不能把状态丢回首页，
        后续库就绪时 renderAll 会按已解析好的 state.view 画出来 */
     const deepLink = location.hash && location.hash !== '#' && location.hash !== '#/';
-    if (L.albums().length || deepLink) { route(); } else { renderWelcome(); }
+    if (L.albums().length || deepLink) { route(); } else { renderWelcome(); routeStarted = true; }
     /* 上面 renderWelcome 那条路不走 renderMain，顶栏态在这里兜一次 */
     paintTopbar();
     paintSearchHint();
@@ -1225,6 +1225,11 @@
   /* 打开专辑时记下来源频道：默认单库时音乐 / 有声书 / 影视 tab 共用同一个资源库，
      只凭库 id 分不出频道，见 js/channel-nav.js ofAlbum */
   const albumChannelById = Object.create(null);
+  /* hash 路径（去掉 #/），畸形转义不抛错，启动与路由共用 */
+  function hashPath() {
+    const raw = (location.hash || '').replace(/^#\/?/, '');
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
+  }
   /* 顶层频道轨迹：频道首页按返回时先回上一个频道（见 channelBack / FM.channelNav.trailPush） */
   const channelTrail = [];
   /* 是否已经走过一次路由：冷启动直达深链（如 #/album/x）时没有“上一页”，不能拿初始 state.view 当来源频道 */
@@ -1233,7 +1238,7 @@
      否则第一次点进音乐 / 广播频道，轨迹里只有频道自己，返回会直接退出 App */
   function initChannelTrail() {
     channelTrail.length = 0;
-    const h0 = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
+    const h0 = hashPath();
     const seg0 = h0.split('/').filter(Boolean);
     const top = !seg0.length ? 'home' : seg0[0];
     if (top === 'home' || top === 'audiobook' || top === 'radio' || top === 'music' || top === 'video' || top === 'me') {
@@ -1275,7 +1280,7 @@
     });
   }
   function channelOfView() {
-    return FM.channelNav.ofView(state.view, state.view === 'album' ? channelOfAlbum() : '', state.catKind);
+    return FM.channelNav.ofView(state.view, state.view === 'album' ? channelOfAlbum() : '');
   }
   function atChannelHome(ch) {
     if (state.q) return false;
@@ -1790,7 +1795,10 @@
   function route() {
     const prevView = state.view;
     const firstRoute = !routeStarted;
+    const prevAlbumChannel = prevView === 'album' && state.albumId ? channelOfAlbum() : '';
     routeStarted = true;
+    /* 站内换页了：壳里「再按一次返回」的计时清零，别拿旧的一次当第二次 */
+    if (FM.android && FM.android.resetBackConfirm) FM.android.resetBackConfirm();
     /* 手势返回 / 前进键切页时收起「更多」这类浮层，别让它盖在新页面上 */
     closeMenu();
     popClose();
@@ -1805,7 +1813,7 @@
       onlineState.dailyPicked = {};
       onlineDailyMultiHide();
     }
-    const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+    const h = hashPath();
     const seg = h.split('/').filter(Boolean);
     state.q = '';
     state.qTab = 'album';
@@ -1838,9 +1846,13 @@
     else { state.view = seg[0]; }
     /* 点进专辑时记下来源频道，供返回落频道首页用：频道 tab、首页热听/分类、我的收藏/下载等
        都算来源（见 FM.channelNav.ofView）；搜索浮层打开的专辑按搜索发起时所在的页面算（state.view
-       仍是浮层下面的页面），冷启动深链没有上一页 */
-    if (state.view === 'album' && state.albumId && !firstRoute && prevView && prevView !== 'album') {
-      albumChannelById[state.albumId] = FM.channelNav.ofView(prevView, '');
+       仍是浮层下面的页面），冷启动深链没有上一页；专辑内再跳到另一个专辑继承当前专辑来源 */
+    if (state.view === 'album' && state.albumId && !firstRoute) {
+      if (prevView === 'album') {
+        if (prevAlbumChannel) albumChannelById[state.albumId] = prevAlbumChannel;
+      } else if (prevView) {
+        albumChannelById[state.albumId] = FM.channelNav.ofView(prevView, '');
+      }
     }
     /* 顶层频道轨迹：记录频道之间的跳转，频道首页返回时回上一个频道（如首页 → 广播 → 返回首页）；
        启动时的初始轨迹由 initChannelTrail 预置，这里不再用“首条路由”判断，避免走欢迎页启动时漏记首页 */
