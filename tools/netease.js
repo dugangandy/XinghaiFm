@@ -39,9 +39,52 @@ const CHART_DEFS = [
   { key: 'surge', id: 19723756, name: '飙升榜', sub: '每小时更新' },
   { key: 'fresh', id: 3779629, name: '新歌榜', sub: '每日更新' }
 ];
+/* 排行榜页白名单（id 取自网易云公开榜单目录，不在运行时动态拉目录）：
+   推荐区与官方榜不重复；官方榜只取 Top 3 作卡片预览，其余分组只返回元数据，
+   完整曲目在点开详情或点卡片播放时才走 playlist() 取回。 */
+const RANKING_PREVIEW_LIMIT = 3;
+const RANKING_DEFS = {
+  recommend: [
+    { key: 'rap', id: 991319590, name: '网易云中文说唱榜', short: '中文说唱榜', sub: '每周五更新', theme: 'rap' },
+    { key: 'trend', id: 13372522766, name: '潮流风向榜', short: '潮流风向榜', sub: '每日更新', theme: 'trend' },
+    { key: 'share', id: 18176153161, name: '实时分享榜', short: '实时分享榜', sub: '每小时更新', theme: 'share' },
+    { key: 'folk', id: 5059661515, name: '网易云民谣榜', short: '民谣榜', sub: '每周五更新', theme: 'folk' },
+    { key: 'guofeng', id: 5059642708, name: '网易云国风榜', short: '国风榜', sub: '每周五更新', theme: 'guofeng' },
+    { key: 'westnew', id: 2809577409, name: '网易云欧美新歌榜', short: '欧美新歌榜', sub: '每日更新', theme: 'west' }
+  ],
+  official: [
+    { key: 'hot', id: 3778678, name: '热歌榜', short: '热歌榜', sub: '每日更新', theme: 'hot' },
+    { key: 'surge', id: 19723756, name: '飙升榜', short: '飙升榜', sub: '每日更新', theme: 'surge' },
+    { key: 'fresh', id: 3779629, name: '新歌榜', short: '新歌榜', sub: '每日更新', theme: 'fresh' },
+    { key: 'original', id: 2884035, name: '原创榜', short: '原创榜', sub: '每周四更新', theme: 'original' }
+  ],
+  genre: [
+    { key: 'genre-guofeng', id: 5059642708, name: '网易云国风榜', short: '国风榜', sub: '每周五更新', theme: 'guofeng' },
+    { key: 'genre-folk', id: 5059661515, name: '网易云民谣榜', short: '民谣榜', sub: '每周五更新', theme: 'folk' },
+    { key: 'genre-rock', id: 5059633707, name: '网易云摇滚榜', short: '摇滚榜', sub: '每周五更新', theme: 'rock' },
+    { key: 'genre-classic', id: 71384707, name: '网易云古典榜', short: '古典榜', sub: '每周四更新', theme: 'classic' },
+    { key: 'genre-electro', id: 1978921795, name: '网易云电音榜', short: '电音榜', sub: '每周五更新', theme: 'electro' },
+    { key: 'genre-acg', id: 71385702, name: '网易云ACG榜', short: 'ACG榜', sub: '每周四更新', theme: 'acg' },
+    { key: 'genre-rap', id: 991319590, name: '网易云中文说唱榜', short: '中文说唱榜', sub: '每周五更新', theme: 'rap' },
+    { key: 'genre-rnb', id: 12225155968, name: '欧美R&B榜', short: '欧美R&B榜', sub: '每周五更新', theme: 'rnb' },
+    { key: 'genre-kr', id: 745956260, name: '网易云韩语榜', short: '韩语榜', sub: '每周四更新', theme: 'kr' },
+    { key: 'genre-jp', id: 5059644681, name: '网易云日语榜', short: '日语榜', sub: '每周二更新', theme: 'jp' },
+    { key: 'genre-wh', id: 2809513713, name: '网易云欧美热歌榜', short: '欧美热歌榜', sub: '每周四更新', theme: 'wh' },
+    { key: 'genre-glrap', id: 14028249541, name: '网易云全球说唱榜', short: '全球说唱榜', sub: '每周五更新', theme: 'rap2' }
+  ],
+  global: [
+    { key: 'billboard', id: 60198, name: '美国Billboard榜', short: '美国 Billboard', sub: '每周三更新', theme: 'gl1' },
+    { key: 'uk', id: 180106, name: 'UK排行榜周榜', short: '英国 UK', sub: '每周一更新', theme: 'gl2' },
+    { key: 'oricon', id: 60131, name: '日本Oricon榜', short: '日本 Oricon', sub: '每周四更新', theme: 'gl3' },
+    { key: 'nrj', id: 27135204, name: '法国NRJ榜', short: '法国 NRJ', sub: '每周五更新', theme: 'gl4' },
+    { key: 'tophit', id: 6939992364, name: '俄罗斯TopHit榜', short: '俄罗斯 TopHit', sub: '每周五更新', theme: 'gl5' },
+    { key: 'beatport', id: 3812895, name: 'Beatport全球电子舞曲榜', short: 'Beatport 电音', sub: '每周三更新', theme: 'gl6' }
+  ]
+};
 
 const statusCache = { key: '', at: 0, value: null };
 const homeCache = { at: 0, value: null };
+const rankingsCache = { at: 0, value: null };
 const searchCache = new Map();
 const suggestCache = new Map();
 const artistTopCache = new Map();
@@ -719,6 +762,53 @@ async function home(store, opts) {
   return val;
 }
 
+/* ── 排行榜页：分组目录只返回元数据，官方榜附带 Top 3 预览 ──
+   推荐 / 曲风 / 全球卡片只在点开详情或点播放时由 playlist() 取全量曲目，
+   避免首页一次拉二十多个榜；有官方榜失败时不写缓存，下次进入自动重试。 */
+function rankingMeta(def) {
+  return {
+    key: def.key,
+    id: String(def.id),
+    name: def.name,
+    short: def.short,
+    sub: def.sub,
+    theme: def.theme
+  };
+}
+
+async function rankings(store, opts) {
+  const deps = depsOf(opts);
+  if (!deps.skipCache && rankingsCache.value && deps.now() - rankingsCache.at < 5 * 60 * 1000) return rankingsCache.value;
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const settled = await Promise.allSettled(RANKING_DEFS.official.map(async function (def) {
+    const r = await eapiRequest('/eapi/v6/playlist/detail', { id: def.id, n: RANKING_PREVIEW_LIMIT, s: 0 }, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr(def.name + '暂不可用', 502);
+    const tracks = ((j.playlist && j.playlist.tracks) || []).slice(0, RANKING_PREVIEW_LIMIT)
+      .map(normalizeTrack).filter(function (x) { return x.id && x.name; });
+    if (!tracks.length) throw makeErr(def.name + '暂无数据', 502);
+    return Object.assign(rankingMeta(def), { tracks: tracks });
+  }));
+  const official = [];
+  let officialFailed = false;
+  settled.forEach(function (s) {
+    if (s.status === 'fulfilled') official.push(s.value);
+    else officialFailed = true;
+  });
+  const val = {
+    recommend: RANKING_DEFS.recommend.map(rankingMeta),
+    official: official,
+    genre: RANKING_DEFS.genre.map(rankingMeta),
+    global: RANKING_DEFS.global.map(rankingMeta),
+    failed: officialFailed ? ['official'] : []
+  };
+  if (!officialFailed) {
+    rankingsCache.at = deps.now();
+    rankingsCache.value = val;
+  }
+  return val;
+}
+
 /* ── 相似歌曲（猜你喜欢）：以本机最近播放的一首在线曲目为种子 ──
    登录态只影响返回曲库的完整度，不依赖账号画像（Cookie 全站共享，普通用户没有各自的网易云画像） */
 async function simi(store, songId, limit, opts) {
@@ -1253,6 +1343,11 @@ async function playlist(store, id, opts) {
     name: String(pl.name || ''),
     pic: httpsUrl(pl.coverImgUrl || ''),
     playCount: Number(pl.playCount || 0),
+    shareCount: Number(pl.shareCount || 0),
+    commentCount: Number(pl.commentCount || 0),
+    subscribedCount: Number(pl.subscribedCount || 0),
+    updateTime: Number(pl.updateTime || 0),
+    creator: String((pl.creator && pl.creator.nickname) || ''),
     trackCount: Number(pl.trackCount || tracks.length),
     tracks: tracks
   };
@@ -1371,6 +1466,7 @@ module.exports = {
   qrCheck,
   logout,
   home,
+  rankings,
   simi,
   daily,
   heart,
@@ -1402,6 +1498,8 @@ module.exports = {
       invalidateStatusCache();
       homeCache.at = 0;
       homeCache.value = null;
+      rankingsCache.at = 0;
+      rankingsCache.value = null;
       searchCache.clear();
       suggestCache.clear();
       artistTopCache.clear();

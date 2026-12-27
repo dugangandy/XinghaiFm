@@ -1017,6 +1017,7 @@ function bindIpc() {
       switch (String(name)) {
         case 'status': data = await NETEASE.status(store); break;
         case 'home': data = await NETEASE.home(store, { skipCache: !!P.refresh }); break;
+        case 'rankings': data = await NETEASE.rankings(store, { skipCache: !!P.refresh }); break;
         case 'daily': data = await NETEASE.daily(store, { skipCache: !!P.refresh }); break;
         case 'heart': data = await NETEASE.heart(store, { skipCache: !!P.refresh }); break;
         case 'newsongs': data = await NETEASE.newsongs(store, { skipCache: !!P.refresh, limit: Number(P.limit) || 50 }); break;

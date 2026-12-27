@@ -2666,6 +2666,7 @@ const server = http.createServer(async function (req, res) {
     try {
       if (sub === 'status') return json(res, await NETEASE.status(store));
       if (sub === 'home') return json(res, await NETEASE.home(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      if (sub === 'rankings') return json(res, await NETEASE.rankings(store, { skipCache: u.searchParams.get('refresh') === '1' }));
       if (sub === 'daily') return json(res, await NETEASE.daily(store, { skipCache: u.searchParams.get('refresh') === '1' }));
       if (sub === 'heart') return json(res, await NETEASE.heart(store, { skipCache: u.searchParams.get('refresh') === '1' }));
       if (sub === 'newsongs') {

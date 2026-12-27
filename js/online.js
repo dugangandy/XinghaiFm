@@ -24,6 +24,7 @@
   const METHODS = {
     status:   { ipc: 'status',   path: 'status',   method: 'GET' },
     home:     { ipc: 'home',     path: 'home',     method: 'GET' },
+    rankings: { ipc: 'rankings', path: 'rankings', method: 'GET' },
     daily:    { ipc: 'daily',    path: 'daily',    method: 'GET' },
     heart:    { ipc: 'heart',    path: 'heart',    method: 'GET' },
     newsongs: { ipc: 'newsongs', path: 'newsongs', method: 'GET' },
@@ -63,6 +64,7 @@
     playlist:    { mode: 'fresh', ttl: 10 * MIN, keep: 7 * DAY },
     playlists:   { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
     home:        { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
+    rankings:    { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY, skip: isEmptyRankings },
     /* 每日推荐：按天更新（后端按北京时间自然日缓存），点击刷新走 refresh 穿透；
        vary 让缓存 key 随北京时间自然日变化，跨 0 点后必须重新拉取，不能拿昨天的缓存冒充今天 */
     daily:       { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY, skip: isEmptyDaily, vary: bjtDay },
@@ -77,6 +79,12 @@
 
   function isEmptyLyric(v) {
     return !v || !Array.isArray(v.lines) || !v.lines.length;
+  }
+  function isEmptyRankings(v) {
+    if (!v) return true;
+    /* 部分榜单失败（failed 非空）不落缓存，下次进入自动重试失败的分组 */
+    if (Array.isArray(v.failed) && v.failed.length) return true;
+    return !(Array.isArray(v.official) && v.official.length) && !(Array.isArray(v.recommend) && v.recommend.length);
   }
   function isEmptyDaily(v) {
     return !Array.isArray(v) || !v.length;
@@ -392,6 +400,7 @@
     call,
     status: function () { return call('status'); },
     home: function (opts) { return call('home', { refresh: (opts && opts.refresh) ? '1' : '' }); },
+    rankings: function (opts) { return call('rankings', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     daily: function (opts) { return call('daily', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     heart: function (opts) { return call('heart', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     newsongs: function (opts) {

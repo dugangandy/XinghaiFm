@@ -918,3 +918,97 @@ test('heart：心动模式归一化、会话缓存、原生游标续批、种子
   }, function (e) { return e && e.status === 403 && /登录/.test(e.message); });
   assert.equal(bareCalls, 0, '未登录不应请求上游');
 });
+
+test('rankings：只预取官方榜 Top3，目录分组只回元数据，成功后走 5 分钟缓存', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const t0 = 1700000000000;
+  let calls = 0;
+  const fetchImpl = async function (url) {
+    assert.match(url, /\/v6\/playlist\/detail$/);
+    calls++;
+    return res({ code: 200, playlist: { tracks: [
+      { id: 100 + calls, name: '歌' + calls, ar: [{ name: 'A' }], al: { name: 'AL', picUrl: 'http://p/x.jpg' }, dt: 1000 },
+      { id: 200 + calls, name: '歌' + calls + 'b', ar: [{ name: 'B' }], al: { name: 'AL' }, dt: 1000 },
+      { id: 300 + calls, name: '歌' + calls + 'c', ar: [{ name: 'C' }], al: { name: 'AL' }, dt: 1000 },
+      { id: 400 + calls, name: '歌' + calls + 'd', ar: [{ name: 'D' }], al: { name: 'AL' }, dt: 1000 }
+    ] } });
+  };
+  const now = function () { return t0; };
+  const a = await N.rankings(store, { fetchImpl: fetchImpl, now: now });
+  assert.equal(calls, 4, '只请求官方 4 榜');
+  assert.equal(a.failed.length, 0);
+  assert.deepEqual(a.recommend.map(function (x) { return x.short; }), ['中文说唱榜', '潮流风向榜', '实时分享榜', '民谣榜', '国风榜', '欧美新歌榜']);
+  assert.deepEqual(a.official.map(function (x) { return x.key; }), ['hot', 'surge', 'fresh', 'original']);
+  assert.equal(a.genre.length, 12);
+  assert.equal(a.global.length, 6);
+  assert.equal(a.official[0].tracks.length, 3, '卡片只展示 Top3');
+  assert.equal(a.official[0].tracks[0].name, '歌1');
+  assert.equal(a.recommend[0].tracks, undefined, '推荐卡片不预取曲目');
+  assert.equal(a.genre[0].tracks, undefined, '曲风榜不预取曲目');
+  assert.equal(a.recommend[0].id, '991319590');
+  assert.equal(a.recommend[0].short, '中文说唱榜');
+  assert.match(a.recommend[0].sub, /更新$/);
+
+  const b = await N.rankings(store, { fetchImpl: fetchImpl, now: function () { return t0 + 4 * 60 * 1000; } });
+  assert.equal(calls, 4, '缓存期内不重复请求');
+  assert.equal(b, a);
+  await N.rankings(store, { fetchImpl: fetchImpl, now: function () { return t0 + 5 * 60 * 1000 + 1; } });
+  assert.equal(calls, 8, '过期后重新请求');
+});
+
+test('rankings：官方榜部分失败时返回可用榜单、不写缓存，下次重试全部恢复', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  let calls = 0;
+  let failSecond = true;
+  const fetchImpl = async function () {
+    calls++;
+    if (failSecond && (calls - 1) % 4 === 1) return res({ code: 500 });
+    return res({ code: 200, playlist: { tracks: [
+      { id: 1 + calls, name: '可用榜' + calls, ar: [{ name: 'A' }], al: { name: 'AL' }, dt: 1000 }
+    ] } });
+  };
+  const a = await N.rankings(store, { fetchImpl: fetchImpl });
+  assert.equal(calls, 4);
+  assert.deepEqual(a.failed, ['official']);
+  assert.equal(a.official.length, 3);
+  assert.equal(a.recommend.length, 6, '官方榜失败不影响其他分组');
+  failSecond = false;
+  const b = await N.rankings(store, { fetchImpl: fetchImpl });
+  assert.equal(calls, 8, '部分失败结果未缓存，下一次重新请求');
+  assert.equal(b.failed.length, 0);
+  assert.equal(b.official.length, 4);
+  const c = await N.rankings(store, { fetchImpl: fetchImpl });
+  assert.equal(calls, 8, '完整成功后才写缓存');
+  assert.equal(c, b);
+});
+
+test('playlist：返回分享/评论/收藏数与更新时间、创建者，不改动原有曲目字段', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const fetchImpl = async function () {
+    return res({ code: 200, playlist: {
+      id: 5059642708, name: '网易云国风榜', coverImgUrl: 'http://p/c.jpg', playCount: 212402720,
+      shareCount: 21863, commentCount: 4262, subscribedCount: 620805, updateTime: 1798182005181,
+      trackCount: 2, creator: { nickname: '网易云音乐' },
+      tracks: [
+        { id: 11, name: 'A', ar: [{ name: '甲' }], al: { name: 'AL', picUrl: 'http://p/a.jpg' }, dt: 1000 },
+        { id: 12, name: 'B', ar: [{ name: '乙' }], al: { name: 'AL' }, dt: 2000 }
+      ]
+    } });
+  };
+  const pl = await N.playlist(store, '5059642708', { fetchImpl: fetchImpl });
+  assert.equal(pl.name, '网易云国风榜');
+  assert.equal(pl.playCount, 212402720);
+  assert.equal(pl.shareCount, 21863);
+  assert.equal(pl.commentCount, 4262);
+  assert.equal(pl.subscribedCount, 620805);
+  assert.equal(pl.updateTime, 1798182005181);
+  assert.equal(pl.creator, '网易云音乐');
+  assert.equal(pl.trackCount, 2);
+  assert.equal(pl.tracks.length, 2);
+  assert.deepEqual(pl.tracks[0].artist, ['甲']);
+  assert.equal(pl.pic, 'https://p/c.jpg');
+  assert.equal(pl.tracks[0].pic, 'https://p/a.jpg');
+});

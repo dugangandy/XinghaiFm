@@ -286,6 +286,47 @@ test('心动模式：不传 refresh 命中同一批缓存，refresh 穿透请求
   assert.equal(hits(env.state, '/api/online/heart'), 2);
 });
 
+test('排行榜：5 分钟 fresh 缓存，过期重新拉取，空目录不落缓存', async function () {
+  const env = makeEnv();
+  let n = 0;
+  env.state.data['/api/online/rankings'] = function () {
+    n++;
+    return { recommend: [{ key: 'rap', id: '991319590' }], official: [{ key: 'hot', id: '3778678', tracks: [] }], genre: [], global: [], failed: [] };
+  };
+  const a = await env.O.rankings();
+  assert.equal(a.official[0].key, 'hot');
+  assert.equal(hits(env.state, '/api/online/rankings'), 1);
+  await env.O.rankings();
+  assert.equal(hits(env.state, '/api/online/rankings'), 1, '新鲜期内命中缓存');
+  env.clock.advance(4 * 60 * 1000);
+  await env.O.rankings();
+  assert.equal(hits(env.state, '/api/online/rankings'), 1);
+  env.clock.advance(2 * 60 * 1000);
+  await env.O.rankings();
+  assert.equal(hits(env.state, '/api/online/rankings'), 2, '过期后重新请求，不返回旧榜');
+  const b = await env.O.rankings({ refresh: true });
+  assert.equal(hits(env.state, '/api/online/rankings'), 3, 'refresh 穿透缓存');
+  assert.equal(b.recommend[0].key, 'rap');
+
+  env.state.data['/api/online/rankings'] = function () { return { recommend: [], official: [], genre: [], global: [], failed: ['official'] }; };
+  env.clock.advance(10 * 60 * 1000);
+  const empty = await env.O.rankings({ refresh: true });
+  assert.deepEqual(empty.failed, ['official']);
+  const before = hits(env.state, '/api/online/rankings');
+  await env.O.rankings();
+  assert.equal(hits(env.state, '/api/online/rankings'), before + 1, '全空的排行榜结果不落缓存');
+
+  env.state.data['/api/online/rankings'] = function () {
+    return { recommend: [{ key: 'rap', id: '991319590' }], official: [{ key: 'hot', id: '3778678' }], genre: [], global: [], failed: ['official'] };
+  };
+  const partial = await env.O.rankings({ refresh: true });
+  assert.equal(partial.official[0].key, 'hot');
+  assert.deepEqual(partial.failed, ['official']);
+  const beforePartial = hits(env.state, '/api/online/rankings');
+  await env.O.rankings();
+  assert.equal(hits(env.state, '/api/online/rankings'), beforePartial + 1, '部分失败的排行榜结果不落缓存，下次重试');
+});
+
 test('clearCache / cacheStats', async function () {
   const env = makeEnv();
   env.state.data['/api/online/lyric'] = function () { return { lines: [['a']] }; };
