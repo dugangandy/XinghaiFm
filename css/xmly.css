@@ -10,14 +10,20 @@
   --xa-hover:var(--cat-hover,rgba(255,255,255,.065));color:var(--xa-txt)}
 .xa-view{max-width:1360px;margin:0 auto;padding:0 0 24px;position:relative}
 .xa-view.xa-view-embed{max-width:none;margin:0;padding:0}
-.xa-view.xa-view-embed .xa-head{padding:6px 2px 14px;min-height:44px}
+.xa-view.xa-view-embed .xa-head{padding:4px 2px 12px;min-height:44px}
 
 /* 频道头部 */
 .xa-head{display:flex;align-items:center;gap:16px;min-height:48px;padding:8px 2px 12px;flex-wrap:wrap}
-.xa-brand{font-size:20px;font-weight:700;line-height:1.3;color:var(--xa-txt);white-space:nowrap}
-.xa-lv1{display:inline-flex;align-items:center;height:36px;padding:2px;border-radius:6px;background:var(--xa-card);border:1px solid var(--xa-line);flex:none}
-.xa-lv1 button{height:30px;padding:0 12px;display:inline-flex;align-items:center;border-radius:4px;font-size:13px;color:var(--xa-sub);white-space:nowrap}
-.xa-lv1 button.on{background:var(--xa-accent-soft);color:var(--xa-accent);font-weight:600}
+/* 一级切换：与广播频道「中央台 / 地方台」页签同款字体与下划线（中央台 <=> 喜马拉雅，地方台 <=> 本地有声书） */
+.xa-scope{display:flex;align-items:center;gap:4px;flex:none}
+.xa-scope button{position:relative;display:inline-flex;align-items:center;height:42px;padding:0 18px;border:0;background:none;color:var(--xa-dim);font-size:17px;font-weight:600;cursor:pointer;white-space:nowrap;transition:color .18s var(--ease)}
+.xa-scope button:hover{color:var(--xa-sub)}
+.xa-scope button.on{color:var(--xa-txt);font-weight:700}
+.xa-scope button.on::after{content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);width:22px;height:2.5px;border-radius:99px;background:var(--grad);box-shadow:0 0 10px rgba(34,211,238,.6)}
+.fm-light .xa-scope button{color:#6b7280}
+.fm-light .xa-scope button:hover{color:#526078}
+.fm-light .xa-scope button.on{color:#1a1a1a}
+.fm-light .xa-scope button.on::after{width:24px;height:3px;background:#d81e2a;box-shadow:none}
 .xa-seg{display:flex;gap:20px;align-items:center;height:36px}
 .xa-seg button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap}
 .xa-seg button.on{color:var(--xa-txt);font-weight:600}
@@ -299,9 +305,8 @@
   body.xmly-route .view{padding-top:calc(var(--sat) + 8px)}
   .xa-view{padding-bottom:calc(var(--tabbar-h,0px) + 16px)}
   .xa-head{gap:8px;padding:0 0 8px;min-height:44px;flex-wrap:nowrap}
-  .xa-head .xa-brand{font-size:17px}
-  .xa-lv1{height:30px}
-  .xa-lv1 button{height:26px;padding:0 8px;font-size:12px}
+  .xa-scope{flex:1;min-width:0;gap:2px}
+  .xa-scope button{flex:1;height:46px;padding:0 4px;justify-content:center;font-size:18px}
   .xa-head-note{display:none}
   .xa-head > .xa-seg{display:none}
   .xa-mseg{display:flex;height:42px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}
@@ -330,10 +335,8 @@
   .xa-sheet,.xa-drawer{max-width:none}
   .xa-ico{width:40px;height:40px}
   .xa-iconbtn{width:40px;height:40px}
-  .xa-lv1 button{min-height:28px}
   .xa-chip{height:36px}
   .xa-tabs button{min-height:42px}
-  .xa-head .xa-brand{display:inline-flex}
 }
 @media (min-width:761px){
   .xa-mseg{display:none}

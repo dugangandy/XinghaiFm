@@ -15406,6 +15406,7 @@
       return {
         label: l.name + (l.missing ? '（不可用）' : ''),
         icon: on ? 'check' : (l.missing ? 'moon' : 'folder'),
+        cls: on ? 'cur' : '',
         onClick: function () { switchLib(l.id); }
       };
     });

@@ -110,11 +110,12 @@ test('showTabbar：仅在线首页/分类/榜单/我的显示底栏，子页与�
   assert.strictEqual(f(''), false);
 });
 
-test('channelHead：一级切换同时含喜马拉雅在线与本地资源库；在线显示站内页签', function () {
+test('channelHead：一级切换参考广播频道（喜马拉雅 / 本地有声书）；在线显示站内页签', function () {
   const UI = load();
   const on = UI.channelHead('online');
-  assert.ok(on.indexOf('喜马拉雅在线') >= 0);
-  assert.ok(on.indexOf('本地资源库') >= 0);
+  assert.ok(on.indexOf('class="xa-scope"') >= 0, '一级切换使用广播同款页签');
+  assert.ok(on.indexOf('>喜马拉雅<') >= 0);
+  assert.ok(on.indexOf('>本地有声书<') >= 0);
   assert.ok(on.indexOf('data-xa="lv1" data-to="online"') >= 0);
   assert.ok(on.indexOf('data-xa="lv1" data-to="local"') >= 0);
   assert.ok(on.indexOf('data-xa="tab" data-to="cat"') >= 0);
@@ -123,7 +124,7 @@ test('channelHead：一级切换同时含喜马拉雅在线与本地资源库；
   const off = UI.channelHead('online', ['search']);
   assert.ok(off.indexOf('data-xa="open-search"') >= 0);
   const local = UI.channelHead('local');
-  assert.ok(local.indexOf('本地资源库') >= 0);
+  assert.ok(local.indexOf('>本地有声书<') >= 0);
   assert.strictEqual(local.indexOf('data-xa="open-search"'), -1);
   assert.strictEqual(local.indexOf('class="xa-seg"'), -1);
 });

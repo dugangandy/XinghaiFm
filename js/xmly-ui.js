@@ -820,11 +820,11 @@
     }).join('');
     const wrapOpen = '<div class="xa-view xa-view-embed">';
     return wrapOpen + '<div class="xa-head">' +
-      '<span class="xa-brand">有声书</span>' +
-      '<span class="xa-lv1">' +
-        '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅在线</button>' +
-        '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地资源库</button>' +
-      '</span>' +
+      /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 本地有声书 */
+      '<nav class="xa-scope" aria-label="有声书频道">' +
+        '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅</button>' +
+        '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地有声书</button>' +
+      '</nav>' +
       (mode === 'online' ? '<nav class="xa-seg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
       (mode === 'online'
         ? '<span class="xa-head-note">' + (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅') + '</span>'

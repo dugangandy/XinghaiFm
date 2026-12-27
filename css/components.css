@@ -734,6 +734,8 @@ body.has-player .view.dl-view{padding-bottom:calc(var(--pb-h) + var(--sab,0px) +
 }
 .menu-item .i{width:15px;height:15px;opacity:.8}
 .menu-item:hover{background:var(--panel-3);color:#fff}
+.menu-item.cur > span{font-weight:700;color:var(--txt)}
+.menu-item.cur:hover > span{color:#fff}
 .menu-item.danger{color:#ff8095}
 .menu-item.danger:hover{background:rgba(255,110,130,.12)}
 .menu-sep{height:1px;margin:5px 6px;background:var(--line)}
@@ -1223,6 +1225,8 @@ select.input option{background:#161d29;color:var(--txt)}
 /* 库名一行：名字过长就省略，后面的类型胶囊（网盘）始终露在前面不被挤掉 */
 .lib-name{display:flex;align-items:center;gap:6px;min-width:0}
 .lib-info b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 默认/当前选中的资源库加粗显示 */
+.lib-row.current .lib-info b{font-weight:700}
 .lib-name b{min-width:0}
 .lib-info small{font-size:11px;color:var(--dim);word-break:break-all;line-height:1.35}
 /* 每个库的规模（专辑 / 集数 / 占用）：首页头部收掉后信息挪到这里 */
