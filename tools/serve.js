@@ -2842,7 +2842,7 @@ const server = http.createServer(async function (req, res) {
       }
       if (sub === 'status') return json(res, XMLY.status(xstore, xopts));
       if (sub === 'login/config') return json(res, XMLY.loginConfig());
-      if (sub === 'home') return json(res, await XMLY.home(xstore, xopts));
+      if (sub === 'home') return json(res, await XMLY.home(xstore, { pageId: qp('pageId', ''), tabId: qp('tabId', '') }, xopts));
       if (sub === 'categories') return json(res, await XMLY.categories(xstore, xopts));
       if (sub === 'catalogue') {
         return json(res, await XMLY.catalogue(xstore, {

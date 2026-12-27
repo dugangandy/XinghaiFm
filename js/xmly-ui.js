@@ -92,7 +92,7 @@
   /* ── 页面状态 ── */
   const S = {
     status: null, statusErr: '', statusLoading: false,
-    home: null, homeLoading: false, homeErr: '', homePageId: 0, homeExpanded: {},
+    home: null, homeLoading: false, homeErr: '', homePageId: 0, homeTabId: 0, homeExpanded: {},
     cats: null, catsLoading: false, catsErr: '',
     catId: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
     rankCat: 0, rank: null, rankLoading: false, rankErr: '',
@@ -111,8 +111,10 @@
     subscribed: {}
   };
 
+  let homeSeq = 0;
   function resetXmlyData() {
-    S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeExpanded = {};
+    homeSeq++;
+    S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeTabId = 0; S.homeExpanded = {};
     S.cats = null; S.catsErr = ''; S.catsLoading = false;
     S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
     S.rank = null; S.rankErr = ''; S.rankLoading = false;
@@ -144,21 +146,32 @@
   function ensureHome() {
     if (!X || S.home || S.homeLoading || S.homeErr) return;
     S.homeLoading = true; S.homeErr = '';
+    const seq = ++homeSeq;
+    const pageId = S.homePageId || 0;
+    const tabId = S.homeTabId || 0;
     getStatus().then(function (st) {
+      if (seq !== homeSeq) return;
       if (!st) { S.homeLoading = false; S.homeErr = S.statusErr || '网络异常，请稍后重试'; repaint(true); return; }
       if (st.enabled === false) { S.homeLoading = false; repaint(true); return; }
-      return X.home({ pageId: S.homePageId }).then(function (r) {
-        S.home = r || { channels: [], tabs: [], sections: [] };
+      return X.home({ pageId: pageId, tabId: tabId }).then(function (r) {
+        if (seq !== homeSeq) return;
+        const res = r || { channels: [], tabs: [], sections: [] };
+        S.home = res;
+        /* 首次加载后端会回填默认频道/子页签，同步到状态，避免再点当前频道重复请求 */
+        if (!S.homePageId && res.pageId) S.homePageId = Number(res.pageId) || 0;
+        if (!S.homeTabId && res.tabId) S.homeTabId = Number(res.tabId) || 0;
         S.homeLoading = false; S.homeErr = '';
         /* 榜单速览：失败不打断首页 */
         if (!S.rank && !S.rankLoading) {
           S.rankLoading = true;
           X.ranking({ categoryId: 0 }).then(function (rr) {
+            if (seq !== homeSeq) return;
             S.rank = rr; S.rankLoading = false; S.rankErr = '';
           }, function () { S.rankLoading = false; });
         }
         repaint(true);
       }, function (e) {
+        if (seq !== homeSeq) return;
         S.homeLoading = false; S.homeErr = errMsg(e);
         repaint(true);
       });
@@ -869,7 +882,7 @@
   function channelHead(mode, sub) {
     mode = mode === 'local' ? 'local' : 'online';
     const page = pageOf(sub || []);
-    const tabs = [['', '推荐'], ['cat', '分类'], ['rank', '榜单'], ['me', '我的']];
+    const tabs = [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
     const avat = (S.status && S.status.loggedIn && S.status.avatar)
       ? '<img src="' + esc(S.status.avatar) + '" alt="">'
       : esc(((S.status && (S.status.nickname || '')) || '听').slice(0, 1));
@@ -911,7 +924,6 @@
     const id = String(a.id || '');
     return '<button type="button" class="xa-card" data-xa="' + (o.act || 'album') + '" data-id="' + esc(id) + '">' +
       coverHtml(a, '', { title: a.title || '' }) +
-      (a.isPaid ? '<span class="xa-tag">付费</span>' : '') +
       '<span class="xa-name">' + esc(a.title || '') + '</span>' +
       '<span class="xa-meta">' + esc([a.artist, (a.total ? a.total + ' 集' : (a.playCount ? fmtCount(a.playCount) + ' 播放' : ''))].filter(Boolean).join(' · ')) + '</span>' +
     '</button>';
@@ -924,7 +936,7 @@
       coverHtml(a, 's48', { title: a.title || '' }) +
       '<span class="xa-row-info"><span class="xa-row-t">' + esc(a.title || '') + '</span>' +
         '<span class="xa-row-s">' + esc([a.artist, a.total ? a.total + ' 集' : '', a.playCount ? fmtCount(a.playCount) + ' 次播放' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
-      (a.isPaid ? '<span class="xa-row-r"><span class="xa-tag">付费</span></span>' : '<span class="xa-row-r">' + icon('chevron') + '</span>') +
+      '<span class="xa-row-r">' + icon('chevron') + '</span>' +
     '</button>';
   }
   function trackRowHtml(t, opts) {
@@ -1007,7 +1019,16 @@
       '<span class="xa-pbtn sm" aria-hidden="true">' + icon('play') + '</span></button>';
   }
 
-  /* ── 首页（推荐） ── */
+  /* 首页频道 pageTab 二级页签（参考 XMPlus：频道页有多个子页签时显示） */
+  function homeTabsHtml(tabs, activeId) {
+    if (!Array.isArray(tabs) || tabs.length < 2) return '';
+    return '<div class="xa-tabs">' + tabs.map(function (t) {
+      const on = String(t.id) === String(activeId);
+      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="home-tab" data-id="' + esc(t.id) + '">' + esc(t.title) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  /* ── 首页（精选） ── */
   function viewHome() {
     if (S.status && S.status.enabled === false) {
       return channelHead('online') +
@@ -1029,18 +1050,13 @@
         '<button type="button" class="xa-more" data-xa="goto" data-to="me">全部' + icon('chevron') + '</button></div>' +
         '<div class="xa-scroll">' + cont.slice(0, 12).map(continueCardHtml).join('') + '</div></section>';
     }
-    /* 标签行：分类入口 */
-    if (S.cats && S.cats.length) {
-      body += '<div class="xa-chips">' + S.cats.slice(0, 12).map(function (c) {
-        return '<button type="button" class="xa-chip" data-xa="cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
-      }).join('') + '</div>';
-    }
     /* 频道页签（喜马拉雅首页多个 subPage 时） */
     if (H.channels && H.channels.length > 1) {
       body += '<div class="xa-chips">' + H.channels.map(function (c) {
         return '<button type="button" class="xa-chip' + (String(c.pageId) === String(H.pageId) ? ' on' : '') + '" data-xa="home-page" data-id="' + esc(c.pageId) + '">' + esc(c.title || '推荐') + '</button>';
       }).join('') + '</div>';
     }
+    body += homeTabsHtml(H.tabs, H.tabId || S.homeTabId);
     (H.sections || []).forEach(function (sec) {
       const albums = sec.albums || [];
       if (!albums.length) return;
@@ -1059,11 +1075,8 @@
         '<button type="button" class="xa-more" data-xa="tab" data-to="rank">完整榜单' + icon('chevron') + '</button></div>' +
         '<div class="xa-list">' + S.rank.albums.slice(0, 5).map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div></section>';
     }
-    body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">本地资源库</h2></div>' +
-      '<button type="button" class="xa-linkrow" data-xa="lv1" data-to="local">' + icon('folder') +
-        '<b>本地有声书</b><em>查看已扫描的本地专辑</em>' + icon('chevron', 'cv') + '</button></section>';
     if (!(H.sections || []).length && !cont.length) {
-      body = emptyHtml('headphones', '暂无推荐内容', '可以换个时间刷新，或去分类与榜单看看。',
+      body = emptyHtml('headphones', '暂无推荐内容', '可以换个时间刷新，或去分类与排行看看。',
         '<button type="button" class="xa-btn pri sm" data-xa="retry-home">' + icon('refresh') + '刷新推荐</button>');
     }
     return channelHead('online') + body;
@@ -1585,7 +1598,17 @@
         repaint(true); return;
       }
       if (act === 'home-page') {
-        S.homePageId = Number(id) || 0; S.home = null; S.homeErr = ''; S.homeLoading = false;
+        const pid = Number(id) || 0;
+        if (pid === Number(S.homePageId || 0) && S.home) return;
+        S.homePageId = pid; S.homeTabId = 0; S.homeExpanded = {};
+        S.home = null; S.homeErr = ''; S.homeLoading = false;
+        repaint(true); return;
+      }
+      if (act === 'home-tab') {
+        const tid = Number(id) || 0;
+        if (tid === Number(S.homeTabId || 0) && S.home) return;
+        S.homeTabId = tid; S.homeExpanded = {};
+        S.home = null; S.homeErr = ''; S.homeLoading = false;
         repaint(true); return;
       }
       if (act === 'cat') {
@@ -1912,7 +1935,7 @@
     downloadsChanged: downloadsChanged,
     _internals: {
       S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
-      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, showTabbarFromHash: function (hash) {
+      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }
       }

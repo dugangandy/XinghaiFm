@@ -153,6 +153,10 @@ test('缓存：稳定内容经 ocache（key 规范化），动态内容 fresh，
   last = env.ocacheKeys[env.ocacheKeys.length - 1];
   assert.strictEqual(last.key, 'xmly:home?pageId=3');
   assert.strictEqual(last.opt.refresh, true);
+  await env.X.home({ pageId: 2, tabId: 9 });
+  assert.strictEqual(env.httpCalls[env.httpCalls.length - 1].url, '/api/xmly/home?pageId=2&tabId=9');
+  last = env.ocacheKeys[env.ocacheKeys.length - 1];
+  assert.strictEqual(last.key, 'xmly:home?pageId=2&tabId=9');
 
   /* 个人数据/状态不进 ocache */
   const keysBefore = env.ocacheKeys.length;

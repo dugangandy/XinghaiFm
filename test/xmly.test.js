@@ -63,6 +63,86 @@ test('categories：过滤隐藏/子分类并去重，结果缓存', async () => 
   assert.equal(fetchImpl.calls[0].headers['Cookie'], undefined);
 });
 
+test('home：pageId 隔离缓存、tabId 透传、pageTab 默认选首个 tab、非法参数拒绝', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  let subCalls = 0;
+  const modCalls = [];
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/lite-mobile/index/v1/subPages/') >= 0) {
+      subCalls++;
+      return jsonRes({ ret: 0, data: { subPages: [
+        { pageId: 1, title: '推荐', categoryId: 0 },
+        { pageId: 2, title: '小说', categoryId: 5 },
+        { pageId: 3, title: '儿童', categoryId: 9 }
+      ] } });
+    }
+    if (url.indexOf('/lite-mobile/index/v1/modules/') >= 0) {
+      const u = new URL(url);
+      const pid = Number(u.searchParams.get('pageId'));
+      const tid = Number(u.searchParams.get('tabId')) || 0;
+      modCalls.push({ pid: pid, tid: tid });
+      if (pid === 2) {
+        return jsonRes({ ret: 0, data: { modules: { list: [
+          { moduleCode: 'contentPool', title: '小说精选', list: [{ albumId: 202, title: '小说A' }] }
+        ] } } });
+      }
+      if (pid === 3) {
+        const title = tid === 31 ? '推荐书单' : (tid === 32 ? '完结书单' : '全部书单');
+        return jsonRes({ ret: 0, data: { modules: { list: [
+          { moduleCode: 'pageTab', list: [{ tabId: 31, title: '推荐' }, { tabId: 32, title: '完结' }] },
+          { moduleCode: 'contentPool', title: title, list: [{ albumId: 300 + tid, title: '书' + tid }] }
+        ] } } });
+      }
+      return jsonRes({ ret: 0, data: { modules: { list: [
+        { moduleCode: 'feedStream', title: '精彩推荐', list: [{ itemType: 'ALBUM', item: { albumId: 101, albumTitle: '推荐书' } }] }
+      ] } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+
+  const r1 = await X.home(store, { fetchImpl, now: NOW });
+  assert.equal(r1.pageId, 1);
+  assert.equal(r1.channels.length, 3);
+  assert.equal(r1.channels[1].categoryId, 5);
+  assert.equal(r1.sections[0].title, '精彩推荐');
+  assert.equal(r1.sections[0].albums[0].id, '101');
+
+  const r2 = await X.home(store, { pageId: 2, fetchImpl, now: NOW });
+  assert.equal(r2.pageId, 2, '回显请求的 pageId');
+  assert.equal(r2.sections[0].title, '小说精选');
+  assert.equal(r2.sections[0].albums[0].id, '202');
+
+  /* 两个 pageId 缓存互不污染，重复请求命中缓存不再打上游 */
+  const callsAfter2 = modCalls.length;
+  const r2b = await X.home(store, { pageId: 2, fetchImpl, now: NOW });
+  assert.equal(r2b.sections[0].title, '小说精选');
+  const r1b = await X.home(store, { pageId: 1, fetchImpl, now: NOW });
+  assert.equal(r1b.sections[0].title, '精彩推荐');
+  assert.equal(modCalls.length, callsAfter2, '缓存命中');
+  assert.equal(subCalls, 1, '频道列表单独缓存，所有频道共用一次请求');
+
+  /* 有 pageTab 且未传 tabId：自动用第一个 tab 再取一次内容 */
+  const r3 = await X.home(store, { pageId: 3, fetchImpl, now: NOW });
+  assert.equal(r3.tabId, 31);
+  assert.deepEqual(r3.tabs.map(function (t) { return t.id; }), [31, 32]);
+  assert.equal(r3.sections[0].title, '推荐书单');
+  assert.deepEqual(modCalls.slice(-2), [{ pid: 3, tid: 0 }, { pid: 3, tid: 31 }]);
+
+  /* 指定 tabId：透传并单独缓存，响应保留完整 tabs */
+  const r4 = await X.home(store, { pageId: 3, tabId: 32, fetchImpl, now: NOW });
+  assert.equal(r4.tabId, 32);
+  assert.equal(r4.sections[0].title, '完结书单');
+  assert.equal(r4.tabs.length, 2);
+  assert.deepEqual(modCalls[modCalls.length - 1], { pid: 3, tid: 32 });
+  const n4 = modCalls.length;
+  await X.home(store, { pageId: 3, tabId: 32, fetchImpl, now: NOW });
+  assert.equal(modCalls.length, n4, 'tabId 缓存独立命中');
+
+  await assert.rejects(X.home(store, { pageId: 'abc', fetchImpl, now: NOW }), (e) => e.code === 'invalid_page' && e.status === 400);
+  await assert.rejects(X.home(store, { pageId: 2, tabId: -1, fetchImpl, now: NOW }), (e) => e.code === 'invalid_page' && e.status === 400);
+});
+
 test('catalogue：封面相对路径补 imagev2 域名、分页 hasMore、sort/page 校验', async () => {
   X._internals.resetState();
   const store = memStore();

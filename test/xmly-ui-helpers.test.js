@@ -252,3 +252,11 @@ test('startGeetest：初始化失败（onError）时提示并展开导入登录�
   assert.strictEqual(modal.els['#xaImportSec'].hidden, false, '失败后展开导入凭据');
   assert.ok(modal.els['.xa-login-msg'].textContent.indexOf('导入登录凭据') >= 0);
 });
+test('homeTabsHtml：二级 pageTab 页签渲染与高亮', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.homeTabsHtml([], 1), '');
+  assert.strictEqual(U.homeTabsHtml([{ id: 1, title: '推荐' }], 1), '');
+  const html = U.homeTabsHtml([{ id: 31, title: '推荐' }, { id: 32, title: '完结' }], 32);
+  assert.ok(html.indexOf('data-xa="home-tab" data-id="31"') >= 0);
+  assert.ok(html.indexOf('class="on" data-xa="home-tab" data-id="32"') >= 0);
+});

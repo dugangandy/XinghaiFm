@@ -303,6 +303,7 @@
     const o = opts || {};
     const out = { refresh: o.refresh ? '1' : '' };
     if (o.pageId) out.pageId = o.pageId;
+    if (o.tabId) out.tabId = o.tabId;
     return call('home', out);
   }
   function categories(opts) { return call('categories', { refresh: opts && opts.refresh ? '1' : '' }); }

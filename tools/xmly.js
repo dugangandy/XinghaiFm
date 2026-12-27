@@ -835,55 +835,94 @@ function sectionOf(rows, title, isRanking) {
   return { title: title || '推荐专辑', isRanking: !!isRanking, albums: albums, stats: stats };
 }
 
+function homeParam(v) {
+  if (v == null || v === '') return 0;
+  const s = String(v).trim();
+  if (!/^[0-9]{1,10}$/.test(s)) return -1;
+  const n = Number(s);
+  return (n > 0 && n <= 2147483647) ? n : -1;
+}
+
+/* 首页频道模块解析：与 XMPlus XmlyExperience.home 支持同样的四类 moduleCode */
+function parseHomeModules(mods) {
+  const tabs = [];
+  const sections = [];
+  for (let i = 0; i < mods.length; i++) {
+    const m = mods[i];
+    if (!m || typeof m !== 'object') continue;
+    if (m.moduleCode === 'pageTab' && Array.isArray(m.list)) {
+      m.list.forEach(function (t) {
+        const id = nonNeg(t && t.tabId);
+        const title = text(t && t.title).trim();
+        if (id > 0 && title && !tabs.some(function (x) { return x.id === id; })) tabs.push({ id: id, title: title });
+      });
+    } else if (m.moduleCode === 'rankingLists' && Array.isArray(m.list)) {
+      m.list.forEach(function (rk) {
+        if (!rk || rk.isDefault !== true) return;
+        const sec = sectionOf(rk.list, text(rk.rankingListName) || '排行榜', true);
+        if (sec.albums.length) sections.push(sec);
+      });
+    } else if (m.moduleCode === 'feedStream' && Array.isArray(m.list)) {
+      const rows = [];
+      m.list.forEach(function (it) {
+        if (it && it.itemType === 'ALBUM' && it.item && typeof it.item === 'object') rows.push(it.item);
+      });
+      const sec = sectionOf(rows, text(m.title) || '推荐专辑', false);
+      if (sec.albums.length) sections.push(sec);
+    } else if (m.moduleCode === 'contentPool' && Array.isArray(m.list)) {
+      const sec = sectionOf(m.list, text(m.title) || '推荐专辑', false);
+      if (sec.albums.length) sections.push(sec);
+    }
+  }
+  return { tabs: tabs, sections: sections };
+}
+
 async function home(store, opts) {
   const o = opts || {};
   const env = envOf(o);
-  return cached(env, 'home', 'v1', TTL.home, !!o.skipCache, async function () {
+  const reqPage = homeParam(o.pageId);
+  const reqTab = homeParam(o.tabId);
+  if (reqPage < 0 || reqTab < 0) throw makeErr('invalid_page', '频道无效', 400);
+  /* 频道列表与模块内容分开缓存：频道列表所有 pageId 共用；模块按 pageId:tabId 隔离 */
+  const channels = await cached(env, 'home', 'channels:v1', TTL.home, !!o.skipCache, async function () {
     const ts = env.now();
     const subs = await request(store, 'GET', 'mobile', '/lite-mobile/index/v1/subPages/' + ts,
       { query: { latestTheaterViewTimestamp: 0, theaterDefaultMark: 0 }, account: 'auto' }, o);
     const subList = Array.isArray(subs.data && subs.data.subPages) ? subs.data.subPages : [];
-    const channels = subList.map(function (s) {
-      return { pageId: nonNeg(s && s.pageId), title: text(s && s.title).trim() };
+    return subList.map(function (s) {
+      return { pageId: nonNeg(s && s.pageId), title: text(s && s.title).trim(), categoryId: nonNeg(s && s.categoryId) };
     }).filter(function (c) { return c.pageId > 0; });
-    let pageId = nonNeg(o.pageId);
-    if (!pageId && channels.length) pageId = channels[0].pageId;
-    if (!pageId) throw makeErr('invalid_response', '推荐内容暂时不可用', 502);
+  });
+  const pageId = reqPage || (channels.length ? channels[0].pageId : 0);
+  if (!pageId) throw makeErr('invalid_response', '推荐内容暂时不可用', 502);
+  const fetchMods = async function (pid, tid) {
+    const ts = env.now();
+    const query = { pageId: pid };
+    if (tid) query.tabId = tid;
     const res = await request(store, 'GET', 'mobile', '/lite-mobile/index/v1/modules/' + ts,
-      { query: { pageId: pageId }, account: 'auto' }, o);
+      { query: query, account: 'auto' }, o);
     const data = res.data || {};
     const mods = (data.modules && Array.isArray(data.modules.list)) ? data.modules.list : [];
-    const tabs = [];
-    const sections = [];
-    for (let i = 0; i < mods.length; i++) {
-      const m = mods[i];
-      if (!m || typeof m !== 'object') continue;
-      if (m.moduleCode === 'pageTab' && Array.isArray(m.list)) {
-        m.list.forEach(function (t) {
-          const id = nonNeg(t && t.tabId);
-          const title = text(t && t.title).trim();
-          if (id > 0 && title && !tabs.some(function (x) { return x.id === id; })) tabs.push({ id: id, title: title });
-        });
-      } else if (m.moduleCode === 'rankingLists' && Array.isArray(m.list)) {
-        m.list.forEach(function (rk) {
-          if (!rk || rk.isDefault !== true) return;
-          const sec = sectionOf(rk.list, text(rk.rankingListName) || '排行榜', true);
-          if (sec.albums.length) sections.push(sec);
-        });
-      } else if (m.moduleCode === 'feedStream' && Array.isArray(m.list)) {
-        const rows = [];
-        m.list.forEach(function (it) {
-          if (it && it.itemType === 'ALBUM' && it.item && typeof it.item === 'object') rows.push(it.item);
-        });
-        const sec = sectionOf(rows, text(m.title) || '推荐专辑', false);
-        if (sec.albums.length) sections.push(sec);
-      } else if (m.moduleCode === 'contentPool' && Array.isArray(m.list)) {
-        const sec = sectionOf(m.list, text(m.title) || '推荐专辑', false);
-        if (sec.albums.length) sections.push(sec);
-      }
+    return parseHomeModules(mods);
+  };
+  const page = await cached(env, 'home', 'modules:v1:' + pageId + ':' + (reqTab || 0), TTL.home, !!o.skipCache, async function () {
+    let r = await fetchMods(pageId, reqTab);
+    let tabs = r.tabs;
+    let tabId = reqTab;
+    /* 与 XMPlus 一致：频道页有 pageTab 时默认选中第一个 tab 再取内容 */
+    if (!tabId && tabs.length) {
+      tabId = tabs[0].id;
+      const second = await fetchMods(pageId, tabId);
+      if (second.tabs.length) tabs = second.tabs;
+      r = second;
+    } else if (tabId && !tabs.length) {
+      /* 带 tabId 的响应没回 pageTab 时补取一次页签列表，避免二级页签消失 */
+      const base = await fetchMods(pageId, 0);
+      tabs = base.tabs;
     }
-    return { channels: channels, pageId: pageId, tabs: tabs, sections: sections };
+    return { pageId: pageId, tabId: tabId || 0, tabs: tabs, sections: r.sections };
   });
+  return { channels: channels, pageId: page.pageId, tabId: page.tabId, tabs: page.tabs, sections: page.sections };
 }
 
 async function categories(store, opts) {
