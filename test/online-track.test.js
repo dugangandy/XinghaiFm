@@ -102,3 +102,14 @@ test('setLikedMany：超过 300 首上限时截断，新收藏靠前、最早的
   assert.equal(env.O.isLiked('301'), true);
   assert.equal(env.O.isLiked('302'), false);
 });
+
+test('picFor：网易云 CDN 图片按显示尺寸拼 param，保留已有 param 与其他站点地址', () => {
+  const env = makeEnv();
+  const O = env.O;
+  assert.equal(O.picFor('http://p4.music.126.net/a==/1.jpg', '200y200'), 'https://p4.music.126.net/a==/1.jpg?param=200y200');
+  assert.equal(O.picFor('https://p4.music.126.net/a==/1.jpg', ''), 'https://p4.music.126.net/a==/1.jpg');
+  assert.equal(O.picFor('https://p4.music.126.net/a==/1.jpg?param=100y100', '800y800'), 'https://p4.music.126.net/a==/1.jpg?param=100y100');
+  assert.equal(O.picFor('https://p4.music.126.net/a==/1.jpg?x=1', '200y200'), 'https://p4.music.126.net/a==/1.jpg?x=1&param=200y200');
+  assert.equal(O.picFor('https://example.com/a.jpg', '200y200'), 'https://example.com/a.jpg');
+  assert.equal(O.picFor('', '200y200'), '');
+});

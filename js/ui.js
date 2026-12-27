@@ -3718,8 +3718,9 @@
     for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
     return h;
   }
-  function onlineCoverHtml(item, cls) {
-    const pic = (item && (item.pic || item.image)) || '';
+  function onlineCoverHtml(item, cls, size) {
+    const sz = size || (cls === 'ol-hero-cover' ? '400y400' : '160y160');
+    const pic = FM.online.picFor((item && (item.pic || item.image)) || '', sz);
     const name = (item && (item.name || item.title)) || '音';
     if (pic) {
       return '<span class="' + cls + ' has-photo"><img loading="lazy" decoding="async" src="' + esc(pic) + '" alt=""></span>';
@@ -3773,8 +3774,13 @@
   }
 
   /* 封面：有图用图，图裂时靠 error 委托去掉 has-photo 露出兜底渐变 + 首字；无图按名称散列到 10 套渐变 */
-  function ohCoverHtml(item, cls) {
-    const pic = FM.online.normPic((item && (item.pic || item.image)) || '');
+  function ohCoverHtml(item, cls, size) {
+    const sz = size || (cls === 'oh-c-xs' ? '120y120'
+      : cls === 'oh-c-sm' ? '160y160'
+      : (cls === 'oh-c-artist' || cls === 'oa-avatar') ? '200y200'
+      : cls === 'oh-c-grid' ? '400y400'
+      : '200y200');
+    const pic = FM.online.picFor((item && (item.pic || item.image)) || '', sz);
     const name = String((item && (item.name || item.title)) || '音');
     const c = cls ? ' ' + cls : '';
     const seed = ' oa' + (onlineSeed(name) % 10);
@@ -3813,7 +3819,7 @@
       ? onlineState.heartList
       : ((Array.isArray(onlineState.heartHome) && onlineState.heartHome.length) ? onlineState.heartHome : []);
     const first = list[0] || null;
-    const pic = first ? FM.online.normPic(first.pic || '') : '';
+    const pic = first ? FM.online.picFor(first.pic || '', '400y400') : '';
     const playing = onlineHeartPlaying();
     const art = '<span class="hm-card-cover' + (pic ? ' has-photo' : '') + '">' +
         '<svg viewBox="0 0 160 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
@@ -4406,7 +4412,7 @@
     const followed = !!a.id && oaIsFollowed(a.id);
     const followBusy = !!a.id && !!onlineState.artistFollow.busy[String(a.id)];
     const name = String(a.name || '歌手');
-    const pic = FM.online.normPic(a.pic || '');
+    const pic = FM.online.picFor(a.pic || '', '800y800');
     const seed = 'oa' + (onlineSeed(name) % 10);
     const counts = oaCounts(a);
     const alias = oaAlias(a);
@@ -5112,7 +5118,7 @@
 
   function odCoverInner(item, fallback) {
     if (!item) return '<span class="oh-cover oa6"><b>' + fallback + '</b></span>';
-    const pic = FM.online.normPic(item.pic || '');
+    const pic = FM.online.picFor(item.pic || '', '500y500');
     const name = String(item.name || fallback);
     const seed = ' oa' + (onlineSeed(name) % 10);
     const initial = '<b>' + esc(U.initials(name, true)) + '</b>';
@@ -6173,7 +6179,7 @@
     return t ? new Date(t).getFullYear() : '';
   }
   function osCoverHtml(item, cls) {
-    const pic = FM.online.normPic((item && (item.pic || item.image)) || '');
+    const pic = FM.online.picFor((item && (item.pic || item.image)) || '', '300y300');
     const name = String((item && (item.name || item.title)) || '音');
     const c = U.coverColors(onlineSeed(name));
     const img = pic ? '<img loading="lazy" decoding="async" src="' + esc(pic) + '" alt="" referrerpolicy="no-referrer">' : '';
@@ -7032,7 +7038,7 @@
     const cov = card.querySelector('.hm-card-cover');
     if (!cov) return;
     const first = onlineHeartCoverFirst();
-    const pic = first ? FM.online.normPic(first.pic || '') : '';
+    const pic = first ? FM.online.picFor(first.pic || '', '400y400') : '';
     if (!pic) return;
     const cur = cov.querySelector('img');
     if (cur && cur.getAttribute('src') === pic) return;

@@ -339,6 +339,17 @@
     return /^http:\/\//i.test(s) ? 'https://' + s.slice(7) : s;
   }
 
+  /* 网易云图片 CDN 原图很大（歌手图常见 5~10MB），列表缩略图直接拉原图会非常慢且反复重新下载。
+     按显示尺寸拼 param=WxH 让 CDN 返回对应尺寸的缩略图；已带 param 的保持原样，非该 CDN 的地址不动。 */
+  function picFor(u, size) {
+    const s = normPic(u);
+    if (!s) return '';
+    const sz = String(size || '').trim();
+    if (!sz || !/^https:\/\/p\d*\.music\.126\.net\//i.test(s)) return s;
+    if (/[?&]param=/i.test(s)) return s;
+    return s + (s.indexOf('?') >= 0 ? '&' : '?') + 'param=' + encodeURIComponent(sz);
+  }
+
   /* 后端曲目：{ id, name, artist:[], album, pic, duration(ms), fee }
      在线曲目不参与本地库逻辑：albumId 为空、rel 为空、id 带 music:netease: 前缀 */
   function buildTrack(item, opts) {
@@ -507,6 +518,7 @@
     toggleAlbumLike: function (item) { return toggleFav('online.liked.albums', item); },
     normId: normId,
     normPic: normPic,
+    picFor: picFor,
     buildTrack: buildTrack,
     clearCache: function () {
       return (FM.ocache && FM.ocache.clear) ? FM.ocache.clear() : Promise.resolve();
