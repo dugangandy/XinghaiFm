@@ -1022,9 +1022,12 @@ function bindIpc() {
         case 'playlists': data = await NETEASE.playlists(store, Number(P.limit) || 30); break;
         case 'search': data = await NETEASE.search(store, String(P.q || P.kw || ''), Number(P.page) || 1, Number(P.limit) || 50, { type: String(P.type || 'song') }); break;
         case 'suggest': data = await NETEASE.suggest(store, String(P.q || ''), { limit: Number(P.limit) || 6 }); break;
-        case 'artistSongs': data = await NETEASE.artistSongs(store, String(P.id || ''), Number(P.limit) || 5); break;
+        case 'artistSongs': data = await NETEASE.artistSongs(store, String(P.id || ''), Number(P.limit) || 5, { skipCache: !!P.refresh }); break;
+        case 'artistList': data = await NETEASE.artistList(store, { area: P.area, type: P.type, initial: P.initial, limit: P.limit, offset: P.offset, skipCache: !!P.refresh }); break;
+        case 'artistAlbums': data = await NETEASE.artistAlbums(store, String(P.id || ''), { limit: P.limit, offset: P.offset, skipCache: !!P.refresh }); break;
         case 'albumTracks': data = await NETEASE.albumTracks(store, String(P.id || '')); break;
         case 'download': data = await onlineDownload(store, P); break;
+
         case 'playlist': data = await NETEASE.playlist(store, String(P.id || '')); break;
         case 'url': data = await NETEASE.songUrl(store, String(P.id || ''), String(P.level || '')); break;
         case 'lyric': data = await NETEASE.lyric(store, String(P.id || '')); break;

@@ -45,6 +45,8 @@ const homeCache = { at: 0, value: null };
 const searchCache = new Map();
 const suggestCache = new Map();
 const artistTopCache = new Map();
+const artistListCache = new Map();
+const artistAlbumCache = new Map();
 const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
@@ -871,19 +873,78 @@ async function artistSongs(store, artistId, limit, opts) {
   const deps = depsOf(opts);
   const aid = String(artistId || '').trim();
   if (!/^\d+$/.test(aid)) throw makeErr('歌手 id 不合法', 400);
-  const lim = Math.min(20, Math.max(1, parseInt(limit, 10) || 5));
+  const lim = Math.min(50, Math.max(1, parseInt(limit, 10) || 5));
   const hit = artistTopCache.get(aid);
-  /* 缓存里存完整热门前 20 首，按调用方要的 limit 切片，避免先小 limit 请求后拿不全 */
+  /* 缓存里存完整热门前 50 首，按调用方要的 limit 切片，避免先小 limit 请求后拿不全 */
   if (!deps.skipCache && hit && hit.t > deps.now()) return { items: hit.v.slice(0, lim) };
   const cookie = cookieHeaderFromAuth(readAuth(store));
   const r = await eapiRequest('/eapi/artist/top/song', { id: Number(aid) }, cookie, deps);
   const j = r.json || {};
   if (j.code != null && Number(j.code) !== 200) throw makeErr('歌手歌曲暂不可用', 502);
   const all = (Array.isArray(j.songs) ? j.songs : []).map(normalizeTrack)
-    .filter(function (x) { return x.id && x.name; }).slice(0, 20);
+    .filter(function (x) { return x.id && x.name; }).slice(0, 50);
   artistTopCache.set(aid, { v: all, t: deps.now() + 10 * 60 * 1000 });
   if (artistTopCache.size > 100) artistTopCache.delete(artistTopCache.keys().next().value);
   return { items: all.slice(0, lim) };
+}
+
+/* ── 歌手列表（歌手页：地区 area / 类型 type / 字母 initial，分页）──
+   area: -1 全部 / 7 华语 / 96 欧美 / 8 日本 / 16 韩国（网易云 artist/list 的实际取值）
+   type: -1 全部 / 1 男 / 2 女 / 3 组合
+   initial: -1 热门（默认）/ 0 '#' / 1-26 或 'a'..'z' 字母索引（服务端按 ASCII 码识别）
+   注：匿名访问时网易云只认 initial + 分页，area/type 不改变结果（需登录后才生效）。 */
+async function artistList(store, opts) {
+  const deps = depsOf(opts);
+  const o = opts || {};
+  const area = [-1, 7, 96, 8, 16].indexOf(Number(o.area)) >= 0 ? Number(o.area) : -1;
+  const type = [-1, 1, 2, 3].indexOf(Number(o.type)) >= 0 ? Number(o.type) : -1;
+  let initial = -1;
+  if (typeof o.initial === 'string' && /^[A-Za-z]$/.test(o.initial)) initial = o.initial.toUpperCase().charCodeAt(0);
+  else if (o.initial !== '' && o.initial != null && Number.isInteger(Number(o.initial)) && Number(o.initial) >= 0) initial = Number(o.initial);
+  const limit = Math.min(100, Math.max(1, parseInt(o.limit, 10) || 40));
+  const offset = Math.max(0, parseInt(o.offset, 10) || 0);
+  const cacheKey = area + '|' + type + '|' + initial + '|' + limit + '|' + offset;
+  if (!deps.skipCache) {
+    const hit = artistListCache.get(cacheKey);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/artist/list', { limit: limit, offset: offset, type: type, area: area, initial: initial }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('歌手列表暂不可用', 502);
+  const items = (Array.isArray(j.artists) ? j.artists : []).map(normalizeArtistItem)
+    .filter(function (x) { return x.id && x.name; });
+  const val = { items: items, more: typeof j.more === 'boolean' ? j.more : items.length >= limit };
+  artistListCache.set(cacheKey, { v: val, t: deps.now() + 30 * 60 * 1000 });
+  if (artistListCache.size > 120) artistListCache.delete(artistListCache.keys().next().value);
+  return val;
+}
+
+/* ── 歌手专辑（歌手详情「专辑」页签）──
+   weapi/artist/albums/{id}：hotAlbums 里带 size（曲目数）、publishTime、company，
+   不返回明确的 EP / 单曲分类，前端按 size 粗略归档（<=2 单曲，<=6 EP，其余专辑，0 首归其他） */
+async function artistAlbums(store, artistId, opts) {
+  const deps = depsOf(opts);
+  const o = opts || {};
+  const aid = String(artistId || '').trim();
+  if (!/^\d+$/.test(aid)) throw makeErr('歌手 id 不合法', 400);
+  const limit = Math.min(100, Math.max(1, parseInt(o.limit, 10) || 50));
+  const offset = Math.max(0, parseInt(o.offset, 10) || 0);
+  const cacheKey = aid + '|' + limit + '|' + offset;
+  if (!deps.skipCache) {
+    const hit = artistAlbumCache.get(cacheKey);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await weapiRequest('/weapi/artist/albums/' + aid, { limit: limit, offset: offset, total: true }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('歌手专辑暂不可用', 502);
+  const raw = Array.isArray(j.hotAlbums) ? j.hotAlbums : (Array.isArray(j.albums) ? j.albums : []);
+  const items = raw.map(normalizeAlbumItem).filter(function (x) { return x.id && x.name; });
+  const val = { items: items, more: !!j.more };
+  artistAlbumCache.set(cacheKey, { v: val, t: deps.now() + 30 * 60 * 1000 });
+  if (artistAlbumCache.size > 120) artistAlbumCache.delete(artistAlbumCache.keys().next().value);
+  return val;
 }
 
 /* ── 专辑曲目（专辑卡播放 / 下载整张）── */
@@ -1052,6 +1113,8 @@ module.exports = {
   search,
   suggest,
   artistSongs,
+  artistList,
+  artistAlbums,
   albumTracks,
   playlist,
   songUrl,
@@ -1074,6 +1137,8 @@ module.exports = {
       searchCache.clear();
       suggestCache.clear();
       artistTopCache.clear();
+      artistListCache.clear();
+      artistAlbumCache.clear();
       albumCache.clear();
       playlistCache.clear();
       simiCache.clear();

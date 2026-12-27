@@ -615,6 +615,75 @@ test('artistSongs / albumTracks：热门歌曲与专辑曲目归一化、非法 
   await assert.rejects(function () { return N.albumTracks(store, 8, { fetchImpl: fetchImpl, skipCache: true }); }, function (e) { return e.status === 502; });
 });
 
+test('artistList / artistAlbums：歌手列表与专辑归一化、分页参数、非法参数与错误码', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const seen = [];
+  const fetchImpl = async function (url, init) {
+    seen.push(url);
+    if (url.indexOf('/artist/list') >= 0) {
+      return res({ code: 200, artists: [
+        { id: 101, name: '林甲', alias: ['Jia'], picUrl: 'http://p/1.jpg', musicSize: 88, albumSize: 9 },
+        { id: 102, name: '林乙', alia: ['Yi'], img1v1Url: 'http://p/2.jpg' },
+        { id: '', name: '' }
+      ] });
+    }
+    if (url.indexOf('/artist/albums/') >= 0) {
+      return res({ code: 200, more: true, hotAlbums: [
+        { id: 201, name: '专辑一', picUrl: 'http://p/a.jpg', publishTime: 1700000000000, size: 11, company: '星海唱片', artists: [{ id: 101, name: '林甲' }] },
+        { id: 202, name: '单曲一', blurPicUrl: 'http://p/b.jpg', size: 1, artist: { id: 101, name: '林甲' } }
+      ] });
+    }
+    return res({ code: 404 });
+  };
+
+  const list = await N.artistList(store, { area: 7, type: 1, initial: 'L', limit: 2, offset: 0, fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(list.items.length, 2);
+  assert.equal(list.items[0].id, '101');
+  assert.equal(list.items[0].name, '林甲');
+  assert.deepEqual(list.items[0].alias, ['Jia']);
+  assert.equal(list.items[0].pic, 'https://p/1.jpg');
+  assert.equal(list.items[0].musicSize, 88);
+  assert.equal(list.items[0].albumSize, 9);
+  /* 兼容 alia / img1v1Url 别名，缺失字段给安全默认值 */
+  assert.deepEqual(list.items[1].alias, ['Yi']);
+  assert.equal(list.items[1].pic, 'https://p/2.jpg');
+  assert.equal(list.items[1].musicSize, 0);
+  /* items 正好等于 limit → more=true */
+  assert.equal(list.more, true);
+  /* 非法 area/type/initial 回落为「全部」（-1），并透传到请求 */
+  await N.artistList(store, { area: 99, type: 99, initial: '中文', limit: 2, fetchImpl: fetchImpl });
+  assert.equal(seen.length, 2);
+
+  /* 缓存命中：同参数第二次请求不再打网络 */
+  const cached = await N.artistList(store, { area: 7, type: 1, initial: 'L', limit: 2, offset: 0, fetchImpl: fetchImpl });
+  assert.equal(cached.items.length, 2);
+  assert.equal(seen.length, 2);
+
+  /* 空 initial 必须等同 -1（热门），不能因为 Number('')===0 被误当成 '#' 分类；
+     与上一条 area99/type99/initial'中文' 归一化后的请求共用同一缓存键，命中即不发起网络。 */
+  const before = seen.length;
+  await N.artistList(store, { area: -1, type: -1, initial: '', limit: 2, fetchImpl: fetchImpl });
+  await N.artistList(store, { area: 0, type: 0, initial: -1, limit: 2, fetchImpl: fetchImpl });
+  assert.equal(seen.length, before);
+
+  const albums = await N.artistAlbums(store, 101, { limit: 50, offset: 0, fetchImpl: fetchImpl, skipCache: true });
+  assert.equal(albums.items.length, 2);
+  assert.equal(albums.items[0].id, '201');
+  assert.equal(albums.items[0].name, '专辑一');
+  assert.equal(albums.items[0].size, 11);
+  assert.equal(albums.items[0].publishTime, 1700000000000);
+  assert.equal(albums.items[0].company, '星海唱片');
+  assert.equal(albums.items[0].artist, '林甲');
+  assert.equal(albums.items[0].artistId, '101');
+  assert.equal(albums.items[1].pic, 'https://p/b.jpg');
+  assert.equal(albums.more, true);
+
+  await assert.rejects(function () { return N.artistAlbums(store, 'x', { fetchImpl: fetchImpl }); }, function (e) { return e.status === 400; });
+  await assert.rejects(function () { return N.artistList(store, { fetchImpl: async function () { return res({ code: 500 }); }, skipCache: true }); }, function (e) { return e.status === 502; });
+  await assert.rejects(function () { return N.artistAlbums(store, 999, { fetchImpl: async function () { return res({ code: 500 }); }, skipCache: true }); }, function (e) { return e.status === 502; });
+});
+
 test('lyric：LRC 解析多时间戳复用行、offset 与小数位，非法 id / 错误码报错', async () => {
   N._internals.clearCaches();
   const store = memStore();

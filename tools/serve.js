@@ -2679,9 +2679,27 @@ const server = http.createServer(async function (req, res) {
         return json(res, await NETEASE.suggest(store, u.searchParams.get('q') || '', { limit: Number(u.searchParams.get('limit')) || 6 }));
       }
       if (sub === 'artistSongs') {
-        return json(res, await NETEASE.artistSongs(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 5));
+        return json(res, await NETEASE.artistSongs(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 5, { skipCache: u.searchParams.get('refresh') === '1' }));
+      }
+      if (sub === 'artistList') {
+        return json(res, await NETEASE.artistList(store, {
+          area: u.searchParams.get('area'),
+          type: u.searchParams.get('type'),
+          initial: u.searchParams.get('initial'),
+          limit: Number(u.searchParams.get('limit')) || 40,
+          offset: Number(u.searchParams.get('offset')) || 0,
+          skipCache: u.searchParams.get('refresh') === '1'
+        }));
+      }
+      if (sub === 'artistAlbums') {
+        return json(res, await NETEASE.artistAlbums(store, u.searchParams.get('id') || '', {
+          limit: Number(u.searchParams.get('limit')) || 50,
+          offset: Number(u.searchParams.get('offset')) || 0,
+          skipCache: u.searchParams.get('refresh') === '1'
+        }));
       }
       if (sub === 'albumTracks') {
+
         return json(res, await NETEASE.albumTracks(store, u.searchParams.get('id') || ''));
       }
       if (sub === 'download') {

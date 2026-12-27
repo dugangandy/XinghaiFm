@@ -31,6 +31,8 @@
     search:   { ipc: 'search',   path: 'search',   method: 'GET' },
     suggest:  { ipc: 'suggest',  path: 'suggest',  method: 'GET' },
     artistSongs: { ipc: 'artistSongs', path: 'artistSongs', method: 'GET' },
+    artistList: { ipc: 'artistList', path: 'artistList', method: 'GET' },
+    artistAlbums: { ipc: 'artistAlbums', path: 'artistAlbums', method: 'GET' },
     albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
     playlist: { ipc: 'playlist', path: 'playlist', method: 'GET' },
     url:      { ipc: 'url',      path: 'url',      method: 'GET' },
@@ -53,6 +55,8 @@
     lyric:       { mode: 'swr',   ttl: 7 * DAY,  keep: 30 * DAY, skip: isEmptyLyric },
     albumTracks: { mode: 'swr',   ttl: DAY,      keep: 30 * DAY },
     artistSongs: { mode: 'fresh', ttl: 6 * HOUR, keep: 7 * DAY },
+    artistList:  { mode: 'fresh', ttl: 30 * MIN, keep: 3 * DAY },
+    artistAlbums:{ mode: 'swr',   ttl: DAY,      keep: 30 * DAY },
     playlist:    { mode: 'fresh', ttl: 10 * MIN, keep: 7 * DAY },
     playlists:   { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
     home:        { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
@@ -283,7 +287,9 @@
         artist: String(it.artist || ''),
         pic: normPic(it.pic || ''),
         publishTime: Number(it.publishTime || 0),
-        size: Number(it.size || 0)
+        size: Number(it.size || 0),
+        musicSize: Number(it.musicSize || 0),
+        albumSize: Number(it.albumSize || 0)
       });
       on = true;
     }
@@ -392,9 +398,25 @@
     },
     artistSongs: function (id, opts) {
       const o = opts || {};
-      return call('artistSongs', { id: String(id || ''), limit: o.limit || 5 });
+      return call('artistSongs', { id: String(id || ''), limit: o.limit || 5, refresh: o.refresh ? '1' : '' });
+    },
+    artistList: function (opts) {
+      const o = opts || {};
+      return call('artistList', {
+        area: o.area != null ? o.area : -1,
+        type: o.type != null ? o.type : -1,
+        initial: o.initial || '',
+        limit: o.limit || 40,
+        offset: o.offset || 0,
+        refresh: o.refresh ? '1' : ''
+      });
+    },
+    artistAlbums: function (id, opts) {
+      const o = opts || {};
+      return call('artistAlbums', { id: String(id || ''), limit: o.limit || 50, offset: o.offset || 0, refresh: o.refresh ? '1' : '' });
     },
     albumTracks: function (id) {
+
       return call('albumTracks', { id: String(id || '') });
     },
     /* 下载一首在线曲目：桌面本地保存到「下载/星海FM」，网页/安卓壳走 /api/online/download */
