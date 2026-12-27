@@ -4,7 +4,7 @@
   const U = FM.util, L = FM.lib, P = FM.player;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '' };
+  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '' };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -33,6 +33,7 @@
   let trackOpts = null;       // 当前曲目列表的渲染上下文（同上）
   let searchTail = null;      // 搜索结果当前标签下、还没画出来的条目（滚动加载用）
   let localSearchTimer = 0;   // 本地音乐搜索输入防抖
+  let abSearchTimer = 0;      // 本地有声书搜索输入防抖
   let searchTotal = 0;        // 当前标签的命中总数（副标题「当前显示 x / y」用）
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
   let statsViewTeardown = null;   // 统计页的实时订阅与定时器，换页时必须显式清掉
@@ -1297,6 +1298,7 @@
     }
     if (ch === 'radio') return state.view === 'radio' && !state.radioId;
     if (ch === 'home') return state.view === 'home' && (!location.hash || location.hash === '#/');
+    if (ch === 'audiobook') return state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abInput && !state.abQ;
     return state.view === ch && location.hash === channelHomeHash(ch);
   }
   /* 音乐频道回首页时把本地搜索 / 在线搜索 / 歌单详情这类内部层收掉；
@@ -1760,6 +1762,9 @@
     document.body.classList.toggle('abcat-route', abcatRoute);
     /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
     document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
+    /* 本地有声书：页面自带标签与搜索框，手机端收起壳层顶栏（去掉左上角 logo），桌面端隐藏顶栏搜索 */
+    const abLocalRoute = state.view === 'audiobook' && !state.q;
+    document.body.classList.toggle('ab-local-route', abLocalRoute);
     /* 内容页（有声书 / 影视 / 首页 / 专辑 / 分类 / 收藏 / 下载 / 列表及搜索态）：统一走 --cat-* 设计令牌；
        我的、电台、收听统计、专辑管理保持各自原有视觉 */
     const catalogContent = !!state.q ||
@@ -1837,6 +1842,7 @@
     state.musicSearch = false;
     state.musicInput = '';
     state.musicQ = '';
+    resetAbSearch();
     state.radioId = '';
     state.catKind = '';
     state.albumLib = '';
@@ -8258,6 +8264,126 @@
     return wrap;
   }
 
+  /* ── 本地有声书页内搜索：只搜当前有声书来源库（B.model），不跨库 ── */
+  const AB_SEARCH_ALBUM_CAP = 24;
+  const AB_SEARCH_TRACK_CAP = 40;
+  function resetAbSearch() {
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    state.abInput = '';
+    state.abQ = '';
+  }
+  function abSearchBarHtml() {
+    return '<div class="ab-search">' +
+      '<form class="ab-search-box" data-ab-search-form role="search">' +
+        '<span class="ab-search-ic" aria-hidden="true">' + icon('search') + '</span>' +
+        '<input type="text" data-ab-search-input value="' + esc(state.abInput) + '" placeholder="搜索本地有声书（仅当前资源库）" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索本地有声书">' +
+        '<button type="button" class="ab-search-clear" data-act="ab-search-clear" aria-label="清空搜索" title="清空搜索"' + (state.abInput ? '' : ' hidden') + '>' + icon('close') + '</button>' +
+      '</form>' +
+    '</div>';
+  }
+  function abBodyHtml(info, B) {
+    const cols = homeCols(0);
+    homeColsNow = cols;
+    const preview = cols * 2;
+    const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
+    return '<div class="ab-page" style="--ab-cols:' + cols + '">' +
+      info.secs.map(function (sec) {
+        return '<section class="ab-sec" data-sec="' + esc(sec.id) + '">' +
+          '<header class="ab-sec-head">' +
+            '<h2 class="ab-sec-title">' + esc(sec.name) + '</h2>' +
+            '<button type="button" class="ab-sec-more" data-act="ab-sec-more" data-id="' + esc(sec.id) + '" aria-label="查看' + esc(sec.name) + '全部专辑">查看全部' + icon('chevron') + '</button>' +
+          '</header>' +
+          '<div class="ab-grid">' + sec.albums.slice(0, preview).map(function (a) { return albumCard(a, cardOpts); }).join('') + '</div>' +
+        '</section>';
+      }).join('') +
+    '</div>';
+  }
+  function abSearchResultsHtml(B) {
+    const q = String(state.abQ || '').trim();
+    const cols = homeCols(0);
+    homeColsNow = cols;
+    if (!B || !B.model) {
+      return '<div class="empty"><div class="empty-art">' + icon('search') + '</div>' +
+        '<h3>当前有声书资源库还没有索引</h3><p>先切到该库扫描一次，再来搜索。</p></div>';
+    }
+    const raw = FM.lib.searchMusic(B.model, q, { showHidden: !!state.showHidden });
+    const albums = raw.albums.slice(0, AB_SEARCH_ALBUM_CAP);
+    const tracks = raw.tracks.slice(0, AB_SEARCH_TRACK_CAP);
+    if (!raw.albumCount && !raw.trackCount) {
+      return '<div class="empty"><div class="empty-art">' + icon('search') + '</div>' +
+        '<h3>没有找到相关内容</h3><p>在「' + esc(browseName(B)) + '」里没有匹配的专辑或单集，换个关键词试试。</p></div>';
+    }
+    const parts = [];
+    if (raw.albumCount) parts.push(raw.albumCount + ' 个专辑');
+    if (raw.trackCount) parts.push(raw.trackCount + ' 集');
+    const truncated = raw.albumCount > albums.length || raw.trackCount > tracks.length;
+    const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
+    let html = '<div class="ab-page ab-search-page" style="--ab-cols:' + cols + '">' +
+      '<div class="ab-search-meta">在「' + esc(browseName(B)) + '」找到 ' + esc(parts.join(' · ')) +
+        (truncated ? ' · 仅显示部分结果' : '') + '</div>';
+    if (albums.length) {
+      html += '<section class="ab-sec"><header class="ab-sec-head">' +
+        '<h2 class="ab-sec-title">专辑<span class="ab-search-n">' + raw.albumCount + '</span></h2></header>' +
+        '<div class="ab-grid">' + albums.map(function (a) { return albumCard(a, cardOpts); }).join('') + '</div></section>';
+    }
+    if (tracks.length) {
+      html += '<section class="ab-sec"><header class="ab-sec-head">' +
+        '<h2 class="ab-sec-title">单集<span class="ab-search-n">' + raw.trackCount + '</span></h2></header>' +
+        '<div class="hist-list">' + tracks.map(function (t) {
+          const alb = B.model.album ? B.model.album(t.albumId) : null;
+          const opts = B.foreign
+            ? { foreign: true, libId: B.libId, self: false, album: alb, albumTitle: alb ? alb.title : '' }
+            : { album: alb };
+          return flatTrack(t, opts);
+        }).join('') + '</div></section>';
+    }
+    html += '</div>';
+    return html;
+  }
+  function paintAbSearch() {
+    if (state.view !== 'audiobook' || state.q) return;
+    const host = refs.view && refs.view.querySelector('[data-ab-results]');
+    if (!host) return;
+    const k = audiobookInfo();
+    const B = k.B;
+    const q = String(state.abQ || '').trim();
+    host.innerHTML = q ? abSearchResultsHtml(B) : (k.info ? abBodyHtml(k.info, B) : abNoIndexHtml(B));
+    observeCards(host, true);
+    applyPlayingState(host);
+  }
+  function scheduleAbSearch() {
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    const kw = String(state.abInput || '').trim();
+    if (!kw) {
+      state.abQ = '';
+      paintAbSearch();
+      return;
+    }
+    abSearchTimer = setTimeout(function () {
+      abSearchTimer = 0;
+      if (state.view !== 'audiobook' || state.q) return;
+      state.abQ = String(state.abInput || '').trim();
+      paintAbSearch();
+    }, 180);
+  }
+  function submitAbSearch() {
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    const q = String(state.abInput || '').trim();
+    state.abQ = q;
+    if (q) { FM.search.history.push(q); paintSearchHint(); }
+    paintAbSearch();
+  }
+  function clearAbSearch() {
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    state.abInput = '';
+    state.abQ = '';
+    const inp = refs.view && refs.view.querySelector('[data-ab-search-input]');
+    if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
+    const clear = refs.view && refs.view.querySelector('[data-act="ab-search-clear"]');
+    if (clear) clear.hidden = true;
+    paintAbSearch();
+  }
+
   function viewAudiobook() {
     const k = audiobookInfo();
     const B = k.B;
@@ -8276,21 +8402,9 @@
         '<p>把有声书专辑放进资源库后重新扫描，就会出现在这里。</p></div>';
       return wrap;
     }
-    const cols = homeCols(0);
-    homeColsNow = cols;
-    const preview = cols * 2;
-    const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
-    wrap.innerHTML = xhead + '<div class="ab-page" style="--ab-cols:' + cols + '">' +
-      info.secs.map(function (sec) {
-        return '<section class="ab-sec" data-sec="' + esc(sec.id) + '">' +
-          '<header class="ab-sec-head">' +
-            '<h2 class="ab-sec-title">' + esc(sec.name) + '</h2>' +
-            '<button type="button" class="ab-sec-more" data-act="ab-sec-more" data-id="' + esc(sec.id) + '" aria-label="查看' + esc(sec.name) + '全部专辑">查看全部' + icon('chevron') + '</button>' +
-          '</header>' +
-          '<div class="ab-grid">' + sec.albums.slice(0, preview).map(function (a) { return albumCard(a, cardOpts); }).join('') + '</div>' +
-        '</section>';
-      }).join('') +
-    '</div>';
+    const q = String(state.abQ || '').trim();
+    wrap.innerHTML = xhead + abSearchBarHtml() +
+      '<div data-ab-results>' + (q ? abSearchResultsHtml(B) : abBodyHtml(info, B)) + '</div>';
     return wrap;
   }
 
@@ -11322,6 +11436,13 @@
   function bindView() {
     refs.view.addEventListener('click', onViewClick);
     refs.view.addEventListener('input', function (e) {
+      if (e.target.matches && e.target.matches('[data-ab-search-input]')) {
+        state.abInput = e.target.value;
+        const clear = refs.view.querySelector('[data-act="ab-search-clear"]');
+        if (clear) clear.hidden = !state.abInput;
+        scheduleAbSearch();
+        return;
+      }
       if (e.target.id === 'tkSearch') {
         state.detailQ = e.target.value.trim();
         state.page = 0;
@@ -11343,8 +11464,19 @@
         if (count) count.textContent = filtered.length + ' / ' + a.count + ' ' + unit;
       }
     });
-    /* 跳转框里按回车等于点「跳转」 */
+    refs.view.addEventListener('submit', function (e) {
+      if (e.target.matches && e.target.matches('[data-ab-search-form]')) {
+        e.preventDefault();
+        submitAbSearch();
+      }
+    });
+    /* 跳转框里按回车等于点「跳转」；本地有声书搜索框回车立即提交 */
     refs.view.addEventListener('keydown', function (e) {
+      if (e.target.matches && e.target.matches('[data-ab-search-input]')) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') { e.preventDefault(); submitAbSearch(); }
+        return;
+      }
       if (e.target.id === 'pageJump' && e.key === 'Enter') {
         e.preventDefault();
         const btn = refs.view.querySelector('[data-act="page-jump"]');
@@ -11398,6 +11530,7 @@
           /* 下载管理里点卡片播放：进下载详情页，队列只放已下载的 */
           if (state.view === 'downloads' || state.view === 'dlAlbum') { go('#/downloads/' + id); playDlTracks(id); break; }
           if (state.q) FM.search.history.push(state.q);
+          if (state.abQ) FM.search.history.push(state.abQ);
           if (actEl.dataset.lib) {
             playAlbumIn(actEl.dataset.lib, id, actEl.closest('[data-browse]') ? { keepRoute: true } : null);
             break;
@@ -11540,6 +11673,7 @@
         case 'ab-sec-more':
           if (id) go('#/audiobook/cat/' + encodeURIComponent(id));
           break;
+        case 'ab-search-clear': clearAbSearch(); break;
         case 'home-retry': {
           const lid = actEl.dataset.lib || '';
           if (lid) { delete homeScanFailed[lid]; delete homeScanTried[lid]; homeScanForced[lid] = 1; }
@@ -11580,12 +11714,14 @@
         case 'open-album':
           if (!id) break;
           if (state.q) FM.search.history.push(state.q);
+          if (state.abQ) FM.search.history.push(state.abQ);
           if (actEl.dataset.browse) go('#/album/' + id + '/' + encodeURIComponent(actEl.dataset.browse));
           else if (actEl.dataset.lib) openAlbumIn(actEl.dataset.lib, id);
           else go('#/album/' + id);
           break;
         case 'row-play': {
           if (state.q) FM.search.history.push(state.q);
+          if (state.abQ) FM.search.history.push(state.abQ);
           if (actEl.dataset.lib) {
             playTrackIn(actEl.dataset.lib, id, false, actEl.closest('[data-browse]') ? { keepRoute: true } : null);
             break;
@@ -11645,6 +11781,7 @@
     const card = e.target.closest('.card');
     if (card) {
       if (state.q) FM.search.history.push(state.q);
+      if (state.abQ) FM.search.history.push(state.abQ);
       if (card.dataset.lib) { openAlbumIn(card.dataset.lib, card.dataset.id); return; }
       /* 跨库只读浏览：卡片本体只是进只读详情（切不切库、播不播由详情里的播放键决定），不在这里切库 */
       const host = card.closest('[data-browse]');
@@ -11655,6 +11792,7 @@
     const tr = e.target.closest('.track, .hist-row');
     if (tr) {
       if (state.q) FM.search.history.push(state.q);
+      if (state.abQ) FM.search.history.push(state.abQ);
       if (tr.dataset.lib) {
         playTrackIn(tr.dataset.lib, tr.dataset.id, true, tr.closest('[data-browse]') ? { keepRoute: true } : null);
         return;
@@ -15341,7 +15479,12 @@
           closeMenu(); closeDrawer();
           break;
         case '/':
-          e.preventDefault(); refs.searchInput.focus(); break;
+          e.preventDefault();
+          if (state.view === 'audiobook' && !state.q) {
+            const abInp = refs.view && refs.view.querySelector('[data-ab-search-input]');
+            if (abInp) { abInp.focus(); break; }
+          }
+          refs.searchInput.focus(); break;
         default: break;
       }
     });
@@ -17026,6 +17169,7 @@
       if (keepRoute) {
         /* 清掉搜索 / 列表内搜索 / 翻页这类临时态，但不动 view / albumId / albumLib / 导航栈 */
         state.q = '';
+        resetAbSearch();
         state.detailQ = '';
         state.page = 0;
         state.trackShown = PAGE;
@@ -17207,7 +17351,7 @@
 
   function resetView() {
     state.view = 'home'; state.cat = null; state.albumId = null;
-    state.q = ''; state.detailQ = ''; state.page = 0; state.trackShown = PAGE;
+    state.q = ''; resetAbSearch(); state.detailQ = ''; state.page = 0; state.trackShown = PAGE;
     if (refs.searchInput) refs.searchInput.value = '';
     if (refs.searchClear) refs.searchClear.hidden = true;
     if (location.hash && location.hash !== '#/' && location.hash !== '') location.hash = '#/';

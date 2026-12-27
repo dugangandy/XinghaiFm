@@ -3005,6 +3005,43 @@ body.catalog-route #toastRoot .toast .toast-act{color:var(--cat-on-accent);backg
    桌面 hover 上浮 2px + 居中播放键，触屏不显示播放键（见 mobile.css）。
    分类全部页：桌面 920px 居中列表（返回圆键 + 标题 + 数量），
    手机端头部交给壳层顶栏（返回 + 居中分类名），行=封面 + 标题 + 胶囊 + 集数/时长。 */
+/* 本地有声书：顶栏搜索移到页内标签页下方，只搜索当前有声书资源库 */
+body.ab-local-route .topbar .search{display:none}
+body.ab-local-route .sidebar .brand{display:none}
+body.catalog-route #view .ab-search{
+  display:flex;align-items:center;max-width:480px;margin:0 0 20px;
+}
+body.catalog-route #view .ab-search-box{
+  position:relative;flex:1;min-width:0;display:flex;align-items:center;gap:9px;
+  height:42px;padding:0 10px 0 14px;border-radius:999px;
+  background:var(--cat-chip-bg);border:1px solid var(--cat-chip-line);
+  box-shadow:var(--cat-chip-shadow);
+  transition:border-color .18s var(--ease),background .18s var(--ease),box-shadow .18s var(--ease);
+}
+body.catalog-route #view .ab-search-box:focus-within{
+  border-color:var(--cat-accent-line);background:var(--cat-accent-soft);
+  box-shadow:0 0 0 3px var(--cat-accent-soft);
+}
+body.catalog-route #view .ab-search-ic{flex:none;display:grid;place-items:center;color:var(--cat-dim)}
+body.catalog-route #view .ab-search-ic .i{width:17px;height:17px}
+body.catalog-route #view .ab-search-box input{
+  flex:1;min-width:0;height:100%;font-size:13.5px;color:var(--cat-title);
+}
+body.catalog-route #view .ab-search-box input::placeholder{color:var(--cat-dim)}
+body.catalog-route #view .ab-search-clear{
+  flex:none;width:24px;height:24px;display:grid;place-items:center;border-radius:50%;
+  background:var(--cat-hover);color:var(--cat-sub);
+}
+body.catalog-route #view .ab-search-clear[hidden]{display:none}
+body.catalog-route #view .ab-search-clear .i{width:13px;height:13px}
+body.catalog-route #view .ab-search-clear:hover{color:var(--cat-title)}
+body.catalog-route #view .ab-search-meta{
+  margin:-2px 0 -8px;font-size:12.5px;line-height:1.5;color:var(--cat-sub);
+}
+body.catalog-route #view .ab-search-n{
+  margin-left:7px;font-size:12px;font-weight:500;color:var(--cat-dim);
+}
+
 body.catalog-route #view .ab-page{
   display:flex;flex-direction:column;gap:32px;
   max-width:1360px;margin:0 auto;padding:2px 0 6px;
