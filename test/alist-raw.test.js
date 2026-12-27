@@ -90,6 +90,8 @@ test('票据 / 直链路由 / media 分派 / CSP 白名单', async function (t) 
     assert.match(dirOf('connect-src'), /https:\/\/\*\.geetest\.com/, 'connect-src 应放行极验接口');
     assert.match(dirOf('frame-src'), /https:\/\/\*\.geetest\.com/, 'frame-src 应放行极验验证框 iframe');
     assert.match(dirOf('style-src'), /https:\/\/\*\.geetest\.com/, 'style-src 应放行极验样式');
+    assert.match(dirOf('script-src'), /https:\/\/\*\.geevisit\.com/, 'script-src 应放行极验验证码资源域');
+    assert.match(dirOf('frame-src'), /https:\/\/\*\.gsensebot\.com/, 'frame-src 应放行极验风控域');
 
     const rel = '音乐/单曲.flac';
     const ticketRes = await fetch(base + '/api/ticket?scope=alist&libId=l2&rel=' + encodeURIComponent(rel), { headers: H });

@@ -107,7 +107,7 @@
     continueAt: 0, continueLoading: false,
     multi: null,
     dls: null,
-    lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false },
+    lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false, gt: null, gtReady: false, gtLoading: false },
     subscribed: {}
   };
 
@@ -455,12 +455,19 @@
   }
 
   /* ── 弹层（挂 body，路由切换时清掉） ── */
+  function destroyGeetest() {
+    const L = S.login;
+    const gt = L.gt;
+    L.gt = null; L.gtReady = false; L.gtLoading = false;
+    if (gt && gt.destroy) { try { gt.destroy(); } catch (e) {} }
+  }
   function closeLayers() {
     ['xaLoginRoot', 'xaConfirmRoot', 'xaSheetRoot', 'xaDrawerRoot'].forEach(function (id) {
       const el = document.getElementById(id);
       if (el && el.parentNode) el.parentNode.removeChild(el);
     });
     if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
+    destroyGeetest();
     S.login.captcha = null; S.login.challengeId = '';
     const w = document.getElementById('xaGtBox');
     if (w) w.innerHTML = '';
@@ -468,6 +475,7 @@
   function removeEl(id) {
     const el = document.getElementById(id);
     if (el && el.parentNode) el.parentNode.removeChild(el);
+    if (id === 'xaLoginRoot') destroyGeetest();
     if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
   }
   function toast(msg, type) {
@@ -614,47 +622,97 @@
     const box = modal.querySelector('#xaGtBox');
     const st = modal.querySelector('#xaGeeState');
     if (!box) return;
-    const cid = S.login.captchaId || (S.status && S.status.captcha && S.status.captcha.captcha_id) || '';
+    const L = S.login;
+    const cid = L.captchaId || (S.status && S.status.captcha && S.status.captcha.captcha_id) || '';
     if (!cid) { loginMsg(modal, '缺少安全验证配置，请使用导入登录凭据'); return; }
+    loginMsg(modal, '');
+    /* 已经初始化过（例如发完短信要再验证一次）：bind 模式下直接 showCaptcha 拉起验证框 */
+    const showReady = function () {
+      if (!L.gt || !L.gtReady) return false;
+      try {
+        if (L.captcha) {
+          L.captcha = null;
+          if (L.gt.reset) L.gt.reset();
+          paintLoginButtons(modal);
+        }
+        L.gt.showCaptcha();
+      } catch (e) { return false; }
+      return true;
+    };
+    if (showReady()) {
+      if (st) { st.textContent = '请完成验证'; st.style.color = 'var(--xa-dim)'; }
+      box.innerHTML = '<span class="xa-sub">请在弹出的验证框内完成验证</span>';
+      return;
+    }
+    if (L.gtLoading) return;
+    /* 走到这里说明旧实例要么已销毁，要么 showCaptcha 失败：清干净再重新初始化 */
+    if (L.gt) destroyGeetest();
+    L.gtLoading = true;
     box.innerHTML = '<span class="xa-sub">正在加载安全验证…</span>';
     if (st) { st.textContent = '加载中'; st.style.color = 'var(--xa-dim)'; }
-    loginMsg(modal, '');
-    loadGeetestScript().then(function (init) {
+    let failed = false;
+    let ready = false;
+    const fail = function (msg, stateText) {
+      if (failed) return;
+      failed = true; ready = false;
+      destroyGeetest();
       if (!modal.isConnected) return;
-      box.innerHTML = '';
+      if (st) { st.textContent = stateText || '不可用'; st.style.color = 'var(--xa-danger)'; }
+      box.innerHTML = '<span class="xa-sub">' + esc(msg) + '，可重试或改用下方「导入登录凭据」</span>';
+      loginMsg(modal, msg + '，请重试或使用下方「导入登录凭据」');
+      openImportSection(modal);
+    };
+    loadGeetestScript().then(function (init) {
+      if (!modal.isConnected) { L.gtLoading = false; return; }
       try {
-        init({ captchaId: cid, product: 'bind', language: 'zho', nativeButton: { width: '100%', height: '44px' } }, function (captcha) {
-          try { captcha.appendTo(box); } catch (e) { box.appendChild(captcha); }
-          if (st) st.textContent = '请完成验证';
-          captcha.onSuccess(function () {
+        init({
+          captchaId: cid,
+          product: 'bind',
+          language: 'zho',
+          /* 页面可能是 http:// 或 Electron 的 fm://，固定 https 避免极验按非 https 协议拼错资源地址 */
+          protocol: 'https://',
+          onError: function (err) {
+            const code = err && (err.code || err.error_code);
+            fail('安全验证加载失败' + (code ? '（' + code + '）' : ''), '加载失败');
+          },
+          offlineCb: function () { fail('安全验证服务暂不可用', '服务不可用'); }
+        }, function (captcha) {
+          if (!modal.isConnected) { if (captcha && captcha.destroy) { try { captcha.destroy(); } catch (e) {} } return; }
+          L.gt = captcha;   /* gtLoading 保持到 onReady / fail，期间重复点击不会再初始化一次 */
+          captcha.onReady(function () {
+            ready = true;
+            L.gtReady = true; L.gtLoading = false;
+            if (st) { st.textContent = '请完成验证'; st.style.color = 'var(--xa-dim)'; }
+            box.innerHTML = '<span class="xa-sub">请在弹出的验证框内完成验证</span>';
+            /* bind（隐藏按钮式）下 appendTo 无效，必须 onReady 后调用 showCaptcha 才会弹出验证框 */
+            try { captcha.showCaptcha(); } catch (e) {}
+          }).onSuccess(function () {
             let v = null;
             try { v = captcha.getValidate(); } catch (e) {}
             if (!v) { loginMsg(modal, '安全验证未返回结果，请重试'); return; }
             S.login.captcha = Object.assign({ captcha_id: cid }, v);
             if (st) { st.textContent = '已完成'; st.style.color = 'var(--xa-ok)'; }
+            box.innerHTML = '';
             loginMsg(modal, '');
             paintLoginButtons(modal);
-          });
-          captcha.onError(function () {
-            if (st) st.textContent = '验证失败';
-            loginMsg(modal, '安全验证失败，可重试或改用导入登录凭据');
-          });
-          captcha.onClose(function () {
+          }).onError(function () {
+            fail('安全验证失败', '验证失败');
+          }).onClose(function () {
             if (!S.login.captcha && st) st.textContent = '未验证';
           });
         });
       } catch (e) {
-        if (st) st.textContent = '不可用';
-        loginMsg(modal, '安全验证初始化失败，请改用导入登录凭据');
-        openImportSection(modal);
+        fail('安全验证初始化失败', '不可用');
       }
     }, function () {
-      if (!modal.isConnected) return;
-      if (st) { st.textContent = '不可用'; st.style.color = 'var(--xa-danger)'; }
-      box.innerHTML = '<span class="xa-sub">安全验证组件加载失败（可能离线）。</span>';
-      loginMsg(modal, '无法加载安全验证，请使用下方「导入登录凭据」');
-      openImportSection(modal);
+      L.gtLoading = false;
+      fail('安全验证组件加载失败（可能离线）', '不可用');
     });
+    /* 极验初始化偶尔既不回调也不报错：超时兜底，别让界面一直停在「加载中」 */
+    setTimeout(function () {
+      if (ready || failed || !modal.isConnected) return;
+      fail('安全验证加载超时', '加载超时');
+    }, 12000);
   }
   function openImportSection(modal) {
     const sec = modal && modal.querySelector('#xaImportSec');
@@ -746,6 +804,7 @@
   function openLoginModal() {
     removeEl('xaLoginRoot');
     const L = S.login;
+    destroyGeetest();
     L.captcha = null; L.challengeId = ''; L.cooldownUntil = 0; L.expiresAt = 0;
     getStatus().then(function () {
       const root = document.createElement('div');
@@ -1853,7 +1912,7 @@
     downloadsChanged: downloadsChanged,
     _internals: {
       S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
-      continueItems: continueItems, pageOf: pageOf, showTabbarFromHash: function (hash) {
+      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }
       }

@@ -595,7 +595,7 @@ const NETEASE_MEDIA_CSP = ['*.music.126.net', 'music.126.net', '*.music.163.com'
 const MEDIA_CSP_EXTRA = YT_CSP_EXTRA + ' ' + NETEASE_MEDIA_CSP;
 /* 喜马拉雅登录用极验 v4（gt4.js）：脚本/样式/验证弹层/接口都在 geetest.com 子域，
    不放行的话页面会报「无法加载安全验证」（只有导入凭据兜底可用）。 */
-const GEETEST_CSP = 'https://*.geetest.com https://geetest.com';
+const GEETEST_CSP = 'https://*.geetest.com https://geetest.com https://*.geevisit.com https://*.gsensebot.com';
 
 const CSP = [
   "default-src 'self'",

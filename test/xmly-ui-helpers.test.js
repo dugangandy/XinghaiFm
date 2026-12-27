@@ -27,11 +27,12 @@ function load(opts) {
     FM: FM,
     location: { hash: '' },
     document: { addEventListener: function () {}, getElementById: function () { return null; } },
-    setTimeout: setTimeout,
-    clearTimeout: clearTimeout,
+    setTimeout: o.setTimeout || setTimeout,
+    clearTimeout: o.clearTimeout || clearTimeout,
     setInterval: setInterval,
     clearInterval: clearInterval
   };
+  if (o.globals) Object.assign(sandbox, o.globals);
   sandbox.window = sandbox;
   vm.runInNewContext(SRC, sandbox, { filename: 'xmly-ui.js' });
   return FM.xmlyUI;
@@ -163,4 +164,91 @@ test('continueItems：本地时间晚于云端时保留本地，云端不覆盖'
   assert.strictEqual(list[0].title, 'A');
   assert.strictEqual(list[0].position, 20);
   assert.strictEqual(list[0].updatedAt, 3000);
+});
+
+function fakeModal() {
+  const el = function () { return { innerHTML: '', textContent: '', disabled: false, hidden: true, style: {} }; };
+  const map = {
+    '#xaGtBox': el(), '#xaGeeState': el(), '#xaImportSec': el(),
+    '#xaSmsBtn': el(), '#xaCodeBtn': el(), '#xaLoginBtn': el(), '#xaExpire': el(), '.xa-login-msg': el()
+  };
+  return {
+    isConnected: true,
+    els: map,
+    querySelector: function (sel) { return map[sel] || null; },
+    querySelectorAll: function () { return []; }
+  };
+}
+function fakeCaptcha() {
+  const h = {};
+  const c = {
+    shown: 0, resets: 0, h: h,
+    onReady: function (fn) { h.ready = fn; return c; },
+    onSuccess: function (fn) { h.success = fn; return c; },
+    onError: function (fn) { h.error = fn; return c; },
+    onClose: function (fn) { h.close = fn; return c; },
+    showCaptcha: function () { c.shown++; },
+    reset: function () { c.resets++; },
+    destroy: function () {},
+    getValidate: function () { return { lot_number: 'lot', pass_token: 'pass', gen_time: '123', captcha_output: 'out' }; }
+  };
+  return c;
+}
+
+test('startGeetest：bind 模式 onReady 后 showCaptcha、避免重复初始化、成功写入五字段', async function () {
+  const calls = [];
+  const cap = fakeCaptcha();
+  const globals = {
+    initGeetest4: function (opts, cb) { calls.push({ opts: opts, cb: cb }); }
+  };
+  const UI = load({ globals: globals, setTimeout: function () { return 0; }, clearTimeout: function () {} });
+  const U = UI._internals;
+  const modal = fakeModal();
+  U.S.login.captchaId = '3723312ce42a04b5c0b40e605a882037';
+  U.startGeetest(modal);
+  /* loadGeetestScript 走 Promise，等一拍再看初始化结果 */
+  await new Promise(function (r) { setImmediate(r); });
+  assert.strictEqual(calls.length, 1, '首次点击初始化一次');
+  const opts = calls[0].opts;
+  assert.strictEqual(opts.product, 'bind', 'bind 模式才能用 showCaptcha');
+  assert.strictEqual(opts.protocol, 'https://');
+  assert.strictEqual(typeof opts.onError, 'function');
+  assert.strictEqual(typeof opts.offlineCb, 'function');
+  assert.strictEqual(opts.nativeButton, undefined, '不再依赖 appendTo/nativeButton');
+  calls[0].cb(cap);
+  /* 回调已触发但 onReady 未到：再点不应重复初始化 */
+  U.startGeetest(modal);
+  assert.strictEqual(calls.length, 1, 'onReady 前重复点击不重复初始化');
+  assert.strictEqual(cap.shown, 0);
+  cap.h.ready();
+  assert.strictEqual(cap.shown, 1, 'onReady 后必须调用 showCaptcha 弹出验证框');
+  assert.strictEqual(modal.els['#xaGeeState'].textContent, '请完成验证');
+  cap.h.success();
+  assert.strictEqual(U.S.login.captcha.captcha_id, '3723312ce42a04b5c0b40e605a882037');
+  assert.strictEqual(U.S.login.captcha.lot_number, 'lot');
+  assert.strictEqual(U.S.login.captcha.pass_token, 'pass');
+  assert.strictEqual(U.S.login.captcha.gen_time, '123');
+  assert.strictEqual(U.S.login.captcha.captcha_output, 'out');
+  assert.strictEqual(modal.els['#xaGeeState'].textContent, '已完成');
+  /* 完成后再次点击：重置并重新弹出，清掉旧验证结果 */
+  U.startGeetest(modal);
+  assert.strictEqual(cap.resets, 1);
+  assert.strictEqual(cap.shown, 2);
+  assert.strictEqual(U.S.login.captcha, null);
+});
+
+test('startGeetest：初始化失败（onError）时提示并展开导入登录凭据', async function () {
+  const globals = {
+    initGeetest4: function (opts) { opts.onError({ code: 60200 }); }
+  };
+  const UI = load({ globals: globals, setTimeout: function () { return 0; }, clearTimeout: function () {} });
+  const U = UI._internals;
+  const modal = fakeModal();
+  U.S.login.captchaId = '3723312ce42a04b5c0b40e605a882037';
+  U.startGeetest(modal);
+  await new Promise(function (r) { setImmediate(r); });
+  assert.strictEqual(modal.els['#xaGeeState'].textContent, '加载失败');
+  assert.ok(modal.els['#xaGtBox'].innerHTML.indexOf('60200') >= 0, '显示极验错误码');
+  assert.strictEqual(modal.els['#xaImportSec'].hidden, false, '失败后展开导入凭据');
+  assert.ok(modal.els['.xa-login-msg'].textContent.indexOf('导入登录凭据') >= 0);
 });
