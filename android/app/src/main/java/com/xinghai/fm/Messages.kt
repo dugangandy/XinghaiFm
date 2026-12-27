@@ -7,6 +7,7 @@ object Msg {
     const val NET_FAIL = "服务器连接失败，请检查网络。"
     /* 通知被关掉时后台播放没有可控入口，退出时直接停播并告诉用户原因 */
     const val NO_NOTI_STOPPED = "通知权限被关闭，已停止播放"
-    /* 暂停态按返回键：界面留着（通知栏的播放键还要靠它执行），别让人以为返回没生效 */
-    const val BG_KEEP_PLAYER = "已退到后台，通知栏可继续播放"
+    /* 在频道首页按返回要离开 App：第一次先提示，2 秒内再按一次才真的退 */
+    const val BACK_CONFIRM_EXIT = "再按一次返回键退出"
+    const val BACK_CONFIRM_BG = "再按一次返回键退到后台"
 }

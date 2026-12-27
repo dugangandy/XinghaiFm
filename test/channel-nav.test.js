@@ -44,7 +44,10 @@ test('ofAlbum：默认单库共用时不被影视库 id 误判，按进入来源
   const shared = { album: album, libId: 'lib1', videoLib: 'lib1', audioLib: 'lib1', musicLib: 'lib1' };
   assert.strictEqual(C.ofAlbum(Object.assign({}, shared, { origin: 'audiobook' })), 'audiobook');
   assert.strictEqual(C.ofAlbum(Object.assign({}, shared, { origin: 'music' })), 'music');
-  /* 无来源（首页 / 搜索 / 深链）时兜底有声书，不再误落影视 */
+  /* 从首页热听 / 分类、我的收藏 / 下载点进专辑：返回落来源频道首页 */
+  assert.strictEqual(C.ofAlbum(Object.assign({}, shared, { origin: 'home' })), 'home');
+  assert.strictEqual(C.ofAlbum(Object.assign({}, shared, { origin: 'me' })), 'me');
+  /* 无来源（搜索 / 深链）时兜底有声书，不再误落影视 */
   assert.strictEqual(C.ofAlbum(shared), 'audiobook');
 });
 
@@ -84,6 +87,9 @@ test('ofTrack：本地音频按专辑来源 / 当前频道判定，不被共用�
   /* 不在频道页（下载 / 收藏等）时，只有唯一音乐库才认 music 标记 */
   assert.strictEqual(C.ofTrack({ track: t, view: 'downloads', isMusicTrack: false }), 'audiobook');
   assert.strictEqual(C.ofTrack({ track: t, view: 'downloads', isMusicTrack: true }), 'music');
+  /* 专辑从首页 / 我的点进来播放：关播放页回同一个来源频道首页 */
+  assert.strictEqual(C.ofTrack({ track: t, albumOrigin: 'home', view: 'album' }), 'home');
+  assert.strictEqual(C.ofTrack({ track: t, albumOrigin: 'me', view: 'album' }), 'me');
 });
 
 test('musicTabOfMode / musicModeOfTab：精选=本地音乐，其余页签=在线音乐', function () {
@@ -104,11 +110,49 @@ test('ofView：顶层 tab 与各子页归属', function () {
   });
   assert.strictEqual(C.ofView('album', 'music'), 'music');
   assert.strictEqual(C.ofView('album', ''), 'home');
-  assert.strictEqual(C.ofView('cat', '', 'audio'), 'audiobook');
-  assert.strictEqual(C.ofView('cat', '', ''), 'home');
+  /* 分类页（含首页「更多」带 /audio 过滤的）归首页，返回落首页而不是有声书频道 */
+  assert.strictEqual(C.ofView('cat', ''), 'home');
   assert.strictEqual(C.ofView('hot', ''), 'home');
   ['fav', 'favTracks', 'continue', 'recent', 'stats', 'albumManage', 'downloads', 'dlAlbum', 'dlMore', 'dlRemove'].forEach(function (v) {
     assert.strictEqual(C.ofView(v, ''), 'me');
   });
   assert.strictEqual(C.ofView('unknown-view', ''), 'home');
+});
+
+test('顶层频道轨迹：冷启动首条只记当前，频道切换记来源，回首页清空', function () {
+  const C = load();
+  const trail = [];
+  /* 冷启动落在广播频道：不把默认首页当上一页 */
+  C.trailPush(trail, 'radio', true);
+  assert.deepStrictEqual(trail, ['radio']);
+  assert.strictEqual(C.trailPrev(trail), '');
+  /* 广播 → 音乐 → 返回上一频道 */
+  C.trailPush(trail, 'music', false);
+  assert.deepStrictEqual(trail, ['radio', 'music']);
+  assert.strictEqual(C.trailPrev(trail), 'radio');
+  trail.pop();
+  assert.deepStrictEqual(trail, ['radio']);
+  /* 重复进入同一频道不重复记 */
+  C.trailPush(trail, 'radio', false);
+  assert.deepStrictEqual(trail, ['radio']);
+  /* 主动回首页清空轨迹，首页再按返回直接退出 */
+  C.trailPush(trail, 'music', false);
+  C.trailPush(trail, 'home', false);
+  assert.deepStrictEqual(trail, ['home']);
+  assert.strictEqual(C.trailPrev(trail), '');
+});
+
+test('顶层频道轨迹：首页 → 广播 → 返回首页', function () {
+  const C = load();
+  const trail = [];
+  C.trailPush(trail, 'home', true);
+  C.trailPush(trail, 'radio', false);
+  assert.deepStrictEqual(trail, ['home', 'radio']);
+  assert.strictEqual(C.trailPrev(trail), 'home');
+  trail.pop();
+  assert.deepStrictEqual(trail, ['home']);
+  assert.strictEqual(C.trailPrev(trail), '');
+  /* 轨迹长度上限：不会无限增长 */
+  for (let i = 0; i < 20; i++) C.trailPush(trail, i % 2 ? 'radio' : 'video', false);
+  assert.ok(trail.length <= 12);
 });

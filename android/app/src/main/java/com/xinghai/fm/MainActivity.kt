@@ -738,8 +738,8 @@ class MainActivity : Activity() {
     }
 
     /* 返回键：先让网页处理（关播放页 / 抽屉 / 搜索 / 回频道首页）。
-       网页返回 true = 这一下被界面消化；返回 false = 已在频道首页，直接退后台 / 退出，
-       不再走 WebView 历史（否则会退回刚才的专辑/搜索等子页）。
+       网页返回 true = 这一下被界面消化；返回 false = 已在频道首页，走 leave() 的双击确认
+       （第一次提示，2 秒内再按一次才退后台 / 退出），不再走 WebView 历史（否则会退回刚才的专辑/搜索等子页）。
        页面还没加载到带 FM.android 的网页（登录页等）时结果为 none，保持原来的历史/退出兜底。 */
     override fun onBackPressed() {
         if (customView != null) {
@@ -749,7 +749,7 @@ class MainActivity : Activity() {
         val w = web
         if (w == null) {
             if (offline != null) {
-                finish()
+                leave()
                 return
             }
             super.onBackPressed()
@@ -758,7 +758,7 @@ class MainActivity : Activity() {
         w.evaluateJavascript("(window.FM && FM.android && typeof FM.android.back === 'function') ? String(FM.android.back()) : 'none'") { value ->
             val v = value?.trim('"') ?: ""
             when (v) {
-                "true" -> return@evaluateJavascript
+                "true" -> { lastBack = 0L; return@evaluateJavascript }
                 "false" -> leave()
                 /* none（登录页等还没带 FM.android）/ null（页面跳转、JS 异常）都走历史兜底 */
                 else -> if (w.canGoBack()) w.goBack() else leave()
@@ -766,9 +766,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /* 最后一次返回：
-     *   通知栏上还有这一集（播放中，或被打断后停在暂停）→ 退回后台，界面留着
-     *   什么都没有（刚启动、没播过） → 再按一次退出
+    /* 最后一次返回：在频道首页再按返回要离开 App（退后台 / 退出）时，一律要求按两次——
+     * 第一次只给提示，2 秒内再按一次才真的离开（和常见 App 的「再按一次返回键退出」一致）。
+     *   通知栏上还有这一集（播放中，或被打断后停在暂停）→ 第二次退回后台，界面留着
+     *   什么都没有（刚启动、没播过） → 第二次退出
      * 以前只有「正在播放」才留：暂停态 finish 之后服务与通知栏还在，但网页和 JS 桥
      * 都拆了，通知栏的播放键只能走「先把指令存起来、再从 Service 起 Activity」——
      * 后半句会被 10+ 的后台启动限制静默拒绝（见 OpenActivity 注释），
@@ -777,27 +778,28 @@ class MainActivity : Activity() {
      * 真要退出：从最近任务里划掉（PlaybackService.onTaskRemoved 会把服务和通知一起收掉）。 */
     private fun leave() {
         val svc = PlaybackService.current
-        if (svc != null && svc.hasTrack) {
-            /* 通知被系统关掉时「后台继续播」照样是有声音没入口：这种就直接停播退出 */
-            if (notificationsBlocked()) {
-                web?.evaluateJavascript("window.FM && FM.player && FM.player.pause && FM.player.pause()", null)
-                toast(Msg.NO_NOTI_STOPPED)
-                finish()
-                return
-            }
-            /* 暂停态的返回键以前是「再按一次退出」，现在只退到后台：
-               给一句提示，别让人以为返回没生效 */
-            if (!svc.isPlaying) toast(Msg.BG_KEEP_PLAYER)
+        val hasTrack = svc != null && svc.hasTrack
+        val blocked = hasTrack && notificationsBlocked()
+        val keepBg = hasTrack && !blocked
+        val now = System.currentTimeMillis()
+        if (now - lastBack >= 2000) {
+            lastBack = now
+            toast(if (keepBg) Msg.BACK_CONFIRM_BG else Msg.BACK_CONFIRM_EXIT)
+            return
+        }
+        lastBack = 0L
+        if (keepBg) {
             moveTaskToBack(true)
             return
         }
-        val now = System.currentTimeMillis()
-        if (now - lastBack < 2000) {
+        if (blocked) {
+            /* 通知被系统关掉时「后台继续播」照样是有声音没入口：这种就直接停播退出 */
+            web?.evaluateJavascript("window.FM && FM.player && FM.player.pause && FM.player.pause()", null)
+            toast(Msg.NO_NOTI_STOPPED)
             finish()
             return
         }
-        lastBack = now
-        toast("再按一次返回键退出")
+        finish()
     }
 
     /* 通知被用户/系统关掉了吗（13+ 未授权，或用户手动关了通知） */
@@ -1140,6 +1142,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        /* 回到前台重新算「再按一次」：别拿离开前的最后一次返回计时 */
+        lastBack = 0L
         web?.onResume()
         /* 从系统安装器回来（多半是点了取消）：把「正在安装」退回「待安装」，别卡在那 */
         Updater.backFromInstall()
