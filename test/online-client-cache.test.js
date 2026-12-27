@@ -266,6 +266,26 @@ test('每日推荐缓存按北京时间自然日分 key：跨 0 点后不复用�
   assert.equal(d[0].name, '今日3');
 });
 
+test('心动模式：不传 refresh 命中同一批缓存，refresh 穿透请求下一批', async function () {
+  const env = makeEnv();
+  let n = 0;
+  env.state.data['/api/online/heart'] = function () { n++; return [{ id: 10 + n, name: '心动' + n }]; };
+  const a = await env.O.heart();
+  assert.equal(a[0].name, '心动1');
+  assert.equal(hits(env.state, '/api/online/heart'), 1);
+  const again = await env.O.heart();
+  assert.equal(again[0].name, '心动1');
+  assert.equal(hits(env.state, '/api/online/heart'), 1, '同一批缓存供首页卡片与子页共用');
+  const b = await env.O.heart({ refresh: true });
+  assert.equal(b[0].name, '心动2');
+  assert.equal(hits(env.state, '/api/online/heart'), 2);
+  const last = env.state.calls[env.state.calls.length - 1];
+  assert.match(last.url, /refresh=1/);
+  const c = await env.O.heart();
+  assert.equal(c[0].name, '心动2', 'refresh 结果写回缓存');
+  assert.equal(hits(env.state, '/api/online/heart'), 2);
+});
+
 test('clearCache / cacheStats', async function () {
   const env = makeEnv();
   env.state.data['/api/online/lyric'] = function () { return { lines: [['a']] }; };

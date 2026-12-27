@@ -783,3 +783,138 @@ test('lyric：LRC 解析多时间戳复用行、offset 与小数位，非法 id 
   await assert.rejects(function () { return N.lyric(store, 'abc'); }, function (e) { return e.status === 400; });
   await assert.rejects(function () { return N.lyric(store, 43, { fetchImpl: async function () { return res({ code: 404 }); }, skipCache: true }); }, function (e) { return e.status === 502; });
 });
+
+/* 解码 eapi 请求体，拿到接口路径（/api/...）与明文参数（供心动模式用例核对上游入参） */
+function decodeEapi(init) {
+  const crypto = require('node:crypto');
+  const raw = String((init && init.body) || '');
+  const hex = new URLSearchParams(raw).get('params') || '';
+  const d = crypto.createDecipheriv('aes-128-ecb', Buffer.from('e82ckenh8dichen8', 'utf8'), null);
+  const msg = Buffer.concat([d.update(Buffer.from(hex, 'hex')), d.final()]).toString('utf8');
+  const parts = msg.split('-36cd479b6b5-');
+  return { path: parts[0], data: JSON.parse(parts[1] || '{}') };
+}
+
+test('heart：心动模式归一化、会话缓存、原生游标续批、种子轮换去重与错误提示', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token' }, updatedAt: 1 });
+  const t0 = Date.UTC(2026, 11, 27, 2, 0, 0);
+  const account = {
+    code: 200,
+    profile: { userId: 42, nickname: '管理员', avatarUrl: 'http://p/a.jpg' },
+    account: { id: 42, anonimousUser: false, vipType: 0 }
+  };
+  const playmode = [];
+  let mode = 'normal';
+  const fetchImpl = async function (url, init) {
+    if (/\/weapi\/w\/nuser\/account\/get/.test(url)) return res(account);
+    const req = decodeEapi(init);
+    if (/user\/playlist$/.test(req.path)) {
+      if (mode === 'expired') return res({ code: 301 });
+      if (mode === 'nolike') return res({ code: 200, playlist: [{ id: 1, specialType: 0 }] });
+      return res({ code: 200, playlist: [{ id: 999, specialType: 5 }] });
+    }
+    if (/v6\/playlist\/detail$/.test(req.path)) {
+      return res({ code: 200, playlist: { id: 999, trackIds: mode === 'emptyseeds' ? [] : [{ id: 101 }, { id: 102 }, { id: 103 }] } });
+    }
+    if (/playmode\/intelligence\/list$/.test(req.path)) {
+      playmode.push(req.data);
+      if (mode === 'expired') return res({ code: 301 });
+      if (mode === 'empty') return res({ code: 200, data: [] });
+      if (mode === 'bad') return res({ code: 400 });
+      const sid = Number(req.data.startMusicId);
+      if (sid === 101) return res({ code: 200, data: [
+        { songInfo: { id: 2001, name: '心一', ar: [{ name: '甲' }], al: { name: '专一', picUrl: 'http://p/h1.jpg' }, dt: 2100, fee: 1 } },
+        { songInfo: { id: 2002, name: '心二', ar: [{ name: '乙' }], al: { name: '专二' }, dt: 2200, fee: 0 } },
+        { songInfo: { id: 2002, name: '心二重复', ar: [], al: {}, dt: 0 } },
+        { songInfo: { id: '', name: '无效' } }
+      ] });
+      if (sid === 2002) return res({ code: 200, data: [
+        { songInfo: { id: 2002, name: '心二', ar: [], al: {}, dt: 0 } },
+        { songInfo: { id: 2003, name: '心三', ar: [{ name: '丙' }], al: { name: '专三' }, dt: 2300, fee: 0 } }
+      ] });
+      if (sid === 2003) return res({ code: 200, data: [
+        { songInfo: { id: 2001, name: '心一', ar: [], al: {}, dt: 0 } },
+        { songInfo: { id: 2003, name: '心三', ar: [], al: {}, dt: 0 } }
+      ] });
+      if (sid === 102) return res({ code: 200, data: [
+        { songInfo: { id: 2004, name: '心四', ar: [{ name: '丁' }], al: { name: '专四' }, dt: 2400, fee: 0 } }
+      ] });
+      return res({ code: 200, data: [] });
+    }
+    return res({ code: 200 });
+  };
+
+  const a = await N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.deepEqual(a.map(function (x) { return x.id; }), ['2001', '2002'], '同批重复曲目去重、无效项丢弃');
+  assert.equal(a[0].pic, 'https://p/h1.jpg');
+  assert.deepEqual(a[0].artist, ['甲']);
+  assert.equal(a[0].album, '专一');
+  assert.equal(a[0].duration, 2100);
+  assert.equal(a[0].fee, 1);
+  assert.deepEqual(playmode[0], { songId: 101, type: 'fromPlayOne', playlistId: 999, startMusicId: 101, count: 30 });
+
+  /* 10 分钟内不传 refresh 拿同一批（首页卡片封面与子页共用），不再打上游 */
+  const cached = await N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0 + 5 * 60 * 1000; } });
+  assert.equal(cached, a, '命中会话当前批次');
+  assert.equal(playmode.length, 1);
+
+  /* refresh：优先原生游标续批（startMusicId = 上一批尾曲），已听曲目被过滤 */
+  const b = await N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0 + 6 * 60 * 1000; }, skipCache: true });
+  assert.deepEqual(b.map(function (x) { return x.id; }), ['2003']);
+  assert.deepEqual(playmode[1], { songId: 101, type: 'fromPlayOne', playlistId: 999, startMusicId: 2002, count: 30 });
+
+  /* 游标只回已听曲目：轮换下一个未使用的种子（102） */
+  const c = await N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0 + 7 * 60 * 1000; }, skipCache: true });
+  assert.deepEqual(c.map(function (x) { return x.id; }), ['2004']);
+  assert.deepEqual(playmode[2], { songId: 101, type: 'fromPlayOne', playlistId: 999, startMusicId: 2003, count: 30 });
+  assert.deepEqual(playmode[3], { songId: 102, type: 'fromPlayOne', playlistId: 999, startMusicId: 102, count: 30 });
+
+  /* 换账号（Cookie 变了）：会话与已听记录重置，同一批不再被旧的 heard 过滤掉 */
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-switched' }, updatedAt: 2 });
+  const sw = await N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0 + 8 * 60 * 1000; } });
+  assert.deepEqual(sw.map(function (x) { return x.id; }), ['2001', '2002']);
+  assert.equal(playmode[4].startMusicId, 101, '新会话从第一个种子重新开始');
+
+  /* 上游判定登录失效（301）：转 403 中文提示，不能回 401（前端会误当成星海 FM 会话失效） */
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-expired' }, updatedAt: 3 });
+  mode = 'expired';
+  await assert.rejects(function () {
+    return N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  }, function (e) { return e && e.status === 403 && /登录已失效/.test(e.message); });
+
+  /* 没有「我喜欢的音乐」/ 歌单为空：给出能指导操作的中文结论 */
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-nolike' }, updatedAt: 4 });
+  mode = 'nolike';
+  await assert.rejects(function () { return N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } }); },
+    function (e) { return e && e.status === 502 && /我喜欢的音乐/.test(e.message); });
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-emptyseeds' }, updatedAt: 5 });
+  mode = 'emptyseeds';
+  await assert.rejects(function () { return N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } }); },
+    function (e) { return e && e.status === 502 && /还没有歌曲/.test(e.message); });
+
+  /* 连续空批：最多尝试 3 个种子就收手，不无限打上游 */
+  mode = 'empty';
+  N._internals.clearCaches();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-empty' }, updatedAt: 6 });
+  const before = playmode.length;
+  await assert.rejects(function () { return N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } }); },
+    function (e) { return e && e.status === 502 && /没有更多歌曲/.test(e.message); });
+  assert.equal(playmode.length - before, 3, '连续空批最多 3 次种子尝试');
+
+  /* 上游错误码：502 暂不可用 */
+  mode = 'bad';
+  N._internals.clearCaches();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token-bad' }, updatedAt: 7 });
+  await assert.rejects(function () { return N.heart(store, { fetchImpl: fetchImpl, now: function () { return t0; } }); },
+    function (e) { return e && e.status === 502 && /暂不可用/.test(e.message); });
+
+  /* 本地就没有登录 Cookie：直接提示登录，不打上游 */
+  const bare = memStore();
+  let bareCalls = 0;
+  await assert.rejects(function () {
+    return N.heart(bare, { fetchImpl: async function () { bareCalls++; return res({ code: 200 }); } });
+  }, function (e) { return e && e.status === 403 && /登录/.test(e.message); });
+  assert.equal(bareCalls, 0, '未登录不应请求上游');
+});

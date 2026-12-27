@@ -343,6 +343,134 @@ test('下一首播放：队列为空时直接作为新队列从头播放', async
   assert.equal(P.playing, true);
 });
 
+test('心动会话：队列尾部预取下一批并续播，普通队列结尾行为不变', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  const mk = (n) => ({ id: 'music:h' + n, music: true, mid: 'h' + n, title: '心动' + n, sub: '歌手', image: '' });
+  const H1 = mk(1), H2 = mk(2), H3 = mk(3), H4 = mk(4), H5 = mk(5);
+  env.setSongUrlHandler(mid => Promise.resolve({ url: 'http://cdn/' + mid + '.mp3', br: 320000, level: 'exhigh' }));
+
+  /* 普通队列：没挂 tail，不预取、结尾仍按 list-loop 回绕 */
+  P.setQueue([tracks.A, tracks.B, tracks.C], 0, { autoplay: true });
+  await tick(40);
+  assert.equal(P.heartSession, false);
+  P.next();
+  await tick(40);
+  P.next();
+  await tick(40);
+  assert.equal(P.current.id, 'C');
+  P.next();
+  await tick(40);
+  assert.equal(P.current.id, 'A', '普通队列结尾仍按 list-loop 回绕到开头');
+
+  let tailCalls = 0;
+  const d = defer();
+  P.setQueue([H1, H2, H3], 0, {
+    autoplay: true,
+    tail: function () { tailCalls++; return d.promise; }
+  });
+  await tick(50);
+  assert.equal(P.current.id, 'music:h1');
+  assert.equal(P.heartSession, true);
+  assert.equal(tailCalls, 1, '队列只剩最后 3 首时预取下一批');
+
+  P.next();
+  await tick(50);
+  P.next();
+  await tick(50);
+  assert.equal(P.current.id, 'music:h3');
+  assert.equal(P.index, 2);
+  assert.equal(tailCalls, 1, '批次还没回来时后续预取复用同一个请求');
+  P.next();                       /* 末尾手动下一首：等下一批，不回绕到开头 */
+  await tick(20);
+  assert.equal(P.current.id, 'music:h3', '下一批未到时不回绕');
+  d.resolve([H4, H5]);
+  await tick(60);
+  assert.equal(P.current.id, 'music:h4');
+  assert.equal(P.index, 3);
+  assert.deepEqual(P.queue.map(t => t.id), ['music:h1', 'music:h2', 'music:h3', 'music:h4', 'music:h5']);
+
+  /* 换成普通队列：心动会话立即摘掉 */
+  P.setQueue([tracks.A], 0, { autoplay: true });
+  await tick(40);
+  assert.equal(P.heartSession, false);
+});
+
+test('心动会话：续播取批失败只通知一次，手动下一首可重试', async () => {
+  const env = makeEnv();
+  const { P } = env;
+  const mk = (n) => ({ id: 'music:f' + n, music: true, mid: 'f' + n, title: '心动' + n, sub: '歌手', image: '' });
+  const H1 = mk(1), H2 = mk(2), H3 = mk(3), H4 = mk(4), H5 = mk(5), H6 = mk(6), H7 = mk(7);
+  env.setSongUrlHandler(mid => Promise.resolve({ url: 'http://cdn/' + mid + '.mp3', br: 320000, level: 'exhigh' }));
+  const errors = [];
+  let ends = 0;
+  P.on('tailerror', e => errors.push(e));
+  P.on('end', () => { ends++; });
+  let calls = 0, ok = false;
+  P.setQueue([H1, H2, H3], 0, {
+    autoplay: true,
+    tail: function () {
+      calls++;
+      return ok ? Promise.resolve([H4, H5, H6, H7]) : Promise.reject(new Error('心动模式暂时没有更多歌曲，请稍后再试'));
+    }
+  });
+  await tick(60);
+  assert.equal(calls, 1, '尾部只剩 3 首时触发预取');
+  assert.equal(errors.length, 1, '预取失败通知一次');
+
+  P.next();
+  await tick(50);
+  P.next();
+  await tick(50);
+  assert.equal(P.current.id, 'music:f3');
+  assert.equal(calls, 1, '失败后的冷却期内自动预取不重复请求');
+  P.next();                       /* 末尾手动下一首：立刻重试一次，仍失败则不再重复通知、停在末尾 */
+  await tick(60);
+  assert.equal(calls, 2);
+  assert.equal(errors.length, 1, '同一轮失败只通知一次，不刷屏');
+  assert.equal(ends, 1, '取批失败后派发 end 停止');
+  assert.equal(P.current.id, 'music:f3');
+
+  ok = true;                      /* 用户再点下一首：成功续上下一批 */
+  P.next();
+  await tick(60);
+  assert.equal(calls, 3, '新批还剩 3 首以上时不立刻再取');
+  assert.equal(P.current.id, 'music:f4');
+  assert.equal(P.index, 3);
+  assert.deepEqual(P.queue.map(t => t.id), ['music:f1', 'music:f2', 'music:f3', 'music:f4', 'music:f5', 'music:f6', 'music:f7']);
+});
+
+test('心动会话：setQueue 取源失败不把新 tail 挂到旧队列上', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  const mk = (n) => ({ id: 'music:g' + n, music: true, mid: 'g' + n, title: '心动' + n, sub: '歌手', image: '' });
+  const G1 = mk(1), G2 = mk(2);
+  env.setSongUrlHandler(mid => Promise.resolve({ url: 'http://cdn/' + mid + '.mp3', br: 320000, level: 'exhigh' }));
+  P.setQueue([tracks.A, tracks.B], 0, { autoplay: true });
+  await tick(40);
+  assert.equal(P.current.id, 'A');
+  assert.equal(P.heartSession, false);
+
+  /* 心动整批起播时取直链失败：旧本地队列原样保留，也不该被挂上心动续播钩子 */
+  let tailCalls = 0;
+  env.setSongUrlHandler(mid => Promise.reject(new Error('url fail')));
+  P.setQueue([G1, G2], 0, { autoplay: true, tail: function () { tailCalls++; return Promise.resolve([]); } });
+  await tick(50);
+  assert.equal(P.current.id, 'A', '取源失败旧曲目不变');
+  assert.equal(P.index, 0, '取源失败旧下标不变');
+  assert.deepEqual(P.queue.map(t => t.id), ['A', 'B'], '取源失败旧队列不变');
+  assert.equal(P.heartSession, false, '新心动钩子不能提前挂到旧队列上');
+
+  /* 旧队列播到末尾仍按普通队列回绕，不会去取心动下一批 */
+  P.next();
+  await tick(40);
+  assert.equal(P.current.id, 'B');
+  P.next();
+  await tick(40);
+  assert.equal(P.current.id, 'A', '旧队列结尾照常回绕');
+  assert.equal(tailCalls, 0, '旧队列不能触发心动取批');
+});
+
 test('下一首播放：传入列表里的重复 id 与无 id 项被去重 / 丢弃', async () => {
   const env = makeEnv();
   const { P, tracks } = env;

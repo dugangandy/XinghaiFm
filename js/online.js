@@ -25,6 +25,7 @@
     status:   { ipc: 'status',   path: 'status',   method: 'GET' },
     home:     { ipc: 'home',     path: 'home',     method: 'GET' },
     daily:    { ipc: 'daily',    path: 'daily',    method: 'GET' },
+    heart:    { ipc: 'heart',    path: 'heart',    method: 'GET' },
     newsongs: { ipc: 'newsongs', path: 'newsongs', method: 'GET' },
     simi:     { ipc: 'simi',     path: 'simi',     method: 'GET' },
     playlists:{ ipc: 'playlists',path: 'playlists',method: 'GET' },
@@ -65,6 +66,9 @@
     /* 每日推荐：按天更新（后端按北京时间自然日缓存），点击刷新走 refresh 穿透；
        vary 让缓存 key 随北京时间自然日变化，跨 0 点后必须重新拉取，不能拿昨天的缓存冒充今天 */
     daily:       { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY, skip: isEmptyDaily, vary: bjtDay },
+    /* 心动模式：后端按会话保存当前批次，不传 refresh 拿同一批（首页卡片封面与子页共用）；
+       refresh 取下一批并覆盖缓存（换一批 / 队列尾部续播） */
+    heart:       { mode: 'fresh', ttl: 10 * MIN, keep: 2 * HOUR, skip: isEmptyDaily },
     newsongs:    { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY, skip: isEmptyDaily },
     simi:        { mode: 'fresh', ttl: 10 * MIN, keep: 3 * DAY },
     search:      { mode: 'fresh', ttl: 5 * MIN,  keep: DAY },
@@ -378,6 +382,7 @@
     status: function () { return call('status'); },
     home: function (opts) { return call('home', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     daily: function (opts) { return call('daily', { refresh: (opts && opts.refresh) ? '1' : '' }); },
+    heart: function (opts) { return call('heart', { refresh: (opts && opts.refresh) ? '1' : '' }); },
     newsongs: function (opts) {
       const o = opts || {};
       return call('newsongs', { limit: o.limit || 50, refresh: o.refresh ? '1' : '' });

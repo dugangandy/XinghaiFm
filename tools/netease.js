@@ -57,6 +57,38 @@ const newsongCache = new Map();
 const dailyCache = { day: '', value: null };
 const pending = new Map();
 
+/* 心动模式会话状态：按登录 Cookie 隔离（换账号/退出/清缓存即重置）；heard 记录本会话已返回过的曲目用于去重 */
+const heartState = {
+  key: '',
+  uid: 0,
+  pid: '',
+  seeds: [],
+  seedIdx: 0,
+  used: new Set(),
+  heard: new Set(),
+  batch: null,
+  at: 0,
+  cursorSeed: '',
+  lastId: ''
+};
+const HEART_COUNT = 30;
+const HEART_HOLD_MS = 10 * 60 * 1000;
+const HEART_MAX_EMPTY = 3;
+
+function resetHeart() {
+  heartState.key = '';
+  heartState.uid = 0;
+  heartState.pid = '';
+  heartState.seeds = [];
+  heartState.seedIdx = 0;
+  heartState.used = new Set();
+  heartState.heard = new Set();
+  heartState.batch = null;
+  heartState.at = 0;
+  heartState.cursorSeed = '';
+  heartState.lastId = '';
+}
+
 function makeErr(msg, status) {
   const e = new Error(msg);
   e.status = status || 502;
@@ -520,6 +552,7 @@ async function qrCheck(store, key, opts) {
     newsongCache.clear();
     dailyCache.day = '';
     dailyCache.value = null;
+    resetHeart();
     artistFollowCache.key = '';
     artistFollowCache.at = 0;
     artistFollowCache.value = null;
@@ -542,6 +575,7 @@ async function logout(store) {
   newsongCache.clear();
   dailyCache.day = '';
   dailyCache.value = null;
+  resetHeart();
   artistFollowCache.key = '';
   artistFollowCache.at = 0;
   artistFollowCache.value = null;
@@ -739,6 +773,163 @@ async function daily(store, opts) {
   dailyCache.day = day;
   dailyCache.value = items;
   return items;
+}
+
+/* ── 心动模式：网易云心动模式歌曲（需要登录网易云账号）──
+   上游要依次拿到：账号 uid、「我喜欢的音乐」歌单（specialType=5）、歌单曲目作种子，
+   再调 playmode/intelligence/list（探测确认上游字段名是 songId/type/playlistId/startMusicId/count）。
+   第一批用首个未用过的种子；后续优先带 startMusicId=上一批尾曲走原生游标，
+   游标只重复已听曲目时轮换新种子；同一会话内过滤已返回过的曲目。
+   不传 refresh（skipCache）返回当前批次（首页卡片封面与子页共用同一批）；传 refresh 才取下一批 */
+async function heart(store, opts) {
+  const deps = depsOf(opts);
+  const auth = readAuth(store);
+  /* 状态码用 403 而不是 401：前端 apiFetch 把所有 401 当作「星海 FM 会话失效」 */
+  if (!hasLogin(auth)) throw makeErr('请先在在线音乐设置里登录网易云账号，再使用心动模式', 403);
+  const cookie = cookieHeaderFromAuth(auth);
+  if (heartState.key !== cookie) {
+    resetHeart();
+    heartState.key = cookie;
+  }
+  if (!deps.skipCache && heartState.batch && heartState.batch.length && deps.now() - heartState.at < HEART_HOLD_MS) {
+    return heartState.batch;
+  }
+
+  async function ensureSession() {
+    if (heartState.uid && heartState.pid && heartState.seeds.length) return;
+    let uid = heartState.uid;
+    if (!uid) {
+      const acc = await fetchAccount(auth, deps);
+      if (!acc.ok) {
+        const code = Number(acc.code || 0);
+        if (code === 200 || code === 301 || code === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+        throw makeErr('心动模式暂不可用，请稍后再试', 502);
+      }
+      uid = Number(acc.profile && acc.profile.userId) || 0;
+      if (!uid) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+      heartState.uid = uid;
+    }
+    const pr = await eapiRequest('/eapi/user/playlist', { uid: uid, limit: 1000, offset: 0, includeVideo: true }, cookie, deps);
+    const pj = pr.json || {};
+    const pcode = pj.code != null ? Number(pj.code) : 200;
+    if (pcode === 301 || pcode === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+    if (pcode !== 200) throw makeErr('心动模式暂不可用，请稍后再试', 502);
+    const playlists = Array.isArray(pj.playlist) ? pj.playlist : [];
+    const liked = playlists.find(function (p) { return p && Number(p.specialType) === 5; });
+    if (!liked || !liked.id) throw makeErr('没有找到「我喜欢的音乐」歌单，请先在网易云里收藏几首歌曲', 502);
+    const pid = String(liked.id);
+    const dr = await eapiRequest('/eapi/v6/playlist/detail', { id: Number(pid), n: 100000, s: 0 }, cookie, deps);
+    const dj = dr.json || {};
+    const dcode = dj.code != null ? Number(dj.code) : 200;
+    if (dcode === 301 || dcode === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+    const pl = dj.playlist || null;
+    if (!pl || !pl.id) throw makeErr('心动模式暂不可用，请稍后再试', 502);
+    let seeds = [];
+    if (Array.isArray(pl.trackIds) && pl.trackIds.length) {
+      seeds = pl.trackIds.map(function (x) { return String((x && x.id) || x || ''); });
+    } else if (Array.isArray(pl.tracks) && pl.tracks.length) {
+      seeds = pl.tracks.map(function (t) { return String((t && t.id) || ''); });
+    }
+    seeds = seeds.filter(function (id) { return /^\d+$/.test(id); });
+    if (!seeds.length) throw makeErr('「我喜欢的音乐」里还没有歌曲，先收藏几首歌再试心动模式', 502);
+    heartState.pid = pid;
+    heartState.seeds = seeds;
+    heartState.seedIdx = 0;
+    heartState.used = new Set();
+  }
+
+  async function requestBatch(seed, startId) {
+    const r = await eapiRequest('/eapi/playmode/intelligence/list', {
+      songId: Number(seed),
+      type: 'fromPlayOne',
+      playlistId: Number(heartState.pid),
+      startMusicId: Number(startId || seed),
+      count: HEART_COUNT
+    }, cookie, deps);
+    const j = r.json || {};
+    const code = j.code != null ? Number(j.code) : 0;
+    if (code === 301 || code === 302) throw makeErr('网易云登录已失效，请联系管理员重新扫码登录', 403);
+    if (code !== 200) throw makeErr('心动模式暂不可用，请稍后再试', 502);
+    const arr = Array.isArray(j.data) ? j.data : [];
+    return arr.map(function (it) {
+      return normalizeTrack((it && it.songInfo) || it);
+    }).filter(function (x) { return x.id && x.name; });
+  }
+
+  function freshOnly(list) {
+    const seen = {};
+    const out = [];
+    (list || []).forEach(function (t) {
+      if (!t || !t.id || !t.name) return;
+      if (heartState.heard.has(t.id) || seen[t.id]) return;
+      seen[t.id] = 1;
+      out.push(t);
+    });
+    return out;
+  }
+
+  function pickSeed() {
+    const seeds = heartState.seeds;
+    if (!seeds.length) return '';
+    for (let i = 0; i < seeds.length; i++) {
+      const s = seeds[heartState.seedIdx % seeds.length];
+      heartState.seedIdx = (heartState.seedIdx + 1) % seeds.length;
+      if (!heartState.used.has(s)) {
+        heartState.used.add(s);
+        return s;
+      }
+    }
+    /* 种子都用过一轮：从头再来，尽量避开上一批刚用过的种子 */
+    heartState.used = new Set();
+    let s = seeds[heartState.seedIdx % seeds.length];
+    if (seeds.length > 1 && s === heartState.cursorSeed) {
+      heartState.seedIdx = (heartState.seedIdx + 1) % seeds.length;
+      s = seeds[heartState.seedIdx % seeds.length];
+    }
+    heartState.seedIdx = (heartState.seedIdx + 1) % seeds.length;
+    heartState.used.add(s);
+    return s;
+  }
+
+  await ensureSession();
+
+  let fresh = [];
+  let usedSeed = '';
+  let tailId = '';
+
+  /* 1) 原生游标续批：沿用上一批种子，startMusicId 传上一批尾曲 */
+  if (heartState.cursorSeed && heartState.lastId) {
+    const list = await requestBatch(heartState.cursorSeed, heartState.lastId);
+    fresh = freshOnly(list);
+    if (fresh.length) {
+      usedSeed = heartState.cursorSeed;
+      tailId = String(fresh[fresh.length - 1].id || '');
+    }
+  }
+
+  /* 2) 游标没有新歌（或首批）：轮换未用过的种子；限制连续空批次数，避免死循环 */
+  if (!fresh.length) {
+    for (let attempt = 0; attempt < HEART_MAX_EMPTY; attempt++) {
+      const seed = pickSeed();
+      if (!seed) break;
+      const list = await requestBatch(seed, seed);
+      fresh = freshOnly(list);
+      if (fresh.length) {
+        usedSeed = seed;
+        tailId = String(fresh[fresh.length - 1].id || '');
+        break;
+      }
+    }
+  }
+
+  if (!fresh.length) throw makeErr('心动模式暂时没有更多歌曲，请稍后再试', 502);
+
+  fresh.forEach(function (t) { heartState.heard.add(t.id); });
+  heartState.cursorSeed = usedSeed;
+  heartState.lastId = tailId;
+  heartState.batch = fresh;
+  heartState.at = deps.now();
+  return fresh;
 }
 
 /* ── 新歌速递子页：网易云新歌速递（不要求登录，最多取 100 首，默认 50）──
@@ -1182,6 +1373,7 @@ module.exports = {
   home,
   simi,
   daily,
+  heart,
   newsongs,
   playlists: morePlaylists,
   search,
@@ -1225,8 +1417,11 @@ module.exports = {
       newsongCache.clear();
       dailyCache.day = '';
       dailyCache.value = null;
+      resetHeart();
       pending.clear();
     },
-    pending
+    pending,
+    heartState,
+    resetHeart
   }
 };

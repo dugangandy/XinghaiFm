@@ -100,6 +100,104 @@
      在没硬件加速的机器上很贵（收起播放页后 CPU 居高不下的原因）。 */
   let audioOnly = true;
 
+  /* ── 心动模式队列尾部续播 ──
+     只对心动会话生效：ui 通过 setQueue(..., { tail: fn }) 挂上取下一批的函数（返回 Promise<track[]>）。
+     其余任何换队列 / 清空 / 停止都会把它摘掉，普通队列行为完全不变。
+     取到的新批直接追加到队列尾；失败只通知一次（可手动重试），避免无限请求。 */
+  const HEART_TAIL_AHEAD = 3;          // 顺序 / 列表循环：队列只剩最后 3 首时预取
+  const HEART_TAIL_SHUFFLE_EVERY = 8;  // 随机：累计播满 8 首触发预取
+  const HEART_TAIL_RETRY_MS = 20000;   // 失败 / 空批后的自动重试冷却
+  let heartTail = null;
+
+  function setHeartTail(fn) {
+    if (typeof fn !== 'function') { clearHeartTail(); return; }
+    if (heartTail && heartTail.fn === fn) return;
+    const gen = heartTail ? heartTail.gen + 1 : 1;
+    heartTail = {
+      fn: fn, gen: gen, busy: false, promise: null, waiting: false,
+      failedAt: 0, noMoreAt: 0, notified: false, played: 0
+    };
+  }
+  function clearHeartTail() {
+    if (heartTail) heartTail.gen++;
+    heartTail = null;
+  }
+  /* 队列已经不含当前曲目（被整体换掉）时摘掉会话，避免把旧批次续进新队列 */
+  function heartTailMatches() {
+    if (!heartTail || !cur) return false;
+    for (let i = 0; i < queue.length; i++) if (queue[i] && queue[i].id === cur.id) return true;
+    return false;
+  }
+  function fetchHeartTail(force) {
+    const h = heartTail;
+    if (!h) return Promise.resolve(null);
+    if (h.busy) return h.promise || Promise.resolve(null);
+    const now = Date.now();
+    if (!force && ((h.failedAt && now - h.failedAt < HEART_TAIL_RETRY_MS) ||
+        (h.noMoreAt && now - h.noMoreAt < HEART_TAIL_RETRY_MS))) {
+      return Promise.resolve(null);
+    }
+    h.busy = true;
+    const gen = h.gen;
+    h.promise = Promise.resolve().then(function () { return h.fn(); }).then(function (list) {
+      if (heartTail !== h || h.gen !== gen) return null;
+      h.busy = false; h.promise = null;
+      const have = new Set(queue.map(function (t) { return t && t.id; }));
+      const fresh = (Array.isArray(list) ? list : []).filter(function (t) {
+        return t && t.id && !have.has(t.id);
+      });
+      if (!fresh.length) { h.noMoreAt = Date.now(); return null; }
+      fresh.forEach(function (t) { queue.push(t); });
+      h.failedAt = 0; h.noMoreAt = 0; h.notified = false; h.played = 0;
+      ev.emit('queue', queue, index);
+      return fresh;
+    }, function (err) {
+      if (heartTail !== h || h.gen !== gen) return null;
+      h.busy = false; h.promise = null;
+      h.failedAt = Date.now();
+      if (!h.notified) { h.notified = true; ev.emit('tailerror', err); }
+      return null;
+    });
+    return h.promise;
+  }
+  function maybeHeartTailPrefetch(track) {
+    const h = heartTail;
+    if (!h || !track || cur !== track) return;
+    if (track.kind === 'video' || track.radio || !track.music) { clearHeartTail(); return; }
+    if (!heartTailMatches()) { clearHeartTail(); return; }
+    if (loop === 'one') return;                  // 单曲循环不预取；手动下一首越过末尾时再续
+    if (loop === 'shuffle') {
+      h.played++;
+      if (h.played >= HEART_TAIL_SHUFFLE_EVERY) fetchHeartTail(false);
+      return;
+    }
+    if (queue.length - 1 - index < HEART_TAIL_AHEAD) fetchHeartTail(false);
+  }
+  function heartTailAtEnd() {
+    if (!heartTail || !cur || cur.radio || loop === 'shuffle') return false;
+    if (!heartTailMatches()) { clearHeartTail(); return false; }
+    return index + 1 >= queue.length;
+  }
+  /* 队列到末尾：等下一批（或立刻主动取一次），到了就接着播；失败已由 tailerror 通知过 */
+  function waitHeartTail() {
+    const h = heartTail;
+    if (!h || h.waiting) return;
+    h.waiting = true;
+    const gen = h.gen, at = index, cid = cur ? cur.id : '';
+    const p = h.busy ? (h.promise || Promise.resolve(null)) : fetchHeartTail(true);
+    Promise.resolve(p).then(function () {
+      if (heartTail !== h || h.gen !== gen) return;
+      h.waiting = false;
+      if (index !== at || (cur ? cur.id : '') !== cid) return;   // 等待期间用户已切歌
+      if (index + 1 < queue.length) {
+        const n = index + 1;
+        load(queue[n], { autoplay: true, seek: 0, index: n, emitQueue: true });
+        return;
+      }
+      ev.emit('end', cur);
+    });
+  }
+
   const st = FM.db.state();
   /* 账号级偏好（倍速 / 循环 / 自动回退）以数据库为准，本机只当缓存：
      离线首启动时 DB 还没拉到，先用上次缓存的 prefs */
@@ -248,6 +346,8 @@
     pausedAt = 0; pausedTrackId = null; pausedAway = false; // 换集不触发自动回退
     if (Array.isArray(opt.queue)) queue = opt.queue;
     if (typeof opt.index === 'number' && opt.index >= 0) index = opt.index;
+    /* 心动续播钩子与队列一起提交：取源失败时旧队列保留旧钩子（新钩子不能提前挂到旧队列上） */
+    if (opt.tail !== undefined) { if (opt.tail) setHeartTail(opt.tail); else clearHeartTail(); }
     if (opt.emitQueue) ev.emit('queue', queue, index);
     cur = track;
   }
@@ -572,7 +672,7 @@
         if (!o.onlineRetry) {
           load(track, {
             seek: o.seek, autoplay: o.autoplay, restored: !!o.restored,
-            refresh: true, onlineRetry: true, queue: o.queue, index: o.index, emitQueue: o.emitQueue
+            refresh: true, onlineRetry: true, queue: o.queue, index: o.index, emitQueue: o.emitQueue, tail: o.tail
           });
           return;
         }
@@ -709,6 +809,7 @@
     mediaTrackId = null;
     pausedAt = 0; pausedTrackId = null; pausedAway = false;
     clearRadioRecover();
+    clearHeartTail();
     eachEl(stopEl);
     queue = [];
     index = -1;
@@ -918,6 +1019,7 @@
     const pos = Math.max(0, Math.min(list.length - 1, Number(saved.position) || 0));
     const same = queue.length === list.length && queue.every(function (t, i) { return t.id === list[i].id; });
     if (same && index === pos) return false;
+    clearHeartTail();
     queue = list;
     index = pos;
     queueRestored = true;
@@ -976,6 +1078,7 @@
   /* 只换队列不重新载入当前曲目：电台页加载完节目单后，把「只有一台」的队列补成
      当天可播节目队列，正在播的直播/回听不受打扰 */
   function replaceQueue(list, i) {
+    clearHeartTail();
     queue = (list || []).slice();
     index = Math.max(0, Math.min(queue.length - 1, Number(i) || 0));
     /* 队列补全用新构造的曲目对象替换队列项时，同步把 cur 指到同一个对象，
@@ -991,6 +1094,8 @@
     const nextQueue = list.slice();
     const at = (typeof i === 'number' && i >= 0 && i < nextQueue.length) ? i : -1;
     if (o.silent) {
+      /* 心动会话：只有显式带了 tail 取批函数才挂上，其它任何 setQueue 都会摘掉 */
+      if (o.tail) setHeartTail(o.tail); else clearHeartTail();
       queue = nextQueue;
       index = i;
       cur = queue[index] || null;
@@ -1001,13 +1106,16 @@
       ev.emit('queue', queue, index);
       return;
     }
-    /* 非静默：新队列与下标等新曲目取源成功后再提交（失败时旧队列 / 旧曲目原样保留） */
+    /* 非静默：新队列与下标等新曲目取源成功后再提交（失败时旧队列 / 旧曲目原样保留）。
+       心动 tail 也一样随队列提交，取源失败时不能提前挂到旧队列上 */
     if (at >= 0) {
       load(nextQueue[at], {
         autoplay: o.autoplay !== false,
-        queue: nextQueue, index: at, emitQueue: true
+        queue: nextQueue, index: at, emitQueue: true,
+        tail: o.tail || null
       });
     } else {
+      if (o.tail) setHeartTail(o.tail); else clearHeartTail();
       queue = nextQueue;
       index = i;
       ev.emit('queue', queue, index);
@@ -1173,6 +1281,8 @@
       if (!media.src || !isFinite(media.duration)) return;
       media.currentTime = 0; play(); return;
     }
+    /* 心动会话：批次尾巴接不上下一条时先等续播批次，不直接回绕到开头 */
+    if (heartTailAtEnd()) { waitHeartTail(); return; }
     const n = pickNext(auto !== false);
     if (n < 0) {
       ev.emit('end', cur);
@@ -1516,6 +1626,7 @@
     try { if (FM.fs && FM.fs.pushMeta) FM.fs.pushMeta({ lastTrack: track.id }); } catch (e) {}
   }
   ev.on('track', rememberTrack);
+  ev.on('track', function (t) { maybeHeartTailPrefetch(t); });
   /* 队列一变就攒着存（1 秒防抖）：切集 / 加队列 / 换专辑都会触发 */
   ev.on('queue', saveQueueSoon);
   ev.on('loop', () => {});
@@ -1589,6 +1700,7 @@
     on: ev.on,
     play, pause, toggle, openNative, stop, seek, seekRatio, jumpBy,
     next, prev, setQueue, replaceQueue, playAlbum, playTrack, addToQueue, playNext,
+    setHeartTail, clearHeartTail,
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,
     setAudioOnly,
@@ -1611,6 +1723,8 @@
     get volume() { return media.muted ? 0 : media.volume; },
     get muted() { return media.muted; },
     get loop() { return loop; },
+    /* 当前队列是不是心动会话（挂了续播取批钩子）：心动卡片 / 子页据此显示播放中状态 */
+    get heartSession() { return !!heartTail; },
     get loopLabel() { return LOOP_LABEL[loop]; },
     get loopIcon() { return LOOP_ICON[loop]; },
     get sleepEnd() { return sleepEnd; },
