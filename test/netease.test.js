@@ -480,6 +480,55 @@ test('daily：每日推荐归一化、同一自然日走缓存、refresh 穿透�
   assert.equal(bareCalls, 0, '未登录不应请求上游');
 });
 
+test('newsongs：新歌速递归一化、limit 截断、5 分钟缓存、refresh 穿透与错误提示', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const calls = [];
+  const t0 = Date.UTC(2026, 11, 27, 2, 0, 0);
+  const fetchImpl = async function (url) {
+    calls.push(url);
+    return res({ code: 200, data: [
+      { id: 21, name: '新歌一', artists: [{ name: '甲' }], album: { name: '专一', picUrl: 'http://p/n1.jpg' }, duration: 2100, fee: 1 },
+      { id: 22, name: '新歌二', artists: [{ name: '乙' }, { name: '丙' }], album: { name: '专二' }, duration: 2200, fee: 8 },
+      { id: 23, name: '新歌三', artists: [{ name: '丁' }], album: { name: '专三' }, duration: 2300, fee: 0 },
+      { id: '', name: '无效', artists: [], album: {}, duration: 0 }
+    ] });
+  };
+  const a = await N.newsongs(store, { limit: 2, fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/eapi\/v1\/discovery\/new\/songs$/);
+  assert.equal(a.length, 2, '上游可能回 100 首，按 limit 截断');
+  assert.deepEqual(a[0], {
+    id: '21', name: '新歌一', artist: ['甲'], album: '专一',
+    pic: 'https://p/n1.jpg', duration: 2100, fee: 1
+  });
+  assert.deepEqual(a[1].artist, ['乙', '丙']);
+  assert.equal(a[1].fee, 8);
+
+  /* 5 分钟内命中缓存 */
+  await N.newsongs(store, { limit: 2, fetchImpl: fetchImpl, now: function () { return t0 + 4 * 60 * 1000; } });
+  assert.equal(calls.length, 1);
+  /* refresh 穿透并更新缓存 */
+  await N.newsongs(store, { limit: 2, skipCache: true, fetchImpl: fetchImpl, now: function () { return t0 + 60 * 1000; } });
+  assert.equal(calls.length, 2);
+  /* 过期后重新请求 */
+  await N.newsongs(store, { limit: 2, fetchImpl: fetchImpl, now: function () { return t0 + 6 * 60 * 1000; } });
+  assert.equal(calls.length, 3);
+  /* 不同 limit 分开缓存 */
+  const b = await N.newsongs(store, { limit: 3, fetchImpl: fetchImpl, now: function () { return t0 + 6 * 60 * 1000; } });
+  assert.equal(calls.length, 4);
+  assert.equal(b.length, 3);
+
+  const badFetch = async function () { return res({ code: 400, message: 'bad' }); };
+  await assert.rejects(function () {
+    return N.newsongs(store, { limit: 2, skipCache: true, fetchImpl: badFetch, now: function () { return t0 + 9 * 60 * 1000; } });
+  }, function (e) { return e && e.status === 502 && /暂不可用/.test(e.message); });
+  const emptyFetch = async function () { return res({ code: 200, data: [] }); };
+  await assert.rejects(function () {
+    return N.newsongs(store, { limit: 2, skipCache: true, fetchImpl: emptyFetch, now: function () { return t0 + 10 * 60 * 1000; } });
+  }, /稍后再试/);
+});
+
 test('search：type=artist / type=album 走对应接口并归一化', async () => {
   N._internals.clearCaches();
   const store = memStore();

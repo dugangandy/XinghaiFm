@@ -49,6 +49,7 @@ const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
 const plListCache = new Map();
+const newsongCache = new Map();
 const dailyCache = { day: '', value: null };
 const pending = new Map();
 
@@ -512,6 +513,7 @@ async function qrCheck(store, key, opts) {
     invalidateStatusCache();
     homeCache.at = 0;
     searchCache.clear();
+    newsongCache.clear();
     dailyCache.day = '';
     dailyCache.value = null;
     pending.delete(k);
@@ -530,6 +532,7 @@ async function logout(store) {
   invalidateStatusCache();
   homeCache.at = 0;
   searchCache.clear();
+  newsongCache.clear();
   dailyCache.day = '';
   dailyCache.value = null;
   suggestCache.clear();
@@ -725,6 +728,26 @@ async function daily(store, opts) {
   if (!items.length) throw makeErr('今日推荐还在准备中，请稍后再试', 502);
   dailyCache.day = day;
   dailyCache.value = items;
+  return items;
+}
+
+/* ── 新歌速递子页：网易云新歌速递（不要求登录，最多取 100 首，默认 50）──
+   上游一次可能回 100 首，这里按 limit 截断；5 分钟内命中缓存，refresh 穿透 */
+async function newsongs(store, opts) {
+  const deps = depsOf(opts);
+  const lim = Math.min(100, Math.max(1, parseInt((opts && opts.limit), 10) || 50));
+  if (!deps.skipCache) {
+    const hit = newsongCache.get(lim);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const r = await eapiRequest('/eapi/v1/discovery/new/songs', { areaId: 0, limit: lim, start: 0, type: 0 }, cookie, deps);
+  const j = r.json || {};
+  if (j.code != null && Number(j.code) !== 200) throw makeErr('新歌速递暂不可用', 502);
+  const arr = Array.isArray(j.data) ? j.data : (Array.isArray(j.songs) ? j.songs : []);
+  const items = arr.map(normalizeTrack).filter(function (x) { return x.id && x.name; }).slice(0, lim);
+  if (!items.length) throw makeErr('新歌速递暂时还没有歌曲，请稍后再试', 502);
+  newsongCache.set(lim, { v: items, t: deps.now() + 5 * 60 * 1000 });
   return items;
 }
 
@@ -1024,6 +1047,7 @@ module.exports = {
   home,
   simi,
   daily,
+  newsongs,
   playlists: morePlaylists,
   search,
   suggest,
@@ -1054,6 +1078,7 @@ module.exports = {
       playlistCache.clear();
       simiCache.clear();
       plListCache.clear();
+      newsongCache.clear();
       dailyCache.day = '';
       dailyCache.value = null;
       pending.clear();

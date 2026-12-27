@@ -2658,6 +2658,12 @@ const server = http.createServer(async function (req, res) {
       if (sub === 'status') return json(res, await NETEASE.status(store));
       if (sub === 'home') return json(res, await NETEASE.home(store, { skipCache: u.searchParams.get('refresh') === '1' }));
       if (sub === 'daily') return json(res, await NETEASE.daily(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      if (sub === 'newsongs') {
+        return json(res, await NETEASE.newsongs(store, {
+          skipCache: u.searchParams.get('refresh') === '1',
+          limit: Number(u.searchParams.get('limit')) || 50
+        }));
+      }
       if (sub === 'simi') return json(res, await NETEASE.simi(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 8));
       if (sub === 'playlists') return json(res, await NETEASE.playlists(store, Number(u.searchParams.get('limit')) || 30));
       if (sub === 'search') {

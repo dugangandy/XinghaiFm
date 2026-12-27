@@ -124,6 +124,28 @@ test('refresh 绕过缓存重新请求并写回缓存', async function () {
   assert.equal(after.newsong[0].name, '歌2', 'refresh 结果写入缓存');
 });
 
+test('新歌速递缓存：同 limit 新鲜期内命中、refresh 穿透、limit 变化分 key', async function () {
+  const env = makeEnv();
+  let n = 0;
+  env.state.data['/api/online/newsongs'] = function () { n++; return [{ id: 'n' + n, name: '新歌' + n }]; };
+  const a = await env.O.newsongs();
+  assert.equal(hits(env.state, '/api/online/newsongs'), 1);
+  assert.match(env.state.calls[0].url, /limit=50/);
+  assert.equal(a[0].name, '新歌1');
+  const b = await env.O.newsongs();
+  assert.equal(hits(env.state, '/api/online/newsongs'), 1, '新鲜期内不重复请求');
+  assert.equal(b[0].name, '新歌1');
+  const r = await env.O.newsongs({ refresh: true });
+  assert.equal(hits(env.state, '/api/online/newsongs'), 2);
+  assert.ok(env.state.calls.some(function (c) { return c.url.indexOf('refresh=1') >= 0; }));
+  assert.equal(r[0].name, '新歌2');
+  await env.O.newsongs({ limit: 30 });
+  assert.equal(hits(env.state, '/api/online/newsongs'), 3, 'limit 不同使用不同缓存 key');
+  env.clock.advance(11 * 60 * 1000);
+  await env.O.newsongs();
+  assert.equal(hits(env.state, '/api/online/newsongs'), 4, '超过 10 分钟新鲜期后重新请求');
+});
+
 test('url（直链）与 status（登录态）永不缓存', async function () {
   const env = makeEnv();
   env.state.data['/api/online/url'] = function () { return { url: 'https://cdn/x.m4a', br: 320000 }; };
