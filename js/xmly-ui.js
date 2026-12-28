@@ -1484,7 +1484,7 @@
           '<button type="button" class="xa-iconbtn" data-xa="rank-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '</button></span></div>';
       content = head + (albums.length
         ? '<div class="xa-rlist">' + albums.map(function (a, i) { return rankCardHtml(a, i); }).join('') + '</div>'
-        : emptyHtml('chart', '榜单暂无数据', '换个分类或稍后再试。'));
+        : emptyHtml('chart', '暂无内容', '换个分类或稍后再试。'));
     } else if (S.rankErr) content = errStateHtml(S.rankErr, 'retry-rank');
     else content = loadingHtml('正在加载榜单…');
     return channelHead('online', sub) + tabs + subTabs + content;

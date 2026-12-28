@@ -1266,7 +1266,8 @@ async function ranking(store, params, opts) {
       const row = rankRows[i];
       if (row && (!toInt(row.rankId) || toInt(row.rankId) === rankingId)) { rank = row; break; }
     }
-    if (!rank) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    /* 部分榜单（如播客下的热播榜/新锐榜）上游会返回空 rankList，按空榜单处理而不是报错 */
+    if (!rank) rank = {};
     const title = text(rank.title).trim() || tab.title || '热播榜';
     const subtitle = text(rank.subtitle).trim();
     const rows = Array.isArray(rank.albums) ? rank.albums : [];

@@ -639,6 +639,32 @@ test('ranking 两级分类：rankTabs 给一级分类及各自 tabWraps，elemen
   await assert.rejects(X.ranking(store, { categoryId: 5, rankingId: 100500 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_id', 'rankingId 不属于该分类');
 });
 
+test('ranking：上游返回空 rankList（如播客热播榜/新锐榜）按空榜单处理，不报错', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/rankTabs') >= 0) {
+      return jsonRes({ ret: 200, data: { tabLists: [
+        { id: 56, name: '播客', position: 1, tabWraps: [
+          { id: 1, name: '热播榜', position: 1, rankingId: 100753 },
+          { id: 2, name: '新锐榜', position: 2, rankingId: 100754 }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/element') >= 0) {
+      return jsonRes({ ret: 200, data: { rankList: [] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const hot = await X.ranking(store, { categoryId: 56, rankingId: 100753 }, { fetchImpl, now: NOW });
+  assert.equal(hot.rankingId, 100753);
+  assert.equal(hot.title, '热播榜');
+  assert.deepEqual(hot.albums, []);
+  const fresh = await X.ranking(store, { categoryId: 56, rankingId: 100754 }, { fetchImpl, now: NOW });
+  assert.equal(fresh.title, '新锐榜');
+  assert.deepEqual(fresh.albums, []);
+});
+
 test('ranking 专辑归一化：封面 imagev2、完结来自 isFinished/tagStr、评分 albumScore、去重', async () => {
   X._internals.resetState();
   const store = memStore();
