@@ -1414,8 +1414,12 @@ async function album(store, params, opts) {
       const intro = (data.detail && typeof data.detail === 'object') ? data.detail : {};
       const base = (data.album && typeof data.album === 'object') ? data.album : {};
       richIntro = text(intro.introRich || base.introRich || intro.richIntro);
-      const an = (data.anchor && typeof data.anchor === 'object') ? data.anchor : null;
-      if (an) anchor = { uid: posId(an.uid), nickname: text(an.nickname || an.name), avatar: coverOf(an), intro: text(an.personalDescription || an.intro) };
+      /* 接口把主播放在 data.user（旧版/部分专辑才给 data.anchor）；头像也可能只在 album.avatarPath。
+         两个都没有时兜底用 album 上的 uid / nickname / avatarPath 拼一个，播放页主播行才有名字和头像 */
+      const an = (data.anchor && typeof data.anchor === 'object') ? data.anchor
+        : ((data.user && typeof data.user === 'object') ? data.user : null);
+      if (an) anchor = { uid: posId(an.uid != null ? an.uid : base.uid), nickname: text(an.nickname || an.name || base.nickname), avatar: coverOf(an) || coverOf(base), intro: text(an.personalDescription || an.personDescribe || an.intro) };
+      else if (base.uid || base.avatarPath || base.nickname) anchor = { uid: posId(base.uid), nickname: text(base.nickname), avatar: coverOf(base), intro: '' };
       if (!info.cover) info.cover = coverOf(base);
       if (!info.artist) info.artist = text(base.nickname);
     } catch (e) { /* 详情失败不影响基础信息 */ }

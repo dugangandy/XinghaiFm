@@ -1,0 +1,552 @@
+/* ── 有声书播放器配色 / 喜马拉雅播放页（XMPlus 版式）──────────────────
+   只作用于 #sheet.is-book（本地有声书：布局不动，只换成 XMPlus 主题色）
+   与 #sheet.is-xmly（喜马拉雅：按 XMPlus 播放页重排版式）。
+   主题色 = XMPlus 种子 #9C4324（「橙色」）的 Material 3 2021 方案：
+     浅色 surface #FFF8F6 / primary #8F4C35 / onPrimary #FFFFFF / onSurface #231917
+     深色 surface #1A110F / primary #FFB59D / onPrimary #55200D / onSurface #F1DFDA
+   音乐 / 电台 / 影视播放页与其它页面不受影响。 ─────────────────────── */
+
+/* ── 令牌 ───────────────────────────────────────────────────────────
+   --pg-* 同时挂在播放页与播放页内弹层（.menu-book / .menu-xmly，挂到 body 上）
+   两处，弹层取不到 #sheet 子树里的变量，所以各写一份。 */
+#sheet.is-book,
+#sheet.is-xmly,
+.menu-pop.menu-book,
+.menu-pop.menu-xmly{
+  --pg-bg:#1A110F;
+  --pg-low:#231917;
+  --pg-cont:#271D1B;
+  --pg-high:#322825;
+  --pg-highest:#3D322F;
+  --pg-txt:#F1DFDA;
+  --pg-sub:#D8C2BB;
+  --pg-dim:#A08D87;
+  --pg-line:#53433F;
+  --pg-accent:#FFB59D;
+  --pg-on-accent:#55200D;
+  --pg-accent-soft:rgba(255,181,157,.10);
+  --pg-accent-soft2:rgba(255,181,157,.055);
+  --pg-track:rgba(241,223,218,.12);
+  --pg-hover:rgba(241,223,218,.06);
+  --pg-cover-shadow:0 24px 46px -28px rgba(0,0,0,.85);
+  --pg-play-shadow:0 4px 12px -5px rgba(0,0,0,.55);
+}
+html.fm-light #sheet.is-book,
+html.fm-light #sheet.is-xmly,
+html.fm-light .menu-pop.menu-book,
+html.fm-light .menu-pop.menu-xmly{
+  --pg-bg:#FFF8F6;
+  --pg-low:#FFF1ED;
+  --pg-cont:#FCEAE5;
+  --pg-high:#F7E4DF;
+  --pg-highest:#F1DFDA;
+  --pg-txt:#231917;
+  --pg-sub:#53433F;
+  --pg-dim:#6B5A55;
+  --pg-line:#D8C2BB;
+  --pg-accent:#8F4C35;
+  --pg-on-accent:#FFFFFF;
+  --pg-accent-soft:rgba(143,76,53,.10);
+  --pg-accent-soft2:rgba(143,76,53,.055);
+  --pg-track:rgba(35,25,23,.12);
+  --pg-hover:rgba(35,25,23,.05);
+  --pg-cover-shadow:0 20px 40px -28px rgba(57,46,43,.45);
+  --pg-play-shadow:0 4px 12px -6px rgba(143,76,53,.45);
+}
+
+#sheet.is-book,
+#sheet.is-xmly{
+  --bg:#1A110F;
+  --bg-2:#140C0A;
+  --panel:#231917;
+  --panel-2:#271D1B;
+  --panel-3:#322825;
+  --line:#53433F;
+  --line-2:#53433F;
+  --txt:#F1DFDA;
+  --txt-2:#D8C2BB;
+  --dim:#A08D87;
+  --dim-2:#A08D87;
+  --cyan:#FFB59D;
+  --violet:#FFB59D;
+  --pink:#FFB59D;
+  --lime:#FFB59D;
+  --accent-ink:#FFB59D;
+  --grad:linear-gradient(120deg,#FFB59D,#FFB59D);
+  color-scheme:dark;
+  background:var(--pg-bg);
+  color:var(--pg-txt);
+}
+html.fm-light #sheet.is-book,
+html.fm-light #sheet.is-xmly{
+  --bg:#FFF8F6;
+  --bg-2:#FFF1ED;
+  --panel:#FFF1ED;
+  --panel-2:#FCEAE5;
+  --panel-3:#F7E4DF;
+  --line:#D8C2BB;
+  --line-2:#D8C2BB;
+  --txt:#231917;
+  --txt-2:#53433F;
+  --dim:#6B5A55;
+  --dim-2:#6B5A55;
+  --cyan:#8F4C35;
+  --violet:#8F4C35;
+  --pink:#8F4C35;
+  --lime:#8F4C35;
+  --accent-ink:#8F4C35;
+  --grad:linear-gradient(120deg,#8F4C35,#8F4C35);
+  color-scheme:light;
+  background:#FFF8F6 !important;
+  color:#231917;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ① 本地有声书（#sheet.is-book）：布局不动，只换颜色
+   ══════════════════════════════════════════════════════════════════ */
+#sheet.is-book .sheet-glow,
+#sheet.is-book .viz{display:none}
+/* 封面渐隐按确认稿减弱：蒙版 52%→60%，色纱 38/12/82/68 → 26/6/34/86（浅色 10/2/28/80） */
+#sheet.is-book .sheet-art{
+  -webkit-mask-image:linear-gradient(180deg,#000 0%,#000 60%,transparent 100%);
+  mask-image:linear-gradient(180deg,#000 0%,#000 60%,transparent 100%);
+}
+#sheet.is-book .sheet-art-veil{
+  background:linear-gradient(180deg,
+    color-mix(in srgb,var(--pg-bg) 26%,transparent) 0%,
+    color-mix(in srgb,var(--pg-bg) 6%,transparent) 26%,
+    color-mix(in srgb,var(--pg-bg) 34%,transparent) 60%,
+    color-mix(in srgb,var(--pg-bg) 82%,transparent) 86%,
+    var(--pg-bg) 100%);
+}
+html.fm-light #sheet.is-book .sheet-art-veil{
+  background:linear-gradient(180deg,
+    color-mix(in srgb,var(--pg-bg) 10%,transparent) 0%,
+    color-mix(in srgb,var(--pg-bg) 2%,transparent) 26%,
+    color-mix(in srgb,var(--pg-bg) 28%,transparent) 60%,
+    color-mix(in srgb,var(--pg-bg) 80%,transparent) 88%,
+    var(--pg-bg) 100%);
+}
+
+/* 标题 / 副标题 / 已收藏 */
+#sheet.is-book .sheet-meta h2{color:var(--pg-txt)}
+#sheet.is-book .sheet-meta p{color:var(--pg-sub)}
+#sheet.is-book .fav-tag,
+#sheet.is-book .fav-tag[hidden],
+html.fm-light #sheet.is-book .fav-tag,
+html.fm-light #sheet.is-book .fav-tag[hidden]{
+  color:var(--pg-on-accent);
+  background:var(--pg-accent);
+  border-color:transparent;
+}
+
+/* 操作行：下载 / 倍速 / 循环 / 收藏 / 更多 */
+#sheet.is-book .sheet-actions .icon-btn,
+html.fm-light #sheet.is-book .sheet-actions .icon-btn{color:var(--pg-sub)}
+#sheet.is-book .sheet-actions .icon-btn.on,
+#sheet.is-book .sheet-actions #shmLoop.on,
+html.fm-light #sheet.is-book .sheet-actions .icon-btn.on{color:var(--pg-accent)}
+#sheet.is-book .sheet-actions .icon-btn.on .i,
+#sheet.is-book .sheet-actions #shmLoop.on .i{filter:none}
+#sheet.is-book #shmRate.rate-chip,
+html.fm-light #sheet.is-book #shmRate.rate-chip{
+  color:var(--pg-txt);
+  background:var(--pg-low);
+  border-color:var(--pg-line);
+}
+#sheet.is-book #shmRate.rate-chip.on{
+  color:var(--pg-accent);
+  background:var(--pg-accent-soft);
+  border-color:color-mix(in srgb,var(--pg-accent) 45%,transparent);
+}
+
+/* 进度行：±15 + 细轨道 + 强调色填充 / 常显滑块 + 下方两端时间 */
+#sheet.is-book .sheet-scrub-row .skip-btn,
+html.fm-light #sheet.is-book .sheet-scrub-row .skip-btn{color:var(--pg-sub)}
+#sheet.is-book #shScrub .scrub-track{border-radius:99px;background:var(--pg-track)}
+#sheet.is-book #shScrub .scrub-buf{background:var(--pg-track)}
+#sheet.is-book #shScrub .scrub-fill{background:var(--pg-accent);box-shadow:none}
+#sheet.is-book #shScrub .scrub-fill::after{
+  background:var(--pg-accent);
+  box-shadow:0 0 0 3px var(--pg-accent-soft);
+  transform:translate(50%,-50%) scale(1);
+}
+@media (max-width:760px), (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  #sheet.is-book #shScrub .scrub-track{height:4px}
+  #sheet.is-book #shScrub .scrub-fill::after{width:10px;height:10px}
+}
+html.fm-light #sheet.is-book #shScrub .scrub-track{background:var(--pg-track) !important}
+html.fm-light #sheet.is-book #shScrub .scrub-buf{background:var(--pg-track) !important}
+html.fm-light #sheet.is-book #shScrub .scrub-fill{background:var(--pg-accent) !important}
+#sheet.is-book .sheet-scrub-row .tnum,
+html.fm-light #sheet.is-book .sheet-scrub-row .tnum{color:var(--pg-sub);font-weight:500}
+
+/* 控制行：队列 · 上一集 · 播放 · 下一集 · 定时 */
+#sheet.is-book .sheet-controls .icon-btn,
+#sheet.is-book .sheet-controls .icon-btn.sm-only,
+html.fm-light #sheet.is-book .sheet-controls .icon-btn,
+html.fm-light #sheet.is-book .sheet-controls .icon-btn.sm-only{color:var(--pg-sub)}
+#sheet.is-book .sheet-controls .icon-btn.on,
+#sheet.is-book .sheet-controls .icon-btn.sm-only.on,
+html.fm-light #sheet.is-book .sheet-controls .icon-btn.sm-only.on{color:var(--pg-accent)}
+#sheet.is-book .sheet-controls .icon-btn.on .i,
+#sheet.is-book .sheet-controls .icon-btn.sm-only.on .i{filter:none}
+#sheet.is-book #shPlay.play-btn{
+  background:var(--pg-accent);
+  color:var(--pg-on-accent);
+  box-shadow:var(--pg-play-shadow);
+}
+#sheet.is-book #shPlay.play-btn:hover{
+  background:var(--pg-accent);
+  box-shadow:var(--pg-play-shadow);
+  filter:brightness(1.04);
+}
+#sheet.is-book #shPlay.play-btn:active{transform:scale(.95)}
+#sheet.is-book #shPlay.play-btn .i{width:30px;height:30px;margin-left:2px;transform:none}
+#sheet.is-book #shPlay.play-btn.is-loading::after{
+  border-color:color-mix(in srgb,var(--pg-on-accent) 28%,transparent);
+  border-top-color:var(--pg-on-accent);
+}
+#sheet.is-book .sheet-extra .chip.on,
+html.fm-light #sheet.is-book .sheet-extra .chip.on{
+  color:var(--pg-accent);
+  background:var(--pg-accent-soft);
+  border-color:color-mix(in srgb,var(--pg-accent) 45%,transparent);
+}
+#sheet.is-book .sheet-extra .chip.on b{color:inherit}
+
+/* 底部专辑卡 */
+#sheet.is-book .sheet-album-card{
+  background:var(--pg-low);
+  border-color:color-mix(in srgb,var(--pg-line) 55%,transparent);
+  box-shadow:0 16px 34px -22px rgba(0,0,0,.38),inset 0 1px 0 color-mix(in srgb,var(--pg-txt) 5%,transparent);
+}
+html.fm-light #sheet.is-book .sheet-album-card{
+  box-shadow:0 16px 34px -22px rgba(57,46,43,.26),inset 0 1px 0 color-mix(in srgb,var(--pg-txt) 5%,transparent);
+}
+#sheet.is-book .sheet-album-card:active{background:var(--pg-cont)}
+#sheet.is-book .sheet-album-card:focus-visible{outline-color:var(--pg-accent)}
+@media (hover:hover){
+  #sheet.is-book .sheet-album-card:hover{
+    background:var(--pg-cont);
+    box-shadow:0 16px 34px -22px rgba(0,0,0,.42),inset 0 1px 0 color-mix(in srgb,var(--pg-txt) 6%,transparent);
+  }
+}
+#sheet.is-book .ac-cover{
+  background:linear-gradient(145deg,var(--pg-cont),var(--pg-high));
+  box-shadow:0 8px 18px -10px rgba(0,0,0,.55),inset 0 0 0 1px color-mix(in srgb,var(--pg-txt) 8%,transparent);
+}
+html.fm-light #sheet.is-book .ac-cover{
+  box-shadow:0 8px 18px -10px rgba(57,46,43,.22),inset 0 0 0 1px color-mix(in srgb,var(--pg-txt) 8%,transparent);
+}
+#sheet.is-book .ac-cover span{color:var(--pg-txt)}
+#sheet.is-book .ac-title{color:var(--pg-txt)}
+#sheet.is-book .ac-pill{
+  color:var(--pg-sub);
+  background:var(--pg-cont);
+  border-color:color-mix(in srgb,var(--pg-line) 55%,transparent);
+}
+#sheet.is-book .ac-fav{color:var(--pg-sub)}
+#sheet.is-book .ac-fav.on,
+html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
+#sheet.is-book .ac-fav.on .i{filter:none}
+
+/* 进度拖拽提示 */
+#sheet.is-book .scrub-tip,
+#sheet.is-xmly .scrub-tip{
+  background:var(--pg-high);
+  color:var(--pg-txt);
+  border-color:var(--pg-line);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ② 喜马拉雅全屏播放器（#sheet.is-xmly）：XMPlus 版式
+   顶栏「收起 + 正在收听」→ 标题 / 专辑（点开专辑详情）/ 主播
+   → 居中封面 → 上一集 / 后退 / 播放 / 前进 / 下一集
+   → 整宽进度 + 下方两端时间 → 底部五项（倍速 / 定时 / 顺序 / 列表 / 更多）
+   ══════════════════════════════════════════════════════════════════ */
+#sheet.is-xmly .sheet-glow,
+#sheet.is-xmly .sheet-art,
+#sheet.is-xmly .sheet-art-veil,
+#sheet.is-xmly .viz,
+#sheet.is-xmly .sheet-inner,
+#sheet.is-xmly .sheet-disc,
+#sheet.is-xmly .sheet-cover,
+#sheet.is-xmly .sheet-stage{display:none !important}
+@media (min-width:980px){
+  #sheet.is-xmly.queue-open .xp{transform:translateX(-80px);transition:transform .4s var(--ease)}
+}
+
+.xp{display:none}
+#sheet.is-xmly .xp{
+  --xp-cov:clamp(160px,min(calc(100vw - 108px),calc(100vh - 436px)),244px);
+  position:relative;z-index:2;
+  flex:1;min-height:0;width:100%;max-width:520px;margin:0 auto;
+  display:flex;flex-direction:column;
+  padding:var(--sat,0px) 0 var(--sab,0px);
+  color:var(--pg-txt);
+  font-size:14px;line-height:1.5;
+}
+@media (max-width:760px),(max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  #sheet.is-xmly .xp{max-width:none}
+}
+
+.xp-top{
+  flex:none;height:48px;
+  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;
+  padding:0 8px;
+}
+.xp-back{
+  width:44px;height:44px;display:grid;place-items:center;border-radius:50%;
+  color:var(--pg-txt);transition:background .16s;
+}
+.xp-back .i{width:24px;height:24px}
+.xp-top h1{
+  text-align:center;font-size:16px;line-height:22px;font-weight:600;
+  letter-spacing:.01em;color:var(--pg-txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+@media (hover:hover){
+  .xp-back:hover{background:var(--pg-hover)}
+}
+
+.xp-main{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px;overflow:hidden}
+
+/* 标题 / 专辑 / 主播 */
+.xp-meta{
+  width:var(--xp-cov);
+  margin:16px 0 0 calc(50% - var(--xp-cov) * .5 + 31px);
+  min-width:0;
+}
+.xp-title{
+  margin:0;font-size:24px;line-height:32px;font-weight:700;letter-spacing:-.01em;
+  color:var(--pg-txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.xp-album{
+  display:inline-flex;align-items:center;gap:2px;max-width:100%;margin-top:8px;
+  font-size:14px;line-height:22px;font-weight:400;color:var(--pg-txt);text-align:left;
+}
+.xp-album span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xp-album .i{width:15px;height:15px;flex:none;color:var(--pg-accent)}
+@media (hover:hover){
+  .xp-album:hover span{color:var(--pg-accent)}
+}
+.xp-anchor{display:flex;align-items:center;gap:9px;margin-top:14px;min-height:30px;min-width:0}
+.xp-ava{
+  width:30px;height:30px;border-radius:50%;overflow:hidden;flex:none;
+  display:grid;place-items:center;background:var(--pg-cont);border:1px solid var(--pg-line);color:var(--pg-dim);
+}
+.xp-ava img{width:100%;height:100%;object-fit:cover;display:block}
+.xp-anchor-name{
+  min-width:0;font-size:13.5px;line-height:20px;font-weight:400;color:var(--pg-txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+/* 封面 */
+.xp-cov{
+  position:relative;flex:none;width:var(--xp-cov);height:var(--xp-cov);margin:24px auto 0;
+  border-radius:22px;overflow:hidden;display:grid;place-items:center;
+  background:linear-gradient(160deg,var(--c1,#271D1B),var(--c2,#3D322F));
+  box-shadow:var(--pg-cover-shadow);
+}
+.xp-cov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.xp-cov-char{
+  position:relative;z-index:1;font-size:clamp(48px,13vw,76px);font-weight:800;letter-spacing:.04em;
+  color:var(--pg-txt);opacity:.9;
+}
+.xp-cov.has-photo .xp-cov-char{display:none}
+
+/* 控制行：上一集 · 后退 · 播放 · 前进 · 下一集 */
+.xp-ctl{flex:none;display:flex;align-items:center;justify-content:center;gap:14px;margin-top:22px}
+.xp-cbtn{
+  width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  color:var(--pg-sub);transition:background .16s,transform .12s,color .16s;
+}
+.xp-cbtn .i{width:26px;height:26px}
+.xp-cbtn.skip .i{width:24px;height:24px}
+.xp-cbtn:active{transform:scale(.94)}
+@media (hover:hover){
+  .xp-cbtn:hover{background:var(--pg-hover);color:var(--pg-txt)}
+}
+.xp-play{
+  position:relative;width:60px;height:60px;border-radius:50%;flex:none;
+  display:grid;place-items:center;
+  background:var(--pg-accent);color:var(--pg-on-accent);
+  box-shadow:var(--pg-play-shadow);
+  transition:transform .12s,filter .16s;
+}
+.xp-play .i{width:26px;height:26px;margin-left:2px}
+.xp-play:active{transform:scale(.95)}
+@media (hover:hover){
+  .xp-play:hover{filter:brightness(1.04)}
+}
+.xp-play.is-loading{pointer-events:none}
+.xp-play.is-loading .i{display:none}
+.xp-play.is-loading::after{
+  content:"";width:22px;height:22px;border-radius:50%;
+  border:2.5px solid color-mix(in srgb,var(--pg-on-accent) 28%,transparent);
+  border-top-color:var(--pg-on-accent);
+  animation:spin .9s linear infinite;
+}
+
+/* 进度条：整宽轨道 + 下方两端时间 */
+.xp-scrub-wrap{flex:none;margin-top:22px}
+.xp-scrub-wrap .scrub{width:100%}
+#xpScrub{height:18px}
+#xpScrub .scrub-track{height:3px;border-radius:2px;background:var(--pg-track)}
+#xpScrub .scrub-buf{background:var(--pg-track);border-radius:2px}
+#xpScrub .scrub-fill{background:var(--pg-accent);box-shadow:none;border-radius:2px}
+#xpScrub .scrub-fill::after{
+  width:10px;height:10px;background:var(--pg-accent);
+  box-shadow:0 0 0 3px var(--pg-accent-soft);
+  transform:translate(50%,-50%) scale(1);
+}
+.xp-times{
+  display:flex;justify-content:space-between;margin-top:10px;
+  font-size:12px;line-height:16px;font-weight:500;color:var(--pg-sub);
+  font-variant-numeric:tabular-nums;letter-spacing:.01em;
+}
+.xp-times .tnum{color:var(--pg-sub)}
+html.fm-light .xp-times .tnum{color:var(--pg-sub)}
+
+/* 底部五项：倍速 / 定时 / 顺序 / 列表 / 更多 */
+.xp-bot{
+  flex:none;margin-top:auto;
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+  padding:10px 6px 12px;
+}
+.xp-bot button{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+  min-height:56px;border-radius:12px;color:var(--pg-sub);
+  transition:background .16s,color .16s;
+}
+.xp-bot button .i{width:23px;height:23px}
+.xp-bot button em{font-style:normal;font-size:11.5px;line-height:16px;font-weight:500;letter-spacing:.01em}
+.xp-bot button.on{color:var(--pg-accent)}
+@media (hover:hover){
+  .xp-bot button:hover{background:var(--pg-hover);color:var(--pg-txt)}
+}
+@media (hover:none){
+  .xp-bot button:active{background:var(--pg-hover)}
+}
+
+/* 矮屏紧凑一点，避免底部项被挤出视口 */
+@media (max-height:640px){
+  .xp-meta{margin-top:10px}
+  .xp-cov{margin-top:14px}
+  .xp-ctl{margin-top:14px}
+  .xp-scrub-wrap{margin-top:14px}
+  .xp-bot{padding-top:4px}
+}
+@media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  #sheet.is-xmly .xp-main{overflow-y:auto}
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ③ 共用：播放队列面板与播放页内弹层（倍速 / 定时 / 更多）
+   ══════════════════════════════════════════════════════════════════ */
+#sheet.is-book .queue-panel,
+#sheet.is-xmly .queue-panel{
+  background:linear-gradient(180deg,var(--pg-low),var(--pg-bg));
+  border-color:var(--pg-line);
+  box-shadow:0 -30px 60px -30px rgba(0,0,0,.55);
+}
+html.fm-light #sheet.is-book .queue-panel,
+html.fm-light #sheet.is-xmly .queue-panel{
+  background:linear-gradient(180deg,var(--pg-low),var(--pg-bg)) !important;
+  box-shadow:0 -24px 50px -30px rgba(57,46,43,.35) !important;
+}
+#sheet.is-book .queue-panel::before,
+#sheet.is-xmly .queue-panel::before{background:color-mix(in srgb,var(--pg-txt) 28%,transparent) !important}
+#sheet.is-book .queue-head,
+#sheet.is-xmly .queue-head{border-bottom-color:var(--pg-line)}
+#sheet.is-book .queue-head strong,
+#sheet.is-xmly .queue-head strong{color:var(--pg-txt)}
+#sheet.is-book .queue-head .link-btn,
+#sheet.is-xmly .queue-head .link-btn{color:var(--pg-sub)}
+#sheet.is-book .queue-head .link-btn:hover,
+#sheet.is-xmly .queue-head .link-btn:hover{color:var(--pg-accent)}
+#sheet.is-book .queue-panel .q-item,
+#sheet.is-xmly .queue-panel .q-item{color:var(--pg-txt)}
+#sheet.is-book .queue-panel .q-item:hover,
+#sheet.is-xmly .queue-panel .q-item:hover{background:var(--pg-hover);color:var(--pg-txt)}
+#sheet.is-book .queue-panel .q-item.on,
+#sheet.is-xmly .queue-panel .q-item.on{
+  background:var(--pg-accent-soft);color:var(--pg-txt);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pg-accent) 32%,transparent);
+}
+#sheet.is-book .queue-panel .q-name,
+#sheet.is-xmly .queue-panel .q-name{color:var(--pg-txt)}
+#sheet.is-book .queue-panel .q-item.on .q-name,
+#sheet.is-xmly .queue-panel .q-item.on .q-name{color:var(--pg-accent)}
+#sheet.is-book .queue-panel .q-subline,
+#sheet.is-book .queue-panel .q-dur,
+#sheet.is-book .queue-panel .q-tail,
+#sheet.is-xmly .queue-panel .q-subline,
+#sheet.is-xmly .queue-panel .q-dur,
+#sheet.is-xmly .queue-panel .q-tail{color:var(--pg-sub)}
+#sheet.is-book .queue-panel .q-eq i,
+#sheet.is-xmly .queue-panel .q-eq i{background:var(--pg-accent)}
+#sheet.is-book .queue-panel .q-now,
+#sheet.is-xmly .queue-panel .q-now{color:var(--pg-accent)}
+#sheet.is-book .queue-panel .q-thumb,
+#sheet.is-xmly .queue-panel .q-thumb{background:var(--pg-cont);color:var(--pg-txt)}
+#sheet.is-book .queue-panel .q-thumb.has-photo,
+#sheet.is-xmly .queue-panel .q-thumb.has-photo{background:var(--pg-cont)}
+#sheet.is-book .queue-panel .q-thumb .q-char,
+#sheet.is-xmly .queue-panel .q-thumb .q-char{color:var(--pg-txt);text-shadow:none}
+#sheet.is-book .queue-panel .q-thumb.is-ico,
+#sheet.is-xmly .queue-panel .q-thumb.is-ico{background:var(--pg-accent-soft);color:var(--pg-accent)}
+
+/* 播放页内弹出菜单（append 到 body，菜单按打开时的播放页模式挂 menu-book / menu-xmly） */
+.menu-pop.menu-sheet.menu-book,
+.menu-pop.menu-sheet.menu-xmly{
+  background:var(--pg-cont);
+  border-color:var(--pg-line);
+  box-shadow:0 24px 48px -24px rgba(0,0,0,.6);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+.menu-pop.menu-sheet.menu-book .menu-item,
+.menu-pop.menu-sheet.menu-xmly .menu-item{color:var(--pg-sub)}
+.menu-pop.menu-sheet.menu-book .menu-item .i,
+.menu-pop.menu-sheet.menu-xmly .menu-item .i{color:var(--pg-sub);opacity:.85}
+.menu-pop.menu-sheet.menu-book .menu-item:hover,
+.menu-pop.menu-sheet.menu-xmly .menu-item:hover{background:var(--pg-hover);color:var(--pg-txt)}
+.menu-pop.menu-sheet.menu-book .menu-item.active,
+.menu-pop.menu-sheet.menu-xmly .menu-item.active{
+  color:var(--pg-accent);background:var(--pg-accent-soft);
+}
+.menu-pop.menu-sheet.menu-book .menu-item.active:hover,
+.menu-pop.menu-sheet.menu-xmly .menu-item.active:hover{background:var(--pg-accent-soft)}
+.menu-pop.menu-sheet.menu-book .menu-rate .menu-item:hover,
+.menu-pop.menu-sheet.menu-xmly .menu-rate .menu-item:hover{background:var(--pg-hover)}
+.menu-pop.menu-sheet.menu-book .menu-rate .menu-item.active,
+.menu-pop.menu-sheet.menu-xmly .menu-rate .menu-item.active{background:var(--pg-accent-soft)}
+.menu-pop.menu-sheet.menu-book .menu-sep,
+.menu-pop.menu-sheet.menu-xmly .menu-sep{background:var(--pg-line)}
+.menu-pop.menu-sheet.menu-book .menu-right,
+.menu-pop.menu-sheet.menu-xmly .menu-right{color:var(--pg-accent)}
+.menu-pop.menu-sheet.menu-book .menu-item.tall .menu-label,
+.menu-pop.menu-sheet.menu-xmly .menu-item.tall .menu-label{color:var(--pg-sub)}
+.menu-pop.menu-sheet.menu-book .menu-item.tall:hover .menu-label,
+.menu-pop.menu-sheet.menu-xmly .menu-item.tall:hover .menu-label{color:var(--pg-txt)}
+.menu-pop.menu-sheet.menu-book .menu-sub,
+.menu-pop.menu-sheet.menu-xmly .menu-sub{color:var(--pg-dim)}
+.menu-pop.menu-sheet.menu-book .menu-head,
+.menu-pop.menu-sheet.menu-xmly .menu-head{color:var(--pg-dim)}
+html.fm-light .menu-pop.menu-sheet.menu-book,
+html.fm-light .menu-pop.menu-sheet.menu-xmly{
+  background:var(--pg-low);
+  border-color:var(--pg-line);
+  box-shadow:0 24px 48px -24px rgba(57,46,43,.35);
+}
+
+/* 浅色主题下的播放页内菜单（安卓壳注入的 .menu-pop{background:white} 不带 !important，这里同优先级靠后） */
+html.fm-light .menu-pop.menu-sheet.menu-book .menu-item:hover,
+html.fm-light .menu-pop.menu-sheet.menu-xmly .menu-item:hover{color:var(--pg-txt)}
+html.fm-light .menu-pop.menu-sheet.menu-book .menu-item.active,
+html.fm-light .menu-pop.menu-sheet.menu-xmly .menu-item.active{color:var(--pg-accent)}
+html.fm-light .menu-pop.menu-sheet.menu-book .menu-item .i,
+html.fm-light .menu-pop.menu-sheet.menu-xmly .menu-item .i{color:var(--pg-sub)}
+html.fm-light .menu-pop.menu-sheet.menu-book .menu-item.active .i,
+html.fm-light .menu-pop.menu-sheet.menu-xmly .menu-item.active .i{color:var(--pg-accent)}

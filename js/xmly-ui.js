@@ -2434,6 +2434,7 @@
     openLogin: openLoginModal,
     openConfirm: openConfirm,
     openSheetMenu: openSheetMenu,
+    downloadTracks: downloadTracks,
     resetData: resetXmlyData,
     downloadsChanged: downloadsChanged,
     _internals: {

@@ -282,6 +282,53 @@ test('album / albumTracks：跟随专辑默认顺序计算 isAsc 与集序号', 
   assert.equal(desc.tracks[1].orderNo, 2);
 });
 
+test('album：详情接口只给 data.user / album.avatarPath 时也能拼出主播信息', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 200, title: '专辑二', nickname: '主播二', coverLarge: 'https://imagev2.xmcdn.com/c2.jpg', tracks: 1 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: { album: { albumId: 200, uid: 77, nickname: '主播二', avatarPath: 'storages/user.jpg' }, user: { uid: 77, nickname: '主播二', personDescribe: '主播简介', smallLogo: 'https://imagev2.xmcdn.com/logo.jpg' } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al = await X.album(store, { albumId: '200' }, { fetchImpl, now: NOW });
+  assert.equal(al.anchor.uid, '77');
+  assert.equal(al.anchor.nickname, '主播二');
+  assert.equal(al.anchor.avatar, 'https://imagev2.xmcdn.com/logo.jpg');
+  assert.equal(al.anchor.intro, '主播简介');
+
+  X._internals.resetState();
+  const fetchImpl2 = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 201, title: '专辑三', nickname: '主播三', coverLarge: 'https://imagev2.xmcdn.com/c3.jpg', tracks: 1 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: { album: { albumId: 201, uid: 78, nickname: '主播三', avatarPath: 'storages/user3.jpg' } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al2 = await X.album(store, { albumId: '201' }, { fetchImpl: fetchImpl2, now: NOW });
+  assert.equal(al2.anchor.uid, '78');
+  assert.equal(al2.anchor.nickname, '主播三');
+  assert.equal(al2.anchor.avatar, 'https://imagev2.xmcdn.com/storages/user3.jpg');
+
+  X._internals.resetState();
+  const fetchImpl3 = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 202, title: '专辑四', nickname: '主播四', coverLarge: 'https://imagev2.xmcdn.com/c4.jpg', tracks: 1 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: { album: { albumId: 202 } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al3 = await X.album(store, { albumId: '202' }, { fetchImpl: fetchImpl3, now: NOW });
+  assert.equal(al3.anchor, null, '详情里连 uid/昵称/头像都没有时保持 null，由前端按 fallback 处理');
+});
+
 test('url：匿名取链按音质阶梯选择、解析过期时间、拒绝非 CDN 域名、不缓存', async () => {
   X._internals.resetState();
   const store = memStore();

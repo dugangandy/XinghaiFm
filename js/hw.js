@@ -11,7 +11,11 @@ try {
     var el = null;
     try { el = document.getElementById('fmAndroidTheme'); } catch (e) {}
     var light = !!(el && el.textContent && el.textContent.trim());
-    document.documentElement.classList.toggle('fm-light', light);
+    var html = document.documentElement;
+    if (html.classList.contains('fm-light') === light) return;
+    html.classList.toggle('fm-light', light);
+    /* 通知需要跟着主题切系统栏 / 重绘的脚本（全屏播放页的系统栏明暗） */
+    try { document.dispatchEvent(new CustomEvent('fm-theme')); } catch (e) {}
   }
   function start() {
     sync();

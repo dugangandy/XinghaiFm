@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="css/radio.css?v=0">
 <link rel="stylesheet" href="css/online.css?v=0">
 <link rel="stylesheet" href="css/player-music.css?v=0">
+<link rel="stylesheet" href="css/player-book.css?v=0">
 <link rel="stylesheet" href="css/xmly.css?v=0">
 </head>
 <body>
@@ -56,6 +57,13 @@
   <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12s3.1-6 8-6c1.5 0 2.8.4 4 1"/><path d="M20 12s-3.1 6-8 6c-1.5 0-2.8-.4-4-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M4.5 19.5 19.5 4.5"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h11M4 12h11M4 17h7"/><circle cx="18" cy="16.5" r="2.6"/><path d="M20.6 16.5V9.6l-3.4 1"/></symbol>
+  <!-- 喜马拉雅播放页（XMPlus 版式）专用：描边上一集/下一集、不带数字的 ±15 箭头、倍速、定时 -->
+  <symbol id="i-prev-line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 6.6v10.8L9.4 12z"/><path d="M5.4 6v12"/></symbol>
+  <symbol id="i-next-line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.6v10.8L14.6 12z"/><path d="M18.6 6v12"/></symbol>
+  <symbol id="i-rew" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-rot-fwd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-speed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/></symbol>
   <symbol id="i-playlist" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6.8h11M4 12h16M4 17.2h13"/><path d="M18.6 4.6 22 8.4h-6.8z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-empty-box" viewBox="0 0 80 76" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 33h34L42 62H8z"/><path d="M51 33h13L57 62H42z"/><path d="M17 33 29 21h35L51 33z"/><path d="M17 33 6 23l12-10 11 8"/><path d="M64 33l10-10-12-10-11 10"/><g stroke="var(--rs-accent,#e5484d)"><path d="M37 10v15"/><circle cx="33.4" cy="25.6" r="3.6"/><path d="M37 10l8-2.4v6"/></g><path d="M62 15.5v3M60.5 17h3M9 41v3M7.5 42.5h3" opacity=".65"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14.5 6-6 6 6"/></symbol>
@@ -572,6 +580,50 @@
       </div>
     </div>
 
+  </div>
+
+  <!-- 喜马拉雅全屏播放器（XMPlus 版式）：仅 #sheet.is-xmly 显示，样式见 css/player-book.css -->
+  <div class="xp" id="xpRoot">
+    <header class="xp-top">
+      <button type="button" class="xp-back" id="xpCollapse" title="收起 (Esc)" aria-label="收起"><svg class="i"><use href="#i-down"/></svg></button>
+      <h1>正在收听</h1>
+      <span></span>
+    </header>
+    <main class="xp-main">
+      <div class="xp-meta">
+        <h2 class="xp-title" id="xpTitle">—</h2>
+        <button type="button" class="xp-album" id="xpAlbum" aria-label="查看专辑详情"><span id="xpAlbumText">—</span><svg class="i"><use href="#i-chevron"/></svg></button>
+        <div class="xp-anchor">
+          <span class="xp-ava"><img id="xpAvaImg" alt="" src="assets/xmly/avatar-default.svg"></span>
+          <span class="xp-anchor-name" id="xpAnchorName">—</span>
+        </div>
+      </div>
+      <div class="xp-cov" id="xpCov">
+        <img id="xpCovImg" alt="" hidden>
+        <span class="xp-cov-char" id="xpCovChar"></span>
+      </div>
+      <div class="xp-ctl">
+        <button type="button" class="xp-cbtn" id="xpPrev" title="上一集" aria-label="上一集"><svg class="i"><use href="#i-prev-line"/></svg></button>
+        <button type="button" class="xp-cbtn skip" id="xpBack" title="后退 15 秒" aria-label="后退 15 秒"><svg class="i"><use href="#i-rew"/></svg></button>
+        <button type="button" class="xp-play" id="xpPlay" title="播放 / 暂停" aria-label="播放 / 暂停"><svg class="i"><use href="#i-play"/></svg></button>
+        <button type="button" class="xp-cbtn skip" id="xpFwd" title="前进 15 秒" aria-label="前进 15 秒"><svg class="i"><use href="#i-rot-fwd"/></svg></button>
+        <button type="button" class="xp-cbtn" id="xpNext" title="下一集" aria-label="下一集"><svg class="i"><use href="#i-next-line"/></svg></button>
+      </div>
+      <div class="xp-scrub-wrap">
+        <div class="scrub mp-scrub" id="xpScrub" role="slider" aria-label="播放进度" tabindex="0">
+          <div class="scrub-track"><div class="scrub-buf"></div><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>
+          <div class="scrub-tip" id="xpTip">0:00</div>
+        </div>
+        <div class="xp-times"><span class="tnum" id="xpCur">0:00</span><span class="tnum" id="xpDur">0:00</span></div>
+      </div>
+      <nav class="xp-bot" aria-label="播放操作">
+        <button type="button" id="xpRate" title="倍速"><svg class="i"><use href="#i-speed"/></svg><em>倍速</em></button>
+        <button type="button" id="xpSleep" title="定时关闭"><svg class="i"><use href="#i-timer"/></svg><em>定时</em></button>
+        <button type="button" id="xpLoop" title="播放模式"><svg class="i"><use href="#i-repeat"/></svg><em>循环</em></button>
+        <button type="button" id="xpQueue" title="播放队列"><svg class="i"><use href="#i-list"/></svg><em>列表</em></button>
+        <button type="button" id="xpMore" title="更多"><svg class="i"><use href="#i-more"/></svg><em>更多</em></button>
+      </nav>
+    </main>
   </div>
 
   <div class="queue-panel" id="queuePanel" hidden>
