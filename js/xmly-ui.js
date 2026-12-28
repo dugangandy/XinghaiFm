@@ -1179,7 +1179,6 @@
 
   /* ── 频道头部 ── */
   const XA_AVATAR_FALLBACK = 'assets/xmly/avatar-default.svg';
-  const XA_BRAND_LOGO = 'assets/xmly/logo.svg';
   /* 已登录且有头像时用用户头像（status 缺头像则回落资料页）；未登录 / 头像缺失时统一用兜底图 */
   function avatarSrcOf(st, profile) {
     if (!st || !st.loggedIn) return XA_AVATAR_FALLBACK;
@@ -1191,13 +1190,14 @@
     const page = pageOf(sub || []);
     const tabs = [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
     const avatarSrc = avatarSrcOf(S.status, S.me && S.me.profile);
+    /* 本地右上角直接复用首页动态品牌标记（.eq-mark 五根声波柱 + 星点） */
     const tabHtml = tabs.map(function (t) {
       const on = mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page);
       return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="tab" data-to="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
     const rightIcon = mode === 'online'
       ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的"><img src="' + esc(avatarSrc) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '"></button>'
-      : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><img src="' + XA_BRAND_LOGO + '" alt=""></span>';
+      : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><span class="brand-mark eq-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span></span>';
     const wrapOpen = '<div class="xa-view xa-view-embed">';
     return wrapOpen + '<div class="xa-head">' +
       /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 本地有声书 */
@@ -2435,7 +2435,7 @@
     _internals: {
       S: S, getStatus: getStatus, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
-      avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK, brandLogo: XA_BRAND_LOGO,
+      avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK,
       continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
       loadRanking: loadRanking, ensureRankPage: ensureRankPage, viewRank: viewRank,
       rankDefaults: rankDefaults, rankExpect: rankExpect, rankHasCurrent: rankHasCurrent,

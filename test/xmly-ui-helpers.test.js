@@ -139,8 +139,11 @@ test('channelHead：一级切换参考广播频道（喜马拉雅 / 本地有声
   assert.ok(local.indexOf('data-xa="open-search"') >= 0, '本地也共用同一颗搜索按钮');
   assert.ok(local.indexOf('xa-logo') >= 0, '本地右上角显示品牌 logo');
   assert.ok(local.indexOf('role="img" aria-label="星海 FM"') >= 0, 'logo 有可访问名称');
-  assert.ok(local.indexOf('assets/xmly/logo.svg') >= 0);
+  assert.ok(local.indexOf('brand-mark eq-mark') >= 0, '本地右上角复用首页动态品牌标记');
+  assert.ok(local.indexOf('<span class="xa-logo"') >= 0);
+  assert.strictEqual(local.indexOf('assets/xmly/logo.svg'), -1, '不再用静态 logo.svg');
   assert.strictEqual(local.indexOf('class="xa-seg"'), -1);
+  assert.ok(on.indexOf('xa-logo') === -1, '在线视图右上角是头像不是 logo');
 });
 
 test('avatarSrcOf：已登录用头像（status 缺失时回落资料页），未登录或头像缺失用兜底图', function () {
@@ -198,11 +201,23 @@ test('频道头部布局：搜索与头像/logo 右对齐同排，不换行，�
   assert.ok(CSS.indexOf('.xa-head > .xa-seg{display:none}') >= 0);
 });
 
-test('头像与品牌资源：svg 文件存在且引用路径正确', function () {
+test('头像资源：兜底头像 svg 文件存在且引用路径正确', function () {
   const U = load()._internals;
-  [U.avatarFallback, U.brandLogo].forEach(function (rel) {
+  [U.avatarFallback].forEach(function (rel) {
     assert.ok(fs.existsSync(path.join(ROOT, rel)), rel + ' 应存在');
   });
+});
+
+test('频道头像样式：头部头像与「我的」头像都是 1:1 圆形并 cover 裁切，不出现长方形/加垫', function () {
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  const ava = (CSS.match(/\.xa-ava\{([^}]*)\}/) || [])[1] || '';
+  assert.ok(/width:32px;height:32px/.test(ava), '头部头像 32×32');
+  assert.ok(/border-radius:50%/.test(ava), '头部头像圆形');
+  assert.ok(/padding:0/.test(ava), '按钮默认 padding 清零，避免挤成长方形');
+  assert.ok(/\.xa-ava img\{[^}]*width:100%;height:100%;object-fit:cover/.test(CSS), '头部头像图 cover 裁切');
+  assert.ok(/\.xa-ava img\{[^}]*display:block/.test(CSS), '图片按块级撑满');
+  assert.ok(/\.xa-ava\.lg\{width:44px;height:44px/.test(CSS), '我的页头像同为圆形同款');
+  assert.ok(/\.xa-logo \.eq-mark\{font-size:22px\}/.test(CSS), '本地动态 logo 字号收敛到头像等比尺寸');
 });
 
 test('头像加载失败：捕获 error 后退回兜底图，且不会死循环', function () {

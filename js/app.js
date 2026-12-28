@@ -124,16 +124,14 @@
   const EQ_PERIOD_MS = 1900;
   const EQ_STEP_MS = 100;
   const EQ_DELAY_MS = [0, 160, 320, 480, 640];   /* 五根柱子依次起跳 */
-  let eqBars = null;
   let eqTimer = 0;
   let eqT0 = 0;
 
   function stepEq() {
-    if (!eqBars) {
-      /* 侧栏品牌 mark + 开屏大 logo 都一起跳 */
-      eqBars = document.querySelectorAll('.brand-mark.eq-mark span, .rc-logo.eq-mark span');
-      if (!eqBars.length) return;
-    }
+    /* 每次现查：侧栏品牌 mark、开屏大 logo 和有声书本地页头部的动态 logo 都一起跳；
+       页面重绘后旧节点已被替换，不能缓存节点列表 */
+    const eqBars = document.querySelectorAll('.brand-mark.eq-mark span, .rc-logo.eq-mark span');
+    if (!eqBars.length) return;
     const now = Date.now();
     for (let i = 0; i < eqBars.length; i++) {
       /* 每个标记 5 根柱子：按组取延迟，多处方标按同一节拍起跳 */
