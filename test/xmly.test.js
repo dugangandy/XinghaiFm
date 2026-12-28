@@ -42,25 +42,118 @@ function makeFetch(handler) {
 }
 const NOW = () => 1700000000000;
 
-test('categories：过滤隐藏/子分类并去重，结果缓存', async () => {
+test('categories：PC 分组接口解析分组/子分类、封面归一化 imagev2、组内去重与跨组同 metaId 保留、缓存', async () => {
   X._internals.resetState();
   const store = memStore();
   const fetchImpl = makeFetch(() => jsonRes({
     ret: 200,
-    data: { categories: [
-      { id: 1, title: '有声书', parentId: 0, isDisplay: true },
-      { id: 1, title: '重复', parentId: 0 },
-      { id: 2, title: '隐藏', parentId: 0, isDisplay: false },
-      { id: 3, title: '子类', parentId: 1 },
-      { id: 4, title: ' 相声评书 ', parentId: '0' }
+    data: { groups: [
+      { id: 9, name: '相声小品', position: 3, channels: [
+        { channelId: 39, relationMetadataValueId: 10215, channelName: ' 对口相声 ', coverPath: 'http://aod.cos.tx.xmcdn.com/storages/a/b.png' },
+        { channelId: 39, relationMetadataValueId: 10215, channelName: '重复', coverPath: '' },
+        { channelId: 38, relationMetadataValueId: 3020, channelName: '单口相声', coverPath: '//fdfs.xmcdn.com/storages/c/d.jpg' },
+        { channelId: 0, relationMetadataValueId: 7, channelName: '无效', coverPath: '' }
+      ] },
+      { id: 7, name: '小说', position: 1, channels: [
+        { channelId: 10, relationMetadataValueId: 11067, channelName: '红楼梦', coverPath: '' }
+      ] },
+      { id: 18, name: '国学', position: 4, channels: [
+        /* 红楼梦 metaId 11067 同时出现在 小说 与 国学，两个分组都要保留 */
+        { channelId: 11, relationMetadataValueId: 11067, channelName: '红楼梦', coverPath: '' },
+        { channelId: 12, relationMetadataValueId: 10109, channelName: '百家讲坛', coverPath: '' }
+      ] },
+      { id: 16, name: '历史', position: 5, channels: [
+        { channelId: 13, relationMetadataValueId: 10109, channelName: '百家讲坛', coverPath: '' }
+      ] },
+      { id: 7, name: '重复分组', position: 9 },
+      { id: 8, name: '', position: 2 },
+      { id: 10, name: '娱乐', position: 2, channels: [] }
     ] }
   }));
   const a = await X.categories(store, { fetchImpl, now: NOW });
-  assert.deepEqual(a, [{ id: 1, title: '有声书' }, { id: 4, title: '相声评书' }]);
+  assert.equal(a.length, 5);
+  assert.deepEqual(a.map(function (g) { return g.id; }), [7, 10, 9, 18, 16], '按 position 排序');
+  assert.deepEqual(a[2], { id: 9, title: '相声小品', channels: [
+    { id: 39, metaId: 10215, title: '对口相声', cover: 'https://imagev2.xmcdn.com/storages/a/b.png' },
+    { id: 38, metaId: 3020, title: '单口相声', cover: 'https://imagev2.xmcdn.com/storages/c/d.jpg' }
+  ] }, '组内重复 metaId 仍去重');
+  assert.deepEqual(a[0].channels.map(function (c) { return c.metaId; }), [11067], '小说保留红楼梦');
+  assert.deepEqual(a[3].channels.map(function (c) { return c.metaId; }), [11067, 10109], '国学保留红楼梦与百家讲坛');
+  assert.deepEqual(a[4].channels.map(function (c) { return c.metaId; }), [10109], '历史也保留百家讲坛');
+  const u = new URL(fetchImpl.calls[0].url);
+  assert.equal(u.origin + u.pathname, 'https://pc.ximalaya.com/simple-revision-for-pc/metadata/v2/group/all');
+  assert.equal(u.searchParams.get('includeChannels'), 'true');
+  assert.equal(fetchImpl.calls[0].headers['Cookie'], undefined, 'PC 只读接口不带登录态');
   const b = await X.categories(store, { fetchImpl, now: NOW });
   assert.deepEqual(b, a);
-  assert.equal(fetchImpl.calls.length, 1);
-  assert.equal(fetchImpl.calls[0].headers['Cookie'], undefined);
+  assert.equal(fetchImpl.calls.length, 1, '命中缓存');
+});
+
+test('catalogue：PC 分类专辑（分组精选 / 子分类二选一）、封面归一化、分页与参数校验', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 200,
+    data: {
+      pageNum: 1, pageSize: 2, total: 5,
+      albums: [
+        { albumId: 11, albumTitle: '书一', albumUserNickName: '主播甲', albumCoverPath: 'storages/a/b.jpg', albumTrackCount: 12, albumPlayCount: 3456, isPaid: false, isFinished: 2 },
+        { albumId: 12, albumTitle: '书二', albumUserNickName: '主播乙', albumCoverPath: 'group1/M00/x.jpg', albumTrackCount: '8', albumPlayCount: 10, isPaid: true },
+        { albumId: 11, albumTitle: '重复', albumUserNickName: '主播甲' },
+        { albumId: 13, albumTitle: '已删', isDeleted: true }
+      ]
+    }
+  }));
+  const r = await X.catalogue(store, { groupId: 9, sort: 2, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 5);
+  assert.equal(r.hasMore, true);
+  assert.equal(r.albums.length, 2);
+  assert.equal(r.albums[0].cover, 'https://imagev2.xmcdn.com/storages/a/b.jpg');
+  assert.equal(r.albums[1].cover, 'https://imagev2.xmcdn.com/group1/M00/x.jpg');
+  assert.equal(r.albums[0].artist, '主播甲');
+  assert.equal(r.albums[0].total, 12);
+  assert.equal(r.albums[0].finished, true);
+  assert.equal(r.albums[1].isPaid, true);
+  let u = new URL(fetchImpl.calls[0].url);
+  assert.equal(u.origin + u.pathname, 'https://pc.ximalaya.com/simple-revision-for-pc/metadata/v2/channel/albums');
+  assert.equal(u.searchParams.get('groupId'), '9');
+  assert.equal(u.searchParams.get('metadataValueId'), null);
+  assert.equal(u.searchParams.get('sort'), '2');
+  assert.equal(u.searchParams.get('pageNum'), '1');
+  assert.equal(u.searchParams.get('pageSize'), '2');
+
+  /* 子分类：只传 metadataValueId，不能连同 groupId 一起传（服务端会忽略过滤） */
+  const s = await X.catalogue(store, { metaId: 10215, groupId: 9, sort: 1, page: 2, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(s.page, 2);
+  assert.equal(s.hasMore, true, 'mock 未回传 pageSize，按请求的 pageSize=2 计算 total 5 > 2*2');
+  u = new URL(fetchImpl.calls[1].url);
+  assert.equal(u.searchParams.get('metadataValueId'), '10215');
+  assert.equal(u.searchParams.get('groupId'), null, '子分类不传 groupId');
+  assert.equal(u.searchParams.get('pageNum'), '2');
+
+  /* 分组与子分类缓存键隔离 */
+  const n = fetchImpl.calls.length;
+  await X.catalogue(store, { groupId: 9, sort: 1, page: 2, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(fetchImpl.calls.length, n + 1);
+  await X.catalogue(store, { metaId: 10215, sort: 1, page: 2, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(fetchImpl.calls.length, n + 1, '子分类缓存命中');
+
+  await assert.rejects(X.catalogue(store, { groupId: 9, sort: 9 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_sort');
+  await assert.rejects(X.catalogue(store, { groupId: 9, page: 0 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
+  await assert.rejects(X.catalogue(store, { sort: 1 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_id');
+
+  /* HTTP 兼容：?groupId=&categoryId=9 时 qp('groupId') 给空串，空串/0 不能挡住 categoryId 回退 */
+  const n2 = fetchImpl.calls.length;
+  const viaCat = await X.catalogue(store, { groupId: '', metaId: '', categoryId: 9, sort: 1, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(viaCat.total, 5);
+  u = new URL(fetchImpl.calls[n2].url);
+  assert.equal(u.searchParams.get('groupId'), '9');
+  assert.equal(u.searchParams.get('metadataValueId'), null);
+  const viaMeta = await X.catalogue(store, { groupId: '', metaId: '', metadataValueId: 10215, sort: 1, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(viaMeta.total, 5);
+  u = new URL(fetchImpl.calls[n2 + 1].url);
+  assert.equal(u.searchParams.get('metadataValueId'), '10215');
+  assert.equal(u.searchParams.get('groupId'), null);
 });
 
 test('home：pageId 隔离缓存、tabId 透传、pageTab 默认选首个 tab、非法参数拒绝', async () => {
@@ -141,38 +234,6 @@ test('home：pageId 隔离缓存、tabId 透传、pageTab 默认选首个 tab、
 
   await assert.rejects(X.home(store, { pageId: 'abc', fetchImpl, now: NOW }), (e) => e.code === 'invalid_page' && e.status === 400);
   await assert.rejects(X.home(store, { pageId: 2, tabId: -1, fetchImpl, now: NOW }), (e) => e.code === 'invalid_page' && e.status === 400);
-});
-
-test('catalogue：封面相对路径补 imagev2 域名、分页 hasMore、sort/page 校验', async () => {
-  X._internals.resetState();
-  const store = memStore();
-  const fetchImpl = makeFetch(() => jsonRes({
-    ret: 200,
-    data: {
-      pageNum: 1, pageSize: 2, total: 5,
-      albums: [
-        { albumId: 11, albumTitle: '书一', albumUserNickName: '主播甲', albumCoverPath: 'storages/a/b.jpg', albumTrackCount: 12, albumPlayCount: 3456, isPaid: false, isFinished: 2 },
-        { albumId: 12, albumTitle: '书二', albumUserNickName: '主播乙', albumCoverPath: 'group1/M00/x.jpg', albumTrackCount: '8', albumPlayCount: 10, isPaid: true },
-        { albumId: 11, albumTitle: '重复', albumUserNickName: '主播甲' },
-        { albumId: 13, albumTitle: '已删', isDeleted: true }
-      ]
-    }
-  }));
-  const r = await X.catalogue(store, { categoryId: 7, sort: 2, page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
-  assert.equal(r.total, 5);
-  assert.equal(r.hasMore, true);
-  assert.equal(r.albums.length, 2);
-  assert.equal(r.albums[0].cover, 'https://imagev2.xmcdn.com/storages/a/b.jpg');
-  assert.equal(r.albums[1].cover, 'https://imagev2.xmcdn.com/group1/M00/x.jpg');
-  assert.equal(r.albums[0].artist, '主播甲');
-  assert.equal(r.albums[0].total, 12);
-  assert.equal(r.albums[0].finished, true);
-  assert.equal(r.albums[1].isPaid, true);
-  const u = new URL(fetchImpl.calls[0].url);
-  assert.equal(u.searchParams.get('categoryId'), '7');
-  assert.equal(u.searchParams.get('sort'), '2');
-  await assert.rejects(X.catalogue(store, { sort: 9 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_sort');
-  await assert.rejects(X.catalogue(store, { page: 0 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
 });
 
 test('album / albumTracks：跟随专辑默认顺序计算 isAsc 与集序号', async () => {

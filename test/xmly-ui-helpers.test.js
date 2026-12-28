@@ -419,3 +419,91 @@ test('听时：查询与领取并发不残留 loading、uncertain 标记、非�
   assert.strictEqual(Ue.S.quotaErr, '');
   assert.ok(Ue.S.me.err.indexOf('登录已失效') >= 0);
 });
+
+test('分类页：子分类标签（精选带星芒）与分组渲染使用新接口字段', function () {
+  const SRC2 = fs.readFileSync(path.join(ROOT, 'js/xmly-ui.js'), 'utf8');
+  assert.ok(SRC2.indexOf('data-xa="cat-sub"') >= 0, '子分类标签事件');
+  assert.ok(SRC2.indexOf('data-xa="cat"') >= 0, '分组页签事件');
+  assert.ok(SRC2.indexOf('i-sparkle') >= 0, '精选标签带星芒图标');
+  assert.ok(SRC2.indexOf("'综合'") >= 0 && SRC2.indexOf("'最多播放'") >= 0, '排序文案与 XMPlus 对齐');
+  assert.ok(SRC2.indexOf('xa-subchips') >= 0 && SRC2.indexOf('xa-ctabs') >= 0, '新分类样式类');
+  const ICON = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(ICON.indexOf('<symbol id="i-sparkle"') >= 0, '图标精灵包含星芒');
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(CSS.indexOf('.xa-subchips') >= 0 && CSS.indexOf('.xa-ctabs') >= 0);
+});
+
+test('分类页：子分类选中态按 metaId 判断，未知 metaId 不高亮精选', function () {
+  const UI = load();
+  const U = UI._internals;
+  const g = { id: 9, title: '相声小品', channels: [
+    { id: 39, metaId: 10215, title: '对口相声', cover: '' },
+    { id: 38, metaId: 3020, title: '单口相声', cover: '' }
+  ] };
+  U.S.cats = [g];
+  U.S.catId = '9'; U.S.catLoading = false; U.S.catErr = ''; U.S.catAlbums = [];
+
+  U.S.catMeta = '';
+  let html = U.viewCat(['cat', '9']);
+  assert.ok(html.indexOf('xa-chip xa-chip-feat on" data-xa="cat-sub" data-id=""') >= 0, '精选为空时选中');
+  assert.ok(html.indexOf('class="xa-chip on" data-xa="cat-sub" data-id="10215"') < 0);
+
+  U.S.catMeta = '10215';
+  html = U.viewCat(['cat', '9', '10215']);
+  assert.ok(html.indexOf('xa-chip xa-chip-feat" data-xa="cat-sub" data-id=""') >= 0, '子分类选中时精选不高亮');
+  assert.ok(html.indexOf('class="xa-chip on" data-xa="cat-sub" data-id="10215"') >= 0, '对应子分类高亮');
+  assert.ok(html.indexOf('相声小品 · 对口相声') >= 0, '标题行拼接分组与子分类');
+
+  U.S.catMeta = '99999';
+  html = U.viewCat(['cat', '9', '99999']);
+  assert.ok(html.indexOf('xa-chip xa-chip-feat" data-xa="cat-sub" data-id=""') >= 0, '未知 metaId 时精选不高亮');
+  assert.ok(html.indexOf('class="xa-chip on"') < 0, '未知 metaId 无任何子分类高亮');
+});
+
+test('分类页：刷新同时重取分类，列表已有的失败改用 toast 提示', async function () {
+  const toasts = [];
+  const calls = [];
+  let catResolve;
+  const UI = load({
+    ui: { toast: function (m, t) { toasts.push({ m: m, t: t }); } },
+    xmly: {
+      categories: function (p) { calls.push({ api: 'categories', p: p }); return new Promise(function (r) { catResolve = r; }); },
+      catalogue: function (p) { calls.push({ api: 'catalogue', p: p }); return Promise.resolve({ albums: [{ id: '1', title: '书', artist: '主播' }], total: 1, hasMore: false }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.cats = [{ id: 9, title: '相声小品', channels: [{ id: 39, metaId: 10215, title: '对口相声', cover: '' }] }];
+  U.S.catId = '9'; U.S.catMeta = ''; U.S.catSort = 1; U.S.catErr = ''; U.S.catLoading = false;
+  U.S.catAlbums = []; U.S.catTotal = 0; U.S.catHasMore = false; U.S.catPage = 1;
+
+  const p = U.refreshCats();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].api, 'categories');
+  assert.strictEqual(calls[0].p.refresh, true, '刷新要绕过分类缓存');
+  assert.strictEqual(U.S.catLoading, true);
+  catResolve([{ id: 9, title: '相声小品', channels: [{ id: 39, metaId: 10215, title: '对口相声', cover: '' }] }]);
+  await p;
+  await new Promise(function (r) { setTimeout(r, 0); });
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[1].api, 'catalogue');
+  assert.strictEqual(calls[1].p.refresh, true, '分类刷新后专辑也要重取');
+  assert.strictEqual(calls[1].p.groupId, '9');
+  assert.strictEqual(U.S.catAlbums.length, 1);
+  assert.strictEqual(U.S.catLoading, false);
+
+  /* 已有列表时刷新失败：不能把错误页写进 catErr（视图会忽略），改用 toast */
+  const Uf = load({
+    ui: { toast: function (m, t) { toasts.push({ m: m, t: t }); } },
+    xmly: {
+      categories: function () { return Promise.reject(new Error('网络异常')); },
+      catalogue: function () { return Promise.resolve({ albums: [], total: 0, hasMore: false }); }
+    }
+  })._internals;
+  Uf.S.cats = [{ id: 9, title: '相声小品', channels: [] }];
+  Uf.S.catId = '9'; Uf.S.catAlbums = [{ id: '1', title: '书' }]; Uf.S.catLoading = false; Uf.S.catErr = '';
+  await Uf.refreshCats();
+  assert.strictEqual(Uf.S.catErr, '', '有列表时不落 catErr');
+  assert.strictEqual(Uf.S.catLoading, false);
+  assert.ok(toasts.length >= 1 && toasts[toasts.length - 1].t === 'warn', '刷新失败给 toast 提示');
+});
+

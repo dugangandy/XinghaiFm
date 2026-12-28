@@ -1114,7 +1114,7 @@ function bindIpc() {
         case 'claim': data = await XMLY.claim(store, ropts); break;
         case 'home': data = await XMLY.home(store, Object.assign({}, ropts, P.pageId ? { pageId: Number(P.pageId) } : null, P.tabId ? { tabId: Number(P.tabId) } : null)); break;
         case 'categories': data = await XMLY.categories(store, ropts); break;
-        case 'catalogue': data = await XMLY.catalogue(store, { categoryId: P.categoryId, sort: P.sort, page: P.page, pageSize: P.pageSize }, ropts); break;
+        case 'catalogue': data = await XMLY.catalogue(store, { groupId: P.groupId, metaId: P.metaId, categoryId: P.categoryId, sort: P.sort, page: P.page, pageSize: P.pageSize }, ropts); break;
         case 'ranking': data = await XMLY.ranking(store, { categoryId: P.categoryId }, ropts); break;
         case 'search': data = await XMLY.search(store, { q: P.q || P.kw, kind: P.kind || P.type, page: P.page, pageSize: P.pageSize }, ropts); break;
         case 'hotwords': data = await XMLY.hotwords(store, ropts); break;

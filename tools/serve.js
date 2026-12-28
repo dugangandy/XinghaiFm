@@ -2873,7 +2873,8 @@ async function handleRequest(req, res) {
       if (sub === 'categories') return json(res, await XMLY.categories(xstore, xopts));
       if (sub === 'catalogue') {
         return json(res, await XMLY.catalogue(xstore, {
-          categoryId: qp('categoryId'), sort: qp('sort', 1), page: qp('page', 1), pageSize: qp('pageSize', 20)
+          groupId: qp('groupId'), metaId: qp('metaId'), categoryId: qp('categoryId'),
+          sort: qp('sort', 1), page: qp('page', 1), pageSize: qp('pageSize', 20)
         }, xopts));
       }
       if (sub === 'ranking') return json(res, await XMLY.ranking(xstore, { categoryId: qp('categoryId', 0) }, xopts));

@@ -1029,44 +1029,85 @@ async function home(store, opts) {
   return { channels: channels, pageId: page.pageId, tabId: page.tabId, tabs: page.tabs, sections: page.sections };
 }
 
+/* PC 端分类封面（aod.cos.tx.xmcdn.com 等）带防盗链，统一改为 imagev2.xmcdn.com + 路径 */
+function pcCoverOf(pathVal) {
+  const s = text(pathVal).trim();
+  if (!s || s.length > 16384 || /[\x00-\x20]/.test(s)) return '';
+  if (s.startsWith('//')) return pcCoverOf('https:' + s);
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      if (/^([a-z0-9-]+\.)*xmcdn\.com$/i.test(u.hostname)) return 'https://imagev2.xmcdn.com' + u.pathname;
+      return '';
+    } catch (e) { return ''; }
+  }
+  return 'https://imagev2.xmcdn.com/' + s.replace(/^\/+/, '');
+}
+
+/* 分类：一级分组 → 子分类（与 XMPlus XmlyDiscovery 的 categoryGroups/categoryChannels 同源） */
 async function categories(store, opts) {
   const o = opts || {};
   const env = envOf(o);
-  return cached(env, 'categories', 'v1', TTL.category, !!o.skipCache, async function () {
-    const res = await request(store, 'GET', 'search', '/revision/category/v2/allCategory', { account: false }, o);
-    const rows = (res.data && Array.isArray(res.data.categories)) ? res.data.categories : [];
-    const out = [];
-    const seen = {};
-    rows.forEach(function (r) {
-      if (!r || typeof r !== 'object') return;
-      if (r.isDisplay === false) return;
-      if (toInt(r.parentId) !== 0) return;
-      const id = nonNeg(r.id);
-      const title = text(r.title != null ? r.title : r.name).trim();
-      if (!id || !title || seen[id]) return;
-      seen[id] = 1;
-      out.push({ id: id, title: title });
+  return cached(env, 'categories', 'pc:v2', TTL.category, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'pc', '/simple-revision-for-pc/metadata/v2/group/all', {
+      query: { includeChannels: true },
+      account: false
+    }, o);
+    const raw = (res.data && Array.isArray(res.data.groups)) ? res.data.groups : [];
+    const groups = [];
+    const seenGroup = {};
+    raw.forEach(function (g) {
+      if (!g || typeof g !== 'object') return;
+      const id = nonNeg(g.id);
+      const title = text(g.name != null ? g.name : g.title).trim();
+      if (!id || !title || seenGroup[id]) return;
+      seenGroup[id] = 1;
+      const channels = [];
+      /* 子分类只在分组内去重：同一个 relationMetadataValueId 会合法出现在多个分组
+         （如 红楼梦 同时属于 国学 与 人文），跨分组去重会误删真实子分类 */
+      const seenChannel = {};
+      (Array.isArray(g.channels) ? g.channels : []).forEach(function (c) {
+        if (!c || typeof c !== 'object') return;
+        const channelId = nonNeg(c.channelId);
+        const metaId = nonNeg(c.relationMetadataValueId);
+        const name = text(c.channelName != null ? c.channelName : c.name).trim();
+        if (!channelId || !metaId || !name || seenChannel[metaId]) return;
+        seenChannel[metaId] = 1;
+        channels.push({ id: channelId, metaId: metaId, title: name, cover: pcCoverOf(c.coverPath) });
+      });
+      groups.push({ id: id, title: title, position: toInt(g.position), channels: channels });
     });
-    if (!out.length) throw makeErr('invalid_response', '分类暂时不可用，请稍后重试', 502);
-    return out;
+    if (!groups.length) throw makeErr('invalid_response', '分类暂时不可用，请稍后重试', 502);
+    groups.sort(function (a, b) {
+      if (a.position !== b.position) return a.position - b.position;
+      return a.id - b.id;
+    });
+    return groups.map(function (g) { return { id: g.id, title: g.title, channels: g.channels }; });
   });
 }
 
+/* 分类专辑：精选（只传 groupId）或子分类（只传 metadataValueId，不能同时带 groupId，否则服务端忽略过滤） */
 async function catalogue(store, params, opts) {
   const o = opts || {};
   const env = envOf(o);
   const p = params || {};
-  const categoryId = nonNeg(p.categoryId);
+  /* 空串/0 视为未传：HTTP ?groupId=&categoryId=9 时 qp('groupId') 返回 ''，不能挡住 categoryId 回退 */
+  const groupId = nonNeg(p.groupId) || nonNeg(p.categoryId);
+  const metaId = nonNeg(p.metaId) || nonNeg(p.metadataValueId);
   const sort = p.sort == null || p.sort === '' ? 1 : toInt(p.sort);
   if ([1, 2, 3].indexOf(sort) < 0) throw makeErr('invalid_sort', '排序方式无效', 400);
   const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
   let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
   if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
   if (pageSize < 1 || pageSize > 60) pageSize = Math.min(60, Math.max(1, pageSize || 20));
-  const key = [categoryId, sort, page, pageSize].join(':');
+  if (!groupId && !metaId) throw makeErr('invalid_id', '分类 ID 必须是正整数', 400);
+  const key = [metaId ? 'm' : 'g', metaId || groupId, sort, page, pageSize].join(':');
   return cached(env, 'catalogue', key, 5 * 60 * 1000, !!o.skipCache, async function () {
-    const res = await request(store, 'GET', 'search', '/revision/category/v2/albums', {
-      query: { categoryId: categoryId || '', pageNum: page, pageSize: pageSize, sort: sort },
+    const query = { pageNum: page, pageSize: pageSize, sort: sort };
+    if (metaId) query.metadataValueId = metaId;
+    else query.groupId = groupId;
+    const res = await request(store, 'GET', 'pc', '/simple-revision-for-pc/metadata/v2/channel/albums', {
+      query: query,
       account: false
     }, o);
     const data = res.data || {};

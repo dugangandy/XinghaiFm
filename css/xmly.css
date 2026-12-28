@@ -159,17 +159,32 @@
 .xa-rank{width:24px;flex:none;text-align:center;font-size:14px;font-weight:600;color:var(--xa-dim);font-variant-numeric:tabular-nums}
 .xa-rank.top{color:var(--xa-accent);font-size:19px}
 
-/* 分类 / 榜单页签 */
-.xa-tabs{display:flex;gap:20px;height:40px;align-items:center;overflow-x:auto;border-bottom:1px solid var(--xa-line);margin-top:4px;scrollbar-width:none}
-.xa-tabs::-webkit-scrollbar{display:none}
-.xa-tabs button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap;flex:none}
-.xa-tabs button.on{color:var(--xa-txt);font-weight:600}
-.xa-tabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:1px;background:var(--xa-accent)}
+/* 分类 / 榜单页签（.xa-ctabs 为有声书分类的一级分组页签，与 .xa-tabs 共用样式） */
+.xa-tabs,.xa-ctabs{display:flex;gap:20px;height:40px;align-items:center;overflow-x:auto;border-bottom:1px solid var(--xa-line);margin-top:4px;scrollbar-width:none}
+.xa-tabs::-webkit-scrollbar,.xa-ctabs::-webkit-scrollbar{display:none}
+.xa-tabs button,.xa-ctabs button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap;flex:none}
+.xa-tabs button.on,.xa-ctabs button.on{color:var(--xa-txt);font-weight:600}
+.xa-tabs button.on::after,.xa-ctabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:1px;background:var(--xa-accent)}
 .xa-toolbar{display:flex;align-items:center;gap:8px;margin-top:12px;min-height:32px}
 .xa-toolbar .xa-grow{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
 .xa-toolbar .xa-grow::-webkit-scrollbar{display:none}
 .xa-fchip{flex:none;height:28px;padding:0 10px;display:inline-flex;align-items:center;border-radius:4px;font-size:12px;color:var(--xa-sub);background:var(--xa-card);border:1px solid var(--xa-line);white-space:nowrap}
 .xa-fchip.on{color:var(--xa-accent);background:var(--xa-accent-soft);border-color:transparent;font-weight:600}
+
+/* 分类内容标题行（分组名 + 刷新） */
+.xa-ghead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px}
+.xa-ghead .xa-h{font-size:19px;line-height:27px;font-weight:700;letter-spacing:-.01em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xa-ghead .xa-iconbtn{width:36px;height:36px;margin-right:-6px}
+/* 子分类标签：与首页分类 chips 同款（白底圆角块 + 选中浅强调底）；「精选」带星芒图标 */
+.xa-subchips{display:flex;gap:8px;align-items:center;overflow-x:auto;margin-top:12px;padding-bottom:2px;scrollbar-width:none}
+.xa-subchips::-webkit-scrollbar{display:none}
+.xa-subchips .xa-chip{flex:none;height:36px;padding:0 14px;display:inline-flex;align-items:center;border-radius:10px;
+  font-size:15px;line-height:20px;font-weight:500;color:var(--xa-sub);background:var(--xa-card);border:1px solid var(--xa-line);white-space:nowrap}
+.xa-subchips .xa-chip.on{color:var(--xa-accent-ink);background:var(--xa-accent-soft);border-color:transparent;font-weight:600}
+.xa-subchips .xa-chip:hover{color:var(--xa-txt)}
+.xa-subchips .xa-chip.on:hover{color:var(--xa-accent-ink)}
+.xa-subchips .xa-chip-feat{gap:5px}
+.xa-subchips .xa-chip .xa-sp{width:17px;height:17px;flex:none;fill:currentColor;stroke:none}
 .xa-sort{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:12px;color:var(--xa-sub);padding:4px 2px 4px 8px;white-space:nowrap}
 .xa-sort .i{width:12px;height:12px}
 
@@ -503,6 +518,11 @@
   .xa-smore-btn{height:44px;font-size:14px;line-height:20px;border-radius:10px}
   .xa-chips.xa-hot-chips{gap:8px}
   .xa-chip.on,.xa-chip.on:hover,.xa-more:hover,.xa-cancel,.xa-btn.text,.xa-btn.on,.xa-tag.accent,.xa-fchip.on,.xa-adesc-wrap .xa-expand,.xa-ch.on .xa-ch-t,.xa-input .r,.xa-gee button{color:var(--xa-accent-ink)}
+  .xa-ctabs{height:44px;gap:18px;margin-top:2px}
+  .xa-ctabs button{font-size:15px;line-height:20px;font-weight:500;min-height:44px}
+  .xa-ctabs button.on{font-weight:600}
+  .xa-ghead{margin-top:16px}
+  .xa-subchips{margin-top:14px}
 }
 @media (min-width:761px){
   .xa-mseg{display:none}

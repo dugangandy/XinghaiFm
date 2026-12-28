@@ -95,7 +95,7 @@
     home: null, homeLoading: false, homeErr: '', homePageId: 0, homeTabId: 0, homeExpanded: {},
     homeRank: null, homeRankLoading: false,
     cats: null, catsLoading: false, catsErr: '',
-    catId: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
+    catId: '', catMeta: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
     rankCat: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
     hot: null, hotErr: '', hotLoading: false, hotSeq: 0,
     searchQ: '', searchKind: 'all', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false, searchSeq: 0,
@@ -116,12 +116,15 @@
   let homeSeq = 0;
   let rankSeq = 0;
   let quotaSeq = 0;
+  let catSeq = 0;
   function resetXmlyData() {
     homeSeq++;
     rankSeq++;
+    catSeq++;
     S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeTabId = 0; S.homeExpanded = {};
     S.homeRank = null; S.homeRankLoading = false;
     S.cats = null; S.catsErr = ''; S.catsLoading = false;
+    S.catId = ''; S.catMeta = ''; S.catSort = 1;
     S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
     S.rankCats = null; S.rank = null; S.rankErr = ''; S.rankLoading = false;
     S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
@@ -206,6 +209,15 @@
       repaint(true);
     });
   }
+  function curGroup() {
+    const cats = S.cats || [];
+    return cats.filter(function (g) { return String(g.id) === String(S.catId); })[0] || null;
+  }
+  function curChannel() {
+    const g = curGroup();
+    if (!g || !S.catMeta) return null;
+    return (g.channels || []).filter(function (c) { return String(c.metaId) === String(S.catMeta); })[0] || null;
+  }
   function ensureContinue() {
     if (!X || S.continueLoading) return;
     const now = Date.now();
@@ -289,13 +301,19 @@
       return null;
     });
   }
-  function loadCatalogue(append) {
-    if (!X || S.catLoading) return;
+  function loadCatalogue(append, refresh) {
+    if (!X || (S.catLoading && !refresh)) return;
     if (!S.catId) { ensureCats(); return; }
     if (append && !S.catHasMore) return;
     const page = append ? S.catPage + 1 : 1;
+    const seq = ++catSeq;
+    const gid = String(S.catId);
+    const mid = String(S.catMeta || '');
     S.catLoading = true; S.catErr = '';
-    X.catalogue({ categoryId: S.catId, sort: S.catSort, page: page, pageSize: 20 }).then(function (r) {
+    const params = { sort: S.catSort, page: page, pageSize: 20, refresh: !!refresh };
+    if (mid) params.metaId = mid; else params.groupId = gid;
+    X.catalogue(params).then(function (r) {
+      if (seq !== catSeq) return;
       const list = (r && r.albums) || [];
       S.catAlbums = append ? S.catAlbums.concat(list) : list;
       S.catPage = page; S.catTotal = (r && r.total) || S.catAlbums.length;
@@ -303,8 +321,47 @@
       S.catLoading = false; S.catErr = '';
       repaint(true);
     }, function (e) {
-      S.catLoading = false; S.catErr = errMsg(e);
+      if (seq !== catSeq) return;
+      const msg = errMsg(e);
+      S.catLoading = false;
+      /* 已有列表时（加载更多 / 刷新失败）错误页会被列表取代，改用 toast 提示，不能静默失败 */
+      if (S.catAlbums.length) { S.catErr = ''; toast(msg, 'warn'); }
+      else S.catErr = msg;
       repaint(true);
+    });
+  }
+  /* 刷新按钮：分组/子分类列表与当前列表一起绕过缓存重取，避免只刷新专辑而分类仍停在旧缓存 */
+  function refreshCats() {
+    if (!X) return;
+    const seq = ++catSeq;
+    S.catLoading = true; S.catErr = '';
+    X.categories({ refresh: true }).then(function (r) {
+      if (seq !== catSeq) return;
+      const cats = Array.isArray(r) && r.length ? r : (S.cats || []);
+      S.cats = cats; S.catsErr = ''; S.catsLoading = false;
+      /* 当前分组或子分类可能已下线：回退到默认分组/精选，并同步 hash，避免路由把旧 id 又写回状态 */
+      let moved = false;
+      const hasGroup = cats.some(function (g) { return String(g.id) === String(S.catId); });
+      if (S.catId && !hasGroup) { S.catId = cats.length ? String(cats[0].id) : ''; S.catMeta = ''; moved = true; }
+      if (S.catMeta) {
+        const g = curGroup();
+        const hasMeta = !!(g && (g.channels || []).some(function (c) { return String(c.metaId) === String(S.catMeta); }));
+        if (!hasMeta) { S.catMeta = ''; moved = true; }
+      }
+      if (moved) {
+        S.catLoading = false; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = '';
+        const h = S.catId ? '#/audiobook/online/cat/' + encodeURIComponent(S.catId) + (S.catMeta ? '/' + encodeURIComponent(S.catMeta) : '') : '#/audiobook/online/cat';
+        if (String(location.hash || '') !== h) { hashTo(h); return; }
+        repaint(true);
+        return;
+      }
+      loadCatalogue(false, true);
+    }, function (e) {
+      if (seq !== catSeq) return;
+      const msg = errMsg(e);
+      S.catLoading = false;
+      if (S.catAlbums.length) { toast(msg, 'warn'); repaint(true); }
+      else { S.catErr = msg; repaint(true); }
     });
   }
   function ensureCatPage() {
@@ -1240,6 +1297,18 @@
   }
 
   /* ── 分类 ── */
+  function subChipsHtml(g) {
+    if (!g) return '';
+    /* 按 URL 里的 metaId 判断选中，不能只看 curChannel()：未知 metaId 时它返回 null，
+       会把「精选」误高亮，而列表其实是该未知子分类的 */
+    const picked = String(S.catMeta || '');
+    return '<div class="xa-subchips">' +
+      '<button type="button" class="xa-chip xa-chip-feat' + (!picked ? ' on' : '') + '" data-xa="cat-sub" data-id="">' +
+        '<svg class="i xa-sp" aria-hidden="true"><use href="#i-sparkle"/></svg><span>精选</span></button>' +
+      (g.channels || []).map(function (c) {
+        return '<button type="button" class="xa-chip' + (picked && String(c.metaId) === picked ? ' on' : '') + '" data-xa="cat-sub" data-id="' + esc(c.metaId) + '">' + esc(c.title) + '</button>';
+      }).join('') + '</div>';
+  }
   function viewCat(sub) {
     if (!S.cats && S.catsLoading) return channelHead('online', sub) + loadingHtml('正在加载分类…');
     if (!S.cats && S.catsErr) return channelHead('online', sub) + errStateHtml(S.catsErr, 'retry-cats');
@@ -1248,10 +1317,16 @@
       return channelHead('online', sub) + emptyHtml('list', '暂无分类', '喜马拉雅分类暂时不可用，请稍后重试。',
         '<button type="button" class="xa-btn pri sm" data-xa="retry-cats">重试</button>');
     }
-    const tabs = '<div class="xa-tabs">' + cats.map(function (c) {
+    const tabs = '<div class="xa-ctabs">' + cats.map(function (c) {
       return '<button type="button" class="' + (String(c.id) === String(S.catId) ? 'on' : '') + '" data-xa="cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
     }).join('') + '</div>';
-    const sorts = [[1, '最热'], [2, '最新'], [3, '评分']];
+    const g = curGroup();
+    const ch = curChannel();
+    const gtitle = g ? (g.title + (ch ? ' · ' + ch.title : '')) : '分类';
+    const ghead = '<div class="xa-ghead"><h2 class="xa-h">' + esc(gtitle) + '</h2>' +
+      '<button type="button" class="xa-iconbtn" data-xa="cat-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '</button></div>';
+    const chips = subChipsHtml(g);
+    const sorts = [[1, '综合'], [2, '最新'], [3, '最多播放']];
     const toolbar = '<div class="xa-toolbar"><div class="xa-grow">' + sorts.map(function (s) {
       return '<button type="button" class="xa-fchip' + (Number(S.catSort) === s[0] ? ' on' : '') + '" data-xa="cat-sort" data-id="' + s[0] + '">' + s[1] + '</button>';
     }).join('') + '</div></div>';
@@ -1260,14 +1335,14 @@
     else if (S.catErr && !S.catAlbums.length) content = errStateHtml(S.catErr, 'retry-cat');
     else if (!S.catAlbums.length) content = emptyHtml('headphones', '这个分类还没有专辑', '换一个分类或稍后再试。');
     else {
-      const cur = cats.filter(function (c) { return String(c.id) === String(S.catId); })[0];
-      content = '<div class="xa-count">' + esc((cur && cur.title) || '分类') + ' · 共 ' + fmtCount(S.catTotal) + ' 部</div>' +
+      const label = ch ? ch.title : (g ? g.title : '分类');
+      content = '<div class="xa-count">' + esc(label) + ' · 共 ' + fmtCount(S.catTotal) + ' 部专辑</div>' +
         '<div class="xa-grid">' + S.catAlbums.map(function (a) { return albumCardHtml(a); }).join('') + '</div>' +
         (S.catHasMore
           ? '<button type="button" class="xa-btn sec" data-xa="cat-more" style="width:100%;margin-top:16px"' + (S.catLoading ? ' disabled' : '') + '>' + (S.catLoading ? '加载中…' : '加载更多') + '</button>'
           : (S.catAlbums.length > 12 ? '<div class="xa-count" style="text-align:center">已到最后一页</div>' : ''));
     }
-    return channelHead('online', sub) + tabs + toolbar + content;
+    return channelHead('online', sub) + tabs + ghead + chips + toolbar + content;
   }
 
   /* ── 榜单 ── */
@@ -1819,7 +1894,8 @@
       if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
       if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.homeRank = null; S.homeRankLoading = false; repaint(true); return; }
       if (act === 'retry-cats') { S.cats = null; S.catsErr = ''; S.catsLoading = false; repaint(true); return; }
-      if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false); return; }
+      if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false, true); return; }
+      if (act === 'cat-refresh') { refreshCats(); return; }
       if (act === 'retry-rank') { S.rankErr = ''; loadRanking(); return; }
       if (act === 'retry-search') { S.searchErr = ''; doSearch(1, false); return; }
       if (act === 'retry-hot') { S.hot = null; S.hotErr = ''; S.hotLoading = false; loadHot(); repaint(true); return; }
@@ -1846,19 +1922,31 @@
       }
       if (act === 'cat') {
         const cid = id || S.catId;
-        if (String(cid) !== String(S.catId)) {
-          S.catId = String(cid); S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
-        } else if (page === 'cat' && !S.catAlbums.length) {
-          S.catErr = '';
-        }
+        if (String(cid) === String(S.catId) && !S.catMeta) return;
+        catSeq++;
+        S.catId = String(cid); S.catMeta = '';
         S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
         hashTo('#/audiobook/online/cat/' + encodeURIComponent(cid));
         return;
       }
+      if (act === 'cat-sub') {
+        const mid = id || '';
+        if (String(mid) === String(S.catMeta || '')) return;
+        catSeq++;
+        S.catMeta = mid;
+        S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+        const h = '#/audiobook/online/cat/' + encodeURIComponent(S.catId) + (mid ? '/' + encodeURIComponent(mid) : '');
+        if (String(location.hash || '') !== h) hashTo(h); else repaint(true);
+        return;
+      }
       if (act === 'cat-sort') {
         const s = Number(id) || 1;
-        if (s !== S.catSort) { S.catSort = s; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false; }
-        repaint(true); return;
+        if (s !== S.catSort) {
+          catSeq++;
+          S.catSort = s; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+          loadCatalogue(false);
+        }
+        return;
       }
       if (act === 'cat-more') { loadCatalogue(true); return; }
       if (act === 'rank-cat') {
@@ -2102,8 +2190,14 @@
         ensureHome();
       } else if (page === 'cat') {
         const sid = sub[1] ? String(sub[1]) : '';
+        const smid = sub[2] ? String(sub[2]) : '';
         if (sid && sid !== String(S.catId)) {
-          S.catId = sid; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+          catSeq++;
+          S.catId = sid; S.catMeta = ''; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
+        }
+        if (smid !== String(S.catMeta || '')) {
+          catSeq++;
+          S.catMeta = smid; S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
         }
         if (!S.cats && !S.catsErr) ensureCats();
         html = viewCat(sub);
@@ -2208,7 +2302,8 @@
       S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK, brandLogo: XA_BRAND_LOGO,
-      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml, showTabbarFromHash: function (hash) {
+      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
+      viewCat: viewCat, loadCatalogue: loadCatalogue, refreshCats: refreshCats, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }
       }

@@ -310,10 +310,15 @@
     if (o.tabId) out.tabId = o.tabId;
     return call('home', out);
   }
-  function categories(opts) { return call('categories', { refresh: opts && opts.refresh ? '1' : '' }); }
+  /* 分类分组（含 channels 子分类）；v=2 与旧扁平分类缓存隔离 */
+  function categories(opts) { return call('categories', { v: 2, refresh: opts && opts.refresh ? '1' : '' }); }
+  /* 分类专辑：精选只传 groupId；子分类只传 metaId，两者互斥 */
   function catalogue(p) {
     const o = p || {};
-    return call('catalogue', { categoryId: o.categoryId || '', sort: o.sort || 1, page: o.page || 1, pageSize: o.pageSize || 20, refresh: o.refresh ? '1' : '' });
+    const out = { sort: o.sort || 1, page: o.page || 1, pageSize: o.pageSize || 20, refresh: o.refresh ? '1' : '', v: 2 };
+    if (o.metaId) out.metaId = o.metaId;
+    else out.groupId = o.groupId || o.categoryId || '';
+    return call('catalogue', out);
   }
   function ranking(p) {
     const o = p || {};
