@@ -3005,12 +3005,19 @@ body.catalog-route #toastRoot .toast .toast-act{color:var(--cat-on-accent);backg
    桌面 hover 上浮 2px + 居中播放键，触屏不显示播放键（见 mobile.css）。
    分类全部页：桌面 920px 居中列表（返回圆键 + 标题 + 数量），
    手机端头部交给壳层顶栏（返回 + 居中分类名），行=封面 + 标题 + 胶囊 + 集数/时长。 */
-/* 本地有声书：顶栏搜索移到页内标签页下方，只搜索当前有声书资源库 */
+/* 本地有声书：搜索并入频道头部（与喜马拉雅共用同一颗搜索按钮），点击后在页内展开搜索页 */
 body.ab-local-route .topbar .search{display:none}
 body.ab-local-route .sidebar .brand{display:none}
 body.catalog-route #view .ab-search{
   display:flex;align-items:center;max-width:480px;margin:0 0 20px;
 }
+body.catalog-route #view .ab-search.ab-search-on{max-width:560px;gap:8px;margin-bottom:16px}
+body.catalog-route #view .ab-search-cancel{
+  flex:none;height:42px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:10px;font-size:13.5px;font-weight:500;color:var(--cat-sub);white-space:nowrap;cursor:pointer;
+  transition:color .16s var(--ease),background .16s var(--ease);
+}
+body.catalog-route #view .ab-search-cancel:hover{color:var(--cat-title);background:var(--cat-hover)}
 body.catalog-route #view .ab-search-box{
   position:relative;flex:1;min-width:0;display:flex;align-items:center;gap:9px;
   height:42px;padding:0 10px 0 14px;border-radius:999px;

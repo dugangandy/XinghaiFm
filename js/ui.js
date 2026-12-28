@@ -4,7 +4,7 @@
   const U = FM.util, L = FM.lib, P = FM.player;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '' };
+  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '', abSearchOpen: false };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -1298,7 +1298,7 @@
     }
     if (ch === 'radio') return state.view === 'radio' && !state.radioId;
     if (ch === 'home') return state.view === 'home' && (!location.hash || location.hash === '#/');
-    if (ch === 'audiobook') return (state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abInput && !state.abQ) || atXmlyHome();
+    if (ch === 'audiobook') return (state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abSearchOpen && !state.abInput && !state.abQ) || atXmlyHome();
     return state.view === ch && location.hash === channelHomeHash(ch);
   }
   /* 是否已在喜马拉雅首页（#/audiobook/online）：只有真正停在首页才算，
@@ -1388,6 +1388,8 @@
   function channelBack() {
     if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
     if (state.q) { route(); return true; }
+    /* 本地有声书页内搜索：先收起搜索页回到分类浏览，别直接退频道 */
+    if (state.view === 'audiobook' && state.abSearchOpen) { closeAbSearch(); return true; }
     /* 喜马拉雅页签内的子页（专辑详情 / 曲目列表等）返回固定回喜马拉雅首页，
        不按所属「有声书」频道落到本地有声书页；判定只看当前视图，不受进入路径影响 */
     if (state.view === 'xmly' && !atXmlyHome()) return goHashHome(FM.channelNav.backHash({ view: state.view }));
@@ -1789,7 +1791,7 @@
     document.body.classList.toggle('abcat-route', abcatRoute);
     /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
     document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
-    /* 本地有声书：页面自带标签与搜索框，手机端收起壳层顶栏（去掉左上角 logo），桌面端隐藏顶栏搜索 */
+    /* 本地有声书：页面自带频道标签，搜索从头部按钮进入；手机端收起壳层顶栏（去掉左上角 logo），桌面端隐藏顶栏搜索 */
     const abLocalRoute = state.view === 'audiobook' && !state.q;
     document.body.classList.toggle('ab-local-route', abLocalRoute);
     /* 内容页（有声书 / 影视 / 首页 / 专辑 / 分类 / 收藏 / 下载 / 列表及搜索态）：统一走 --cat-* 设计令牌；
@@ -8901,15 +8903,29 @@
     if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
     state.abInput = '';
     state.abQ = '';
+    state.abSearchOpen = false;
   }
-  function abSearchBarHtml() {
-    return '<div class="ab-search">' +
+  function abSearchIdleHtml(B) {
+    return '<div class="empty"><div class="empty-art">' + icon('search') + '</div>' +
+      '<h3>搜索本地有声书</h3><p>在「' + esc(browseName(B)) + '」中搜索专辑或单集，输入关键词即可匹配。</p></div>';
+  }
+  /* 搜索页与普通浏览共用的结果区内容，避免两处分支不同步 */
+  function abResultsInnerHtml(k) {
+    const B = k.B;
+    const q = String(state.abQ || '').trim();
+    if (state.abSearchOpen) return q ? abSearchResultsHtml(B) : abSearchIdleHtml(B);
+    return k.info ? abBodyHtml(k.info, B) : abNoIndexHtml(B);
+  }
+  function abSearchPageHtml(k) {
+    return '<div class="ab-search ab-search-on">' +
       '<form class="ab-search-box" data-ab-search-form role="search">' +
         '<span class="ab-search-ic" aria-hidden="true">' + icon('search') + '</span>' +
         '<input type="text" data-ab-search-input value="' + esc(state.abInput) + '" placeholder="搜索本地有声书（仅当前资源库）" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索本地有声书">' +
         '<button type="button" class="ab-search-clear" data-act="ab-search-clear" aria-label="清空搜索" title="清空搜索"' + (state.abInput ? '' : ' hidden') + '>' + icon('close') + '</button>' +
       '</form>' +
-    '</div>';
+      '<button type="button" class="ab-search-cancel" data-act="ab-search-cancel">取消</button>' +
+    '</div>' +
+    '<div data-ab-results>' + abResultsInnerHtml(k) + '</div>';
   }
   function abBodyHtml(info, B) {
     const cols = homeCols(0);
@@ -8975,9 +8991,7 @@
     const host = refs.view && refs.view.querySelector('[data-ab-results]');
     if (!host) return;
     const k = audiobookInfo();
-    const B = k.B;
-    const q = String(state.abQ || '').trim();
-    host.innerHTML = q ? abSearchResultsHtml(B) : (k.info ? abBodyHtml(k.info, B) : abNoIndexHtml(B));
+    host.innerHTML = abResultsInnerHtml(k);
     observeCards(host, true);
     applyPlayingState(host);
   }
@@ -9013,6 +9027,30 @@
     if (clear) clear.hidden = true;
     paintAbSearch();
   }
+  /* 头部搜索按钮（在线 / 本地共用）：本地视图打开页内搜索页，再点一次或取消回到分类浏览 */
+  function openAbSearch() {
+    if (state.view !== 'audiobook' || state.q) return;
+    if (state.abSearchOpen) { closeAbSearch(); return; }
+    const k = audiobookInfo();
+    if (!k.info) { toast('当前有声书来源库还没有索引，请先切到该库扫描', 'warn'); return; }
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    state.abSearchOpen = true;
+    state.abInput = '';
+    state.abQ = '';
+    renderMain({ quiet: true });
+    if (refs.view) refs.view.scrollTop = 0;
+    const inp = refs.view && refs.view.querySelector('[data-ab-search-input]');
+    if (inp && !isPhone()) { try { inp.focus(); } catch (e) {} }
+  }
+  function closeAbSearch() {
+    if (abSearchTimer) { clearTimeout(abSearchTimer); abSearchTimer = 0; }
+    state.abSearchOpen = false;
+    state.abInput = '';
+    state.abQ = '';
+    if (state.view !== 'audiobook' || state.q) return;
+    renderMain({ quiet: true });
+    if (refs.view) refs.view.scrollTop = 0;
+  }
 
   function viewAudiobook() {
     const k = audiobookInfo();
@@ -9026,15 +9064,18 @@
       return wrap;
     }
     const info = k.info;
+    /* 头部搜索按钮进入页内搜索页（不常驻搜索栏）：搜索页独立于分类空态 */
+    if (state.abSearchOpen) {
+      wrap.innerHTML = xhead + abSearchPageHtml(k);
+      return wrap;
+    }
     if (!info.secs.length) {
       wrap.innerHTML = xhead + '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
         '<h3>' + esc(B.foreign ? '「' + browseName(B) + '」里没有有声书' : '这里还没有有声书') + '</h3>' +
         '<p>把有声书专辑放进资源库后重新扫描，就会出现在这里。</p></div>';
       return wrap;
     }
-    const q = String(state.abQ || '').trim();
-    wrap.innerHTML = xhead + abSearchBarHtml() +
-      '<div data-ab-results>' + (q ? abSearchResultsHtml(B) : abBodyHtml(info, B)) + '</div>';
+    wrap.innerHTML = xhead + '<div data-ab-results>' + abBodyHtml(info, B) + '</div>';
     return wrap;
   }
 
@@ -12304,6 +12345,7 @@
           if (id) go('#/audiobook/cat/' + encodeURIComponent(id));
           break;
         case 'ab-search-clear': clearAbSearch(); break;
+        case 'ab-search-cancel': closeAbSearch(); break;
         case 'home-retry': {
           const lid = actEl.dataset.lib || '';
           if (lid) { delete homeScanFailed[lid]; delete homeScanTried[lid]; homeScanForced[lid] = 1; }
@@ -16054,7 +16096,10 @@
     document.addEventListener('keydown', function (e) {
       const tag = (document.activeElement || {}).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
-        if (e.key === 'Escape') document.activeElement.blur();
+        if (e.key === 'Escape') {
+          if (state.view === 'audiobook' && state.abSearchOpen) { e.preventDefault(); closeAbSearch(); return; }
+          document.activeElement.blur();
+        }
         return;
       }
       /* 多选抽屉内的按键由抽屉自己处理（空格激活按钮、方向键滚列表）；挂在 body 的「添加到」菜单也不吃全局快捷键 */
@@ -16114,6 +16159,7 @@
         case '/':
           e.preventDefault();
           if (state.view === 'audiobook' && !state.q) {
+            if (!state.abSearchOpen) { openAbSearch(); break; }
             const abInp = refs.view && refs.view.querySelector('[data-ab-search-input]');
             if (abInp) { abInp.focus(); break; }
           }
@@ -18304,6 +18350,8 @@
     closeTopLayer,
     backFallback,
     channelBack,
+    openLocalAudiobookSearch: openAbSearch,
+    closeLocalAudiobookSearch: closeAbSearch,
     videoBackHome,
     onlineBack,
     autoRescan, runScan, enterLib, switchLib, addLibFlow, needRescan, syncScanIfNewer,

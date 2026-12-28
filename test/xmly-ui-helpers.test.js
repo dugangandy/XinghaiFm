@@ -26,10 +26,14 @@ function load(opts) {
   if (o.xmly) Object.assign(FM.xmly, o.xmly);
   if (o.ui) Object.assign(FM.ui, o.ui);
   if (o.fs) Object.assign(FM.fs, o.fs);
+  const listeners = {};
   const sandbox = {
     FM: FM,
     location: { hash: '' },
-    document: { addEventListener: function () {}, getElementById: function () { return null; } },
+    document: {
+      addEventListener: function (type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+      getElementById: function () { return null; }
+    },
     setTimeout: o.setTimeout || setTimeout,
     clearTimeout: o.clearTimeout || clearTimeout,
     setInterval: setInterval,
@@ -38,6 +42,7 @@ function load(opts) {
   if (o.globals) Object.assign(sandbox, o.globals);
   sandbox.window = sandbox;
   vm.runInNewContext(SRC, sandbox, { filename: 'xmly-ui.js' });
+  FM.xmlyUI.__listeners = listeners;
   return FM.xmlyUI;
 }
 
@@ -125,12 +130,58 @@ test('channelHead：一级切换参考广播频道（喜马拉雅 / 本地有声
   assert.ok(on.indexOf('data-xa="tab" data-to="cat"') >= 0);
   assert.ok(on.indexOf('data-xa="open-search"') >= 0);
   assert.ok(on.indexOf('data-xa="tab" data-to="me"') >= 0);
+  assert.ok(on.indexOf('assets/xmly/avatar-default.svg') >= 0, '未登录用统一兜底头像');
+  assert.ok(on.indexOf('data-avatar-fallback="assets/xmly/avatar-default.svg"') >= 0, '头像加载失败可回退');
   const off = UI.channelHead('online', ['search']);
   assert.ok(off.indexOf('data-xa="open-search"') >= 0);
   const local = UI.channelHead('local');
   assert.ok(local.indexOf('>本地有声书<') >= 0);
-  assert.strictEqual(local.indexOf('data-xa="open-search"'), -1);
+  assert.ok(local.indexOf('data-xa="open-search"') >= 0, '本地也共用同一颗搜索按钮');
+  assert.ok(local.indexOf('xa-logo') >= 0, '本地右上角显示品牌 logo');
+  assert.ok(local.indexOf('role="img" aria-label="星海 FM"') >= 0, 'logo 有可访问名称');
+  assert.ok(local.indexOf('assets/xmly/logo.svg') >= 0);
   assert.strictEqual(local.indexOf('class="xa-seg"'), -1);
+});
+
+test('avatarSrcOf：已登录用头像，未登录或头像缺失用兜底图', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.avatarSrcOf(null), U.avatarFallback);
+  assert.strictEqual(U.avatarSrcOf({ loggedIn: false, avatar: 'https://x/a.png' }), U.avatarFallback);
+  assert.strictEqual(U.avatarSrcOf({ loggedIn: true, avatar: '' }), U.avatarFallback);
+  assert.strictEqual(U.avatarSrcOf({ loggedIn: true, avatar: 'https://x/a.png' }), 'https://x/a.png');
+});
+
+test('头像与品牌资源：svg 文件存在且引用路径正确', function () {
+  const U = load()._internals;
+  [U.avatarFallback, U.brandLogo].forEach(function (rel) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), rel + ' 应存在');
+  });
+});
+
+test('头像加载失败：捕获 error 后退回兜底图，且不会死循环', function () {
+  const UI = load();
+  const onError = (UI.__listeners.error || [])[0];
+  assert.ok(typeof onError === 'function', '应注册头像 error 代理');
+  const attrs = { src: 'https://bad.example/a.png', 'data-avatar-fallback': 'assets/xmly/avatar-default.svg' };
+  const img = {
+    tagName: 'IMG',
+    getAttribute: function (k) { return attrs[k]; },
+    setAttribute: function (k, v) { attrs[k] = v; }
+  };
+  onError({ target: img });
+  assert.strictEqual(attrs.src, 'assets/xmly/avatar-default.svg');
+  /* 兜底图再失败时不重复赋值，避免 error 循环 */
+  attrs.src = 'https://bad2.example/b.png';
+  onError({ target: { tagName: 'IMG', getAttribute: function () { return 'assets/xmly/avatar-default.svg'; }, setAttribute: function (k, v) { attrs[k] = v; } } });
+  assert.strictEqual(attrs.src, 'https://bad2.example/b.png');
+});
+
+test('channelHead：已登录时右上角展示用户头像图片', function () {
+  const UI = load();
+  UI._internals.S.status = { loggedIn: true, avatar: 'https://example.com/me.png', nickname: '听众' };
+  const html = UI.channelHead('online');
+  assert.ok(html.indexOf('src="https://example.com/me.png"') >= 0);
+  assert.strictEqual(html.indexOf('src="assets/xmly/avatar-default.svg"'), -1);
 });
 
 test('continueItems：本地最近与进度、云端历史合并，新者优先、按时间倒序', function () {

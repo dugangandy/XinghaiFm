@@ -39,6 +39,10 @@
   color:var(--xa-accent);background:var(--xa-accent-soft);border:1px solid var(--xa-line-2)}
 .xa-ava img{width:100%;height:100%;object-fit:cover;display:block}
 .xa-ava.lg{width:44px;height:44px;font-size:16px;color:var(--xa-on-accent);background:var(--xa-accent);border-color:transparent}
+/* 本地有声书右上角：星海 FM 品牌 logo（与头像同尺寸，保证两侧页签位置不跳动） */
+.xa-logo{width:32px;height:32px;border-radius:9px;overflow:hidden;flex:none;display:grid;place-items:center;
+  background:var(--xa-card);border:1px solid var(--xa-line-2)}
+.xa-logo img{width:100%;height:100%;object-fit:cover;display:block}
 
 /* 子页头部 */
 .xa-subhead{display:flex;align-items:center;gap:10px;min-height:48px;padding:4px 0 10px}
@@ -402,8 +406,9 @@
     --xa-hover:rgba(15,23,42,.045);
   }
   .xa-head{gap:8px;padding:0 0 8px;min-height:44px;flex-wrap:nowrap}
-  .xa-scope{flex:1;min-width:0;gap:2px}
-  .xa-scope button{flex:1;height:46px;padding:0 4px;justify-content:center;font-size:18px}
+  /* 一级页签固定宽度、靠左排列：不随右侧搜索/头像变化而伸缩，两个视图位置一致 */
+  .xa-scope{flex:none;min-width:0;gap:4px}
+  .xa-scope button{flex:none;height:46px;padding:0 8px;justify-content:center;font-size:18px}
   .xa-head-note{display:none}
   .xa-head > .xa-seg{display:none}
   .xa-mseg{display:flex;height:44px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}

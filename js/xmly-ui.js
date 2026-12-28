@@ -1029,17 +1029,24 @@
   }
 
   /* ── 频道头部 ── */
+  const XA_AVATAR_FALLBACK = 'assets/xmly/avatar-default.svg';
+  const XA_BRAND_LOGO = 'assets/xmly/logo.svg';
+  /* 已登录且有头像时用用户头像；未登录 / 头像缺失时统一用兜底图 */
+  function avatarSrcOf(st) {
+    return (st && st.loggedIn && st.avatar) ? st.avatar : XA_AVATAR_FALLBACK;
+  }
   function channelHead(mode, sub) {
     mode = mode === 'local' ? 'local' : 'online';
     const page = pageOf(sub || []);
     const tabs = [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
-    const avat = (S.status && S.status.loggedIn && S.status.avatar)
-      ? '<img src="' + esc(S.status.avatar) + '" alt="">'
-      : esc(((S.status && (S.status.nickname || '')) || '听').slice(0, 1));
+    const avatarSrc = avatarSrcOf(S.status);
     const tabHtml = tabs.map(function (t) {
       const on = mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page);
       return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="tab" data-to="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
+    const rightIcon = mode === 'online'
+      ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的"><img src="' + esc(avatarSrc) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '"></button>'
+      : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><img src="' + XA_BRAND_LOGO + '" alt=""></span>';
     const wrapOpen = '<div class="xa-view xa-view-embed">';
     return wrapOpen + '<div class="xa-head">' +
       /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 本地有声书 */
@@ -1052,8 +1059,8 @@
         ? '<span class="xa-head-note">' + (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅') + '</span>'
         : '<span class="xa-head-note">本地文件 · 收藏与下载</span>') +
       '<span class="xa-hacts">' +
-        (mode === 'online' ? '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>' : '') +
-        (mode === 'online' ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的">' + avat + '</button>' : '') +
+        '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
+        rightIcon +
       '</span>' +
     '</div>' +
     (mode === 'online' ? '<nav class="xa-mseg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
@@ -2162,7 +2169,9 @@
         const to = el.getAttribute('data-to');
         hashTo('#/audiobook/online' + (to ? '/' + to : ''));
       } else if (act === 'open-search') {
-        hashTo('#/audiobook/online/search');
+        /* 本地有声书页的搜索按钮与在线共用同一颗：交给 ui.js 打开本地搜索页 */
+        if (FM.ui && typeof FM.ui.openLocalAudiobookSearch === 'function') FM.ui.openLocalAudiobookSearch();
+        else hashTo('#/audiobook/online/search');
       }
     });
     document.addEventListener('keydown', function (e) {
@@ -2173,6 +2182,14 @@
         if (el) { removeEl(order[i]); if (order[i] === 'xaLoginRoot') S.login.modal = null; return; }
       }
     });
+    /* 头像图片加载失败（404 / 跨协议 / 网络异常）时退回统一兜底图；
+       CSP 禁止内联 onerror，这里用捕获阶段代理 img error。 */
+    document.addEventListener('error', function (e) {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+      const fb = img.getAttribute('data-avatar-fallback');
+      if (fb && img.getAttribute('src') !== fb) img.setAttribute('src', fb);
+    }, true);
   }
   if (typeof document !== 'undefined' && document.addEventListener) bindGlobal();
 
@@ -2190,6 +2207,7 @@
     _internals: {
       S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
+      avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK, brandLogo: XA_BRAND_LOGO,
       continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }

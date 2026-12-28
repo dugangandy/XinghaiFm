@@ -959,11 +959,12 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   body.catalog-route #view .grid:not(.home-sec-grid) .card-body{padding:6px 1px 0}
   body.catalog-route #view .grid:not(.home-sec-grid) .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
 
-  /* 本地有声书页：手机端收起壳层顶栏（去掉左上角 logo），页面顶部就是频道标签与页内搜索 */
+  /* 本地有声书页：手机端收起壳层顶栏（去掉左上角 logo），页面顶部是频道标签，搜索从头部按钮进入 */
   body.ab-local-route .topbar{display:none !important}
   body.ab-local-route .view{padding-top:calc(var(--sat) + 8px)}
   body.catalog-route #view .ab-search{max-width:none;margin-bottom:16px}
   body.catalog-route #view .ab-search-box{height:40px}
+  body.catalog-route #view .ab-search-cancel{height:40px}
 
   /* 有声书频道：无页头分类区块（每块 2 行 6 张 + 查看全部） */
   body.catalog-route #view .ab-page{gap:26px;padding:2px 0 4px}
