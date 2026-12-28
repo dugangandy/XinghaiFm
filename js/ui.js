@@ -3503,6 +3503,8 @@
     dailyDay: '',              /* daily 对应的北京时间自然日（跨 0 点后重进自动重拉） */
     dailyLoading: false,
     dailyError: '',
+    dailyHomeLoading: false,   /* 首页每日推荐大卡静默补封面（拉今日推荐第 1 首） */
+    dailyHomeRetryAt: 0,       /* 静默失败后的短暂退避（1 分钟），避免失败一次锁 10 分钟 */
     nsList: null,              /* 新歌速递曲目（结构同 daily） */
     nsAt: 0,
     nsLoading: false,
@@ -3952,16 +3954,28 @@
       '</button>';
   }
 
+  /* 首页每日推荐大卡封面来源：今日推荐第 1 首（只有当天列表才算；隔天旧列表等静默刷新后再上封面） */
+  function onlineDailyCoverFirst() {
+    const list = Array.isArray(onlineState.daily) ? onlineState.daily : [];
+    return (list.length && onlineState.dailyDay === odBjtDay()) ? list[0] : null;
+  }
   function ohHeroHtml() {
     const dt = ohDateParts();
-    return '<section class="oh-hero" aria-label="今日推荐与快捷入口">' +
-      '<button type="button" class="oh-hero-card" data-oh-tile="hero" aria-label="每日推荐：查看今日推荐">' +
+    const first = onlineDailyCoverFirst();
+    const pic = first ? FM.online.picFor(first.pic || '', '400y400') : '';
+    const cover = '<span class="oh-hero-cover' + (pic ? ' has-photo' : '') + '">' +
         '<svg class="oh-hero-art" viewBox="0 0 300 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
           '<circle cx="190" cy="58" r="40" fill="#FFD98A" opacity=".55"/>' +
           '<circle cx="190" cy="58" r="60" fill="none" stroke="#FFE3B0" stroke-width="1.2" opacity=".28"/>' +
           '<path d="M0 162 52 118 96 150 148 102 198 144 248 112 300 148V220H0Z" fill="#2A0E0C" opacity=".42"/>' +
           '<path d="M0 194 66 162 120 184 174 154 240 182 300 164V220H0Z" fill="#1B0806" opacity=".62"/>' +
         '</svg>' +
+        (pic ? '<img loading="lazy" decoding="async" src="' + esc(pic) + '" alt="">' : '') +
+      '</span>' +
+      '<span class="oh-hero-tint" aria-hidden="true"></span>';
+    return '<section class="oh-hero" aria-label="今日推荐与快捷入口">' +
+      '<button type="button" class="oh-hero-card" data-oh-tile="hero" aria-label="每日推荐：查看今日推荐">' +
+        cover +
         '<span class="oh-date"><b>' + dt.day + '</b><i>' + dt.mon + '</i></span>' +
         '<span class="oh-hero-txt"><b>每日推荐</b><em>按你的口味 · 每日更新</em></span>' +
         '<span class="oh-hero-play">' + icon('play') + '</span>' +
@@ -5742,8 +5756,10 @@
   function hmHeroHtml(first) {
     return '<section class="od-hero hm-hero" aria-label="心动模式">' +
         hmHeroBg() +
-        '<span class="hm-hero-halo" aria-hidden="true">' + hmHeroHalo() + '</span>' +
-        '<span class="hm-hero-cover">' + odCoverInner(first, '心') + '</span>' +
+        '<div class="hm-hero-art">' +
+          '<span class="hm-hero-halo" aria-hidden="true">' + hmHeroHalo() + '</span>' +
+          '<span class="hm-hero-cover">' + odCoverInner(first, '心') + '</span>' +
+        '</div>' +
         '<div class="od-hero-copy hm-hero-copy">' +
           '<h1>心动模式</h1>' +
           '<div class="kicker">' + odSvg('activity') + 'HEART MODE</div>' +
@@ -7514,7 +7530,7 @@
         if (rail && left > 0) rail.scrollLeft = left;
       }
       else if (nav === 'artists') body.innerHTML = onlineArtistsPageHtml();
-      else { body.innerHTML = onlineHomeHtml(); onlineLoadHeartHome(); }
+      else { body.innerHTML = onlineHomeHtml(); onlineLoadHeartHome(); onlineLoadDailyHome(); }
     }
     syncOnlineRows(body);
     onlinePaintSheet();
@@ -7585,6 +7601,48 @@
     }
   }
 
+  /* 首页每日推荐卡片：静默取今日推荐第 1 首补封面（与子页共用同一份列表与缓存）。
+     未登录 / 无数据 / 接口失败都不打扰用户，卡片保持暖色插画兜底；
+     子页已经拉到当天列表时直接用 onlineState.daily，不重复请求 */
+  function onlineLoadDailyHome() {
+    if (state.view !== 'music' || musicLocalTab() || onlineState.dailyOpen) return;
+    if (onlineState.playlistId || (onlineState.navTab || 'recommend') !== 'recommend') return;
+    if (onlineState.tab !== 'discover') return;
+    if (Array.isArray(onlineState.daily) && onlineState.daily.length && onlineState.dailyDay === odBjtDay()) return;
+    if (onlineState.dailyHomeLoading || onlineState.dailyLoading) return;
+    if (Date.now() < (onlineState.dailyHomeRetryAt || 0)) return;
+    onlineState.dailyHomeLoading = true;
+    FM.online.daily({}).then(function (items) {
+      onlineState.dailyHomeLoading = false;
+      onlineState.dailyHomeRetryAt = 0;
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) return;
+      onlineState.daily = list;
+      onlineState.dailyAt = Date.now();
+      onlineState.dailyDay = odBjtDay();
+      onlinePaintDailyCard();
+    }, function () {
+      onlineState.dailyHomeLoading = false;
+      /* 静默失败（未登录 / 网络抖动）只短暂退避 1 分钟，重绘时还能再试 */
+      onlineState.dailyHomeRetryAt = Date.now() + 60 * 1000;
+    });
+  }
+  function onlinePaintDailyCard() {
+    const wrap = onlineRoot();
+    const card = wrap && wrap.querySelector('.oh-hero [data-oh-tile="hero"]');
+    if (!card) return;
+    const cov = card.querySelector('.oh-hero-cover');
+    if (!cov) return;
+    const first = onlineDailyCoverFirst();
+    const pic = first ? FM.online.picFor(first.pic || '', '400y400') : '';
+    if (!pic) return;
+    const cur = cov.querySelector('img');
+    if (cur && cur.getAttribute('src') === pic) return;
+    if (cur) cur.remove();
+    /* 保留兜底 SVG 在图片下层：图片加载失败去掉 has-photo 后还能露出插画 */
+    cov.insertAdjacentHTML('beforeend', '<img loading="lazy" decoding="async" src="' + esc(pic) + '" alt="">');
+    cov.classList.add('has-photo');
+  }
   /* 首页心动卡片：静默取当前批次第 1 首（后端会话缓存 10 分钟，与子页共用同一批）。
      未登录 / 无数据 / 接口失败都不打扰用户，卡片保持莓色渐变兜底；
      心动子页已经拉到列表时直接用 heartList，不再重复请求 */
@@ -7598,6 +7656,16 @@
     onlineState.heartHomeAt = 0;
     onlineState.heartHomeLoading = false;
     onlineState.heartHomeRetryAt = 0;
+  }
+  /* 每日推荐内存状态复位（登录态变化 / 换账号时用）：首页大卡封面与子页列表一起清掉 */
+  function onlineResetDailyState() {
+    onlineState.daily = null;
+    onlineState.dailyAt = 0;
+    onlineState.dailyDay = '';
+    onlineState.dailyError = '';
+    onlineState.dailyLoading = false;
+    onlineState.dailyHomeLoading = false;
+    onlineState.dailyHomeRetryAt = 0;
   }
   function onlineLoadHeartHome() {
     if (state.view !== 'music' || musicLocalTab() || onlineState.dailyOpen || onlineState.tab !== 'discover') return;
@@ -7950,6 +8018,7 @@
       }
       if (onlineState.subKind === 'heart') {
         onlineResetHeartState();
+        onlineResetDailyState();
         onlineState.dailySel = false;
         onlineState.dailyPicked = {};
         onlineState.dailyWantId = '';
@@ -7961,11 +8030,7 @@
         return;
       }
       onlineResetHeartState();
-      onlineState.daily = null;
-      onlineState.dailyAt = 0;
-      onlineState.dailyDay = '';
-      onlineState.dailyError = '';
-      onlineState.dailyLoading = false;
+      onlineResetDailyState();
       onlineState.dailySel = false;
       onlineState.dailyPicked = {};
       onlineState.dailyWantId = '';
@@ -7976,6 +8041,7 @@
       return;
     }
     onlineResetHeartState();
+    onlineResetDailyState();
     onlineState.artistFollow = { ids: {}, at: 0, loading: false, busy: {}, seq: 0, error: '' };
     if (oaPageVisible()) onlineLoadArtistFollows({ force: true });
     onlinePaintAll(false);
@@ -8230,7 +8296,7 @@
     wrap.addEventListener('error', function (e) {
       const img = e.target;
       if (!img || img.tagName !== 'IMG') return;
-      const cov = img.closest && img.closest('.oh-cover.has-photo, .os-cover.has-photo, .ml-cov.has-photo, .ml-album-res-cover.has-photo, .ol-cover.has-photo, .hm-card-cover.has-photo');
+      const cov = img.closest && img.closest('.oh-cover.has-photo, .os-cover.has-photo, .ml-cov.has-photo, .ml-album-res-cover.has-photo, .ol-cover.has-photo, .hm-card-cover.has-photo, .oh-hero-cover.has-photo');
       if (cov) cov.classList.remove('has-photo');
     }, true);
 
