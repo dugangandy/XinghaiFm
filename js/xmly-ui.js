@@ -97,8 +97,8 @@
     cats: null, catsLoading: false, catsErr: '',
     catId: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
     rankCat: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
-    hot: null, hotErr: '', hotLoading: false,
-    searchQ: '', searchKind: 'album', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false,
+    hot: null, hotErr: '', hotLoading: false, hotSeq: 0,
+    searchQ: '', searchKind: 'all', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false, searchSeq: 0,
     albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
     albumTracks: [], albumTotal: 0, albumHasMore: false, albumAsc: true, albumLoading: false, albumTrackErr: '', albumPage: 1, albumDescOpen: false, albumOpen: 0,
     related: null, relatedErr: '', relatedLoading: false,
@@ -125,6 +125,8 @@
     S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
     S.rankCats = null; S.rank = null; S.rankErr = ''; S.rankLoading = false;
     S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
+    S.searchKind = 'all'; S.searchPage = 1; S.searchHasMore = false; S.searchSeq++; S.hotSeq++;
+    S.hot = null; S.hotErr = ''; S.hotLoading = false;
     S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
     S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: S.me.tab || 'subs',
       subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false };
@@ -331,14 +333,15 @@
     if ((!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat || 0)) && !S.rankLoading && !S.rankErr) loadRanking();
   }
   function hotBoxHtml() {
-    if (S.hotLoading && !S.hot) return loadingHtml('正在加载热搜…');
-    if (S.hotErr && !S.hot) return errStateHtml(S.hotErr, 'retry-hot');
+    if (S.hotLoading && !S.hot) return '<div class="xa-sinline-loading"><span class="xa-spin" aria-hidden="true"></span><span>正在加载热搜…</span></div>';
+    if (S.hotErr && !S.hot) return '<div class="xa-sinline-err"><span>热搜加载失败：' + esc(S.hotErr) + '</span>' +
+      '<button type="button" class="xa-sinline-retry" data-xa="retry-hot">重试</button></div>';
     if (S.hot && S.hot.length) {
-      return '<div class="xa-chips" style="flex-wrap:wrap;overflow:visible">' + S.hot.map(function (w) {
+      return '<div class="xa-chips xa-hot-chips">' + S.hot.map(function (w) {
         return '<button type="button" class="xa-chip" data-xa="search-word" data-q="' + esc(w.word) + '">' + esc(w.displayWord || w.word) + '</button>';
       }).join('') + '</div>';
     }
-    return '<div class="xa-sub">暂无热搜词</div>';
+    return '<div class="xa-sinline-empty">暂无热搜词</div>';
   }
   function paintHotBox() {
     const box = document.querySelector('.xa-view [data-xa-hot-box]');
@@ -346,36 +349,66 @@
   }
   function loadHot() {
     if (!X || S.hot || S.hotLoading || S.hotErr) return;
+    const seq = ++S.hotSeq;
     S.hotLoading = true; S.hotErr = '';
     paintHotBox();
     X.hotwords().then(function (r) {
+      if (seq !== S.hotSeq) return;
       S.hot = Array.isArray(r) ? r : [];
       S.hotLoading = false;
       paintHotBox();
     }, function (e) {
+      if (seq !== S.hotSeq) return;
       S.hotLoading = false; S.hotErr = errMsg(e);
       paintHotBox();
     });
+  }
+  function dedupeById(list, key) {
+    const seen = Object.create(null);
+    const out = [];
+    (list || []).forEach(function (x) {
+      const id = String((x && (key === 'uid' ? x.uid : (x.id != null ? x.id : x.trackId))) || '');
+      if (!id || seen[id]) return;
+      seen[id] = 1;
+      out.push(x);
+    });
+    return out;
+  }
+  function mergeSearch(prev, next) {
+    if (!prev) return next;
+    const out = Object.assign({}, next);
+    [['albums', 'id'], ['tracks', 'id'], ['anchors', 'uid']].forEach(function (pair) {
+      const k = pair[0], key = pair[1];
+      if (Array.isArray(prev[k])) out[k] = dedupeById(prev[k].concat(Array.isArray(next[k]) ? next[k] : []), key);
+    });
+    return out;
   }
   function doSearch(page, append) {
     if (!X) return;
     const q = String(S.searchQ || '').trim();
     if (!q) return;
-    if (S.searchLoading) return;
+    const kind = S.searchKind || 'all';
     const p = append ? (S.searchPage + 1) : 1;
+    const seq = ++S.searchSeq;
     S.searchLoading = true; S.searchErr = '';
-    if (page === 1 || !append) { S.searchRes = null; S.searchPage = 1; }
+    if (!append) { S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; }
     repaint(true);
-    X.search(q, { kind: S.searchKind, page: p, pageSize: 20 }).then(function (r) {
-      r = r || { kind: S.searchKind, albums: [], tracks: [], anchors: [], totals: {}, total: 0 };
-      S.searchRes = r;
+    X.search(q, { kind: kind, page: p, pageSize: 20 }).then(function (r) {
+      if (seq !== S.searchSeq) return;
+      r = r || { kind: kind, albums: [], tracks: [], anchors: [], totals: {}, total: 0 };
+      S.searchRes = mergeSearch(append ? S.searchRes : null, r);
       S.searchPage = p;
-      S.searchHasMore = r.tracks && r.kind === 'track' ? r.tracks.length >= 20 : (r.albums ? (r.kind === 'album' && r.albums.length >= 20) : false);
+      const list = kind === 'album' ? (r.albums || []) : (kind === 'track' ? (r.tracks || []) : (kind === 'user' ? (r.anchors || []) : []));
+      S.searchHasMore = kind !== 'all' && list.length >= 20;
       S.searchLoading = false; S.searchErr = '';
-      repaint(true);
+      if (S.lastPage === 'search') repaint(true);
     }, function (e) {
-      S.searchLoading = false; S.searchErr = errMsg(e);
-      repaint(true);
+      if (seq !== S.searchSeq) return;
+      const msg = errMsg(e);
+      S.searchLoading = false;
+      if (append && S.searchRes) { S.searchErr = ''; toast(msg, 'warn'); }
+      else S.searchErr = msg;
+      if (S.lastPage === 'search') repaint(true);
     });
   }
   function ensureAlbum(id) {
@@ -514,6 +547,29 @@
     syncPlaying();
     if (isPhone() && FM.ui.openSheet) { try { FM.ui.openSheet(); } catch (e) {} }
     setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'me') repaint(true); }, 600);
+  }
+  function openTrackMenu(t, list, fallbackAlbumId) {
+    if (!t) return;
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const arr = Array.isArray(list) && list.length ? list : [t];
+    let idx = arr.indexOf(t);
+    if (idx < 0) {
+      idx = arr.findIndex(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; });
+    }
+    if (idx < 0) idx = 0;
+    const liked = S.me.likes && S.me.likes.some(function (x) { return normId(x.trackId) === tid; });
+    openSheetMenu(t.title || '章节', [
+      { label: '播放', icon: 'play', onClick: function () { playItems(arr, idx); } },
+      { label: '下一首播放', icon: 'list', onClick: function () { P.playNext([X.buildTrack(t)]); toast('已设为下一首播放'); } },
+      { label: '加入播放队列', icon: 'plus', onClick: function () { P.addToQueue([X.buildTrack(t)]); toast('已加入播放队列'); } },
+      { label: '下载这一集', icon: 'download', onClick: function () { downloadTracks([t]); } },
+      { label: liked ? '取消收藏' : '收藏这一集', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
+        if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享收藏'); return; }
+        X.like(tid, t.albumId || fallbackAlbumId || '', !liked).then(function () {
+          S.me.loaded = false; toast(liked ? '已取消收藏' : '已收藏'); repaint(true);
+        }, function (e) { toast(errMsg(e), 'warn'); });
+      } }
+    ]);
   }
   function syncPlaying() {
     const refs = FM.ui && FM.ui.refs;
@@ -1231,73 +1287,136 @@
   }
 
   /* ── 搜索 ── */
-  function viewSearch(sub) {
-    const head = '<div class="xa-subhead" style="padding-top:4px">' +
+  function searchTabsHtml(active) {
+    const kinds = [['all', '全部'], ['album', '专辑'], ['track', '声音'], ['user', '主播']];
+    return '<div class="xa-utabs xa-search-tabs" role="tablist">' + kinds.map(function (k) {
+      const on = active === k[0];
+      return '<button type="button" class="' + (on ? 'on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-xa="search-kind" data-id="' + k[0] + '">' + k[1] + '</button>';
+    }).join('') + '</div>';
+  }
+  function searchHeadHtml() {
+    return '<div class="xa-search-top">' +
       '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('back') + '</button>' +
-      '<form class="xa-sbar" data-xa-form="search" role="search">' +
-        '<button type="submit" class="xa-iconbtn" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
-        '<input type="search" name="q" value="' + esc(S.searchQ) + '" placeholder="搜索有声书、主播、声音" autocomplete="off" enterkeyhint="search">' +
-      '</form>' +
-      '<button type="button" class="xa-cancel" data-xa="search-cancel">取消</button>' +
+      '<h1 class="xa-search-title">搜索</h1>' +
+    '</div>' +
+    '<form class="xa-search-bar" data-xa-form="search" role="search">' +
+      '<button type="submit" class="xa-search-ico" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
+      '<input type="search" name="q" value="' + esc(S.searchQ) + '" placeholder="搜索专辑、声音、主播" autocomplete="off" enterkeyhint="search">' +
+      (S.searchQ ? '<button type="button" class="xa-search-clear" data-xa="search-clear" aria-label="清除" title="清除">' + icon('close') + '</button>' : '') +
+    '</form>' + searchTabsHtml(S.searchKind || 'all');
+  }
+  function searchSecHead(title, moreKind) {
+    return '<div class="xa-search-sech"><h2 class="xa-search-h">' + esc(title) + '</h2>' +
+      (moreKind ? '<button type="button" class="xa-search-more" data-xa="search-kind" data-id="' + moreKind + '">更多' + icon('chevron') + '</button>' : '') +
     '</div>';
+  }
+  function searchAlbumCard(a) {
+    const play = a.playCount ? fmtCount(a.playCount).replace(/\s+/g, '') : '';
+    return '<button type="button" class="xa-scard" data-xa="album" data-id="' + esc(a.id || '') + '">' +
+      '<span class="xa-scard-cov">' + coverHtml(a, '', { title: a.title || '' }) +
+        (play ? '<span class="xa-scard-play">' + icon('play') + esc(play) + '</span>' : '') + '</span>' +
+      '<span class="xa-scard-t">' + (a.isPaid ? '<span class="xa-scard-paid">付费</span>' : '') + esc(a.title || '') + '</span>' +
+    '</button>';
+  }
+  function searchTrackRow(t) {
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const desc = t.albumTitle || t.artist || '';
+    const dur = t.duration ? fmtDur(t.duration) : '';
+    return '<div class="xa-srow" data-xa-tid="' + esc(tid) + '">' +
+      '<button type="button" class="xa-srow-main" data-xa="play-track" data-id="' + esc(tid) + '" data-album="' + esc(t.albumId || '') + '">' +
+        '<span class="xa-srow-t">' + esc(t.title || '') + '</span>' +
+        '<span class="xa-srow-s"><span class="xa-srow-desc">' + esc(desc) + '</span>' +
+          (dur ? '<span class="xa-srow-dur">' + esc(dur) + '</span>' : '') + '</span>' +
+      '</button>' +
+      '<button type="button" class="xa-smore" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>' +
+    '</div>';
+  }
+  function searchAnchorRow(u) {
+    const stat = [
+      u.albumsCount ? u.albumsCount + ' 张专辑' : '',
+      u.tracksCount ? u.tracksCount + ' 声音' : '',
+      u.followersCount ? fmtCount(u.followersCount) + ' 粉丝' : ''
+    ].filter(Boolean).join(' · ');
+    return '<button type="button" class="xa-sanchor" data-xa="search-word" data-q="' + esc(u.nickname || '') + '">' +
+      coverHtml(u, 's48 round', { title: u.nickname || '主播', cover: u.avatar || '' }) +
+      '<span class="xa-sanchor-info">' +
+        '<span class="xa-sanchor-name"><b>' + esc(u.nickname || '主播') + '</b>' +
+          (u.verified ? '<span class="xa-sverify">' + icon('check-circle') + '</span>' : '') + '</span>' +
+        '<span class="xa-sanchor-stat">' + esc(stat) + '</span>' +
+        (u.description ? '<span class="xa-sanchor-desc">' + esc(u.description) + '</span>' : '') +
+      '</span>' +
+      '<span class="xa-sanchor-arrow">' + icon('chevron') + '</span>' +
+    '</button>';
+  }
+  function searchMoreBtn() {
+    if (S.searchKind === 'all' || !S.searchHasMore) return '';
+    return '<button type="button" class="xa-smore-btn" data-xa="search-more"' + (S.searchLoading ? ' disabled' : '') + '>' +
+      (S.searchLoading ? '加载中…' : '加载更多') + icon('down') + '</button>';
+  }
+  function searchErrHtml(e) {
+    return emptyHtml('refresh', '加载失败', e || '网络异常，请稍后重试',
+      '<button type="button" class="xa-btn pri sm" data-xa="retry-search">重试</button>');
+  }
+  function moreBtnHtml(act, has, loading) {
+    if (!has) return '';
+    return '<button type="button" class="xa-btn sec" data-xa="' + act + '" style="width:100%;margin-top:16px"' + (loading ? ' disabled' : '') + '>' + (loading ? '加载中…' : '加载更多') + '</button>';
+  }
+  function searchResultsHtml() {
+    const R = S.searchRes;
+    if (S.searchLoading && !R) return loadingHtml('正在搜索…');
+    if (S.searchErr && !R) return searchErrHtml(S.searchErr);
+    if (!R) return '';
+    if (S.searchKind === 'all') {
+      const albums = (R.albums || []).slice(0, 6);
+      const tracks = (R.tracks || []).slice(0, 5);
+      const anchors = (R.anchors || []).slice(0, 5);
+      let out = '';
+      if (albums.length) out += '<section class="xa-search-sec">' + searchSecHead('专辑', 'album') +
+        '<div class="xa-sgrid">' + albums.map(searchAlbumCard).join('') + '</div></section>';
+      if (tracks.length) out += '<section class="xa-search-sec">' + searchSecHead('声音', 'track') +
+        '<div class="xa-slist">' + tracks.map(searchTrackRow).join('') + '</div></section>';
+      if (anchors.length) out += '<section class="xa-search-sec">' + searchSecHead('主播', 'user') +
+        '<div class="xa-slist">' + anchors.map(searchAnchorRow).join('') + '</div></section>';
+      if (!out) return emptyHtml('search', '没有找到相关内容', '换个关键词或减少字数再试试。');
+      return out;
+    }
+    if (S.searchKind === 'album') {
+      const list = R.albums || [];
+      if (!list.length) return emptyHtml('search', '没有找到相关专辑', '换个关键词或减少字数再试试。');
+      return '<section class="xa-search-sec">' + searchSecHead('专辑', '') +
+        '<div class="xa-sgrid">' + list.map(searchAlbumCard).join('') + '</div>' + searchMoreBtn() + '</section>';
+    }
+    if (S.searchKind === 'track') {
+      const list = R.tracks || [];
+      if (!list.length) return emptyHtml('search', '没有找到相关声音', '换个关键词试试。');
+      return '<section class="xa-search-sec">' + searchSecHead('声音', '') +
+        '<div class="xa-slist">' + list.map(searchTrackRow).join('') + '</div>' + searchMoreBtn() + '</section>';
+    }
+    const list = R.anchors || [];
+    if (!list.length) return emptyHtml('users', '没有找到相关主播', '换个关键词试试。');
+    return '<section class="xa-search-sec">' + searchSecHead('主播', '') +
+      '<div class="xa-slist">' + list.map(searchAnchorRow).join('') + '</div>' + searchMoreBtn() + '</section>';
+  }
+  function viewSearch(sub) {
+    const head = searchHeadHtml();
     if (!S.searchQ) {
       loadHot();
       const hist = (X && X.searchHistory) ? X.searchHistory() : [];
       let body = '';
       if (hist.length) {
-        body += '<section class="xa-sec" style="margin-top:16px"><div class="xa-sech"><h2 class="xa-h">搜索历史</h2>' +
-          '<button type="button" class="xa-more" data-xa="clear-history">' + icon('trash') + '清空</button></div>' +
-          '<div class="xa-chips">' + hist.map(function (w) {
+        body += '<section class="xa-search-sec">' +
+          '<div class="xa-search-sech"><h2 class="xa-search-h">搜索历史</h2>' +
+            '<button type="button" class="xa-search-clearhis" data-xa="clear-history">' + icon('trash') + '清空</button></div>' +
+          '<div class="xa-chips xa-hot-chips">' + hist.map(function (w) {
             return '<button type="button" class="xa-chip" data-xa="search-word" data-q="' + esc(w) + '">' + esc(w) + '</button>';
           }).join('') + '</div></section>';
       }
-      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">热搜</h2></div><div data-xa-hot-box>' + hotBoxHtml() + '</div></section>';
+      body += '<section class="xa-search-sec">' + searchSecHead('热搜', '') +
+        '<div data-xa-hot-box>' + hotBoxHtml() + '</div></section>';
+      body += '<div class="xa-search-hint">搜索你想听的内容</div>';
       return head + body;
     }
-    const kinds = [['album', '专辑'], ['track', '声音'], ['user', '主播']];
-    const totals = (S.searchRes && S.searchRes.totals) || {};
-    const tabs = '<div class="xa-utabs">' + kinds.map(function (k) {
-      const on = S.searchKind === k[0];
-      const n = totals[k[0]];
-      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="search-kind" data-id="' + k[0] + '">' + k[1] + (n != null && n > 0 ? '<em>' + fmtCount(n) + '</em>' : '') + '</button>';
-    }).join('') + '</div>';
-    let content = '';
-    if (S.searchLoading && !S.searchRes) content = loadingHtml('正在搜索…');
-    else if (S.searchErr && !S.searchRes) content = errStateHtml(S.searchErr, 'retry-search');
-    else if (S.searchRes) {
-      const R = S.searchRes;
-      if (S.searchKind === 'album') {
-        const list = R.albums || [];
-        content = list.length
-          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的专辑 · 共 ' + fmtCount((totals.album != null ? totals.album : list.length)) + ' 个</div><div class="xa-list">' +
-            list.map(function (a) { return albumRowHtml(a); }).join('') + '</div>' + moreBtnHtml('search-more', S.searchHasMore, S.searchLoading)
-          : emptyHtml('search', '没有找到相关专辑', '换个关键词或减少字数再试试。');
-      } else if (S.searchKind === 'track') {
-        const list = R.tracks || [];
-        content = list.length
-          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的声音 · 共 ' + fmtCount((totals.track != null ? totals.track : list.length)) + ' 个</div>' +
-            list.map(function (t) { return trackRowHtml(t); }).join('') + moreBtnHtml('search-more', S.searchHasMore, S.searchLoading)
-          : emptyHtml('search', '没有找到相关声音', '换个关键词试试。');
-      } else {
-        const list = R.anchors || [];
-        content = list.length
-          ? '<div class="xa-count">「' + esc(S.searchQ) + '」的主播 · 共 ' + fmtCount((totals.user != null ? totals.user : list.length)) + ' 位</div><div class="xa-list">' +
-            list.map(function (u) {
-              return '<button type="button" class="xa-row click" data-xa="search-word" data-q="' + esc(u.nickname) + '">' +
-                coverHtml(u, 's48 round', { title: u.nickname || '主播', cover: u.avatar || '' }) +
-                '<span class="xa-row-info"><span class="xa-row-t">' + esc(u.nickname || '主播') + '</span>' +
-                  '<span class="xa-row-s">' + esc([u.followersCount ? fmtCount(u.followersCount) + ' 粉丝' : '', u.albumsCount ? u.albumsCount + ' 张专辑' : '', u.description].filter(Boolean).join(' · ')) + '</span></span>' +
-                (u.verified ? '<span class="xa-row-r"><span class="xa-tag accent">认证</span></span>' : '') +
-              '</button>';
-            }).join('') + '</div>'
-          : emptyHtml('users', '没有找到相关主播', '换个关键词试试。');
-      }
-    }
-    return head + tabs + content;
-  }
-  function moreBtnHtml(act, has, loading) {
-    if (!has) return '';
-    return '<button type="button" class="xa-btn sec" data-xa="' + act + '" style="width:100%;margin-top:16px"' + (loading ? ' disabled' : '') + '>' + (loading ? '加载中…' : '加载更多') + '</button>';
+    return head + searchResultsHtml();
   }
 
   /* ── 专辑详情 ── */
@@ -1744,7 +1863,7 @@
       if (act === 'search-word') {
         const q = el.getAttribute('data-q') || '';
         if (!q) return;
-        S.searchQ = q; S.searchKind = 'album'; S.searchRes = null; S.searchPage = 1; S.searchErr = ''; S.searchLoading = false;
+        S.searchQ = q; S.searchKind = 'all'; S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; S.searchErr = ''; S.searchLoading = false;
         if (X.pushSearchHistory) X.pushSearchHistory(q);
         doSearch(1, false); return;
       }
@@ -1752,15 +1871,32 @@
         if (X.clearSearchHistory) X.clearSearchHistory();
         repaint(true); return;
       }
-      if (act === 'search-cancel') { hashTo('#/audiobook/online'); return; }
-      if (act === 'search-kind') {
-        if (id && id !== S.searchKind) {
-          S.searchKind = id; S.searchRes = null; S.searchPage = 1; S.searchErr = '';
-          doSearch(1, false);
-        }
+      if (act === 'search-clear') {
+        S.searchSeq++;
+        S.searchQ = ''; S.searchKind = 'all'; S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; S.searchErr = ''; S.searchLoading = false;
+        repaint(true);
+        setImmediateSafe(function () {
+          const inp = document.querySelector('.xa-search-bar input');
+          if (inp) { try { inp.focus(); } catch (e) {} }
+        });
         return;
       }
-      if (act === 'search-more') { doSearch(S.searchPage + 1, true); return; }
+      if (act === 'search-kind') {
+        const k = id || 'all';
+        if (!S.searchQ) {
+          if (k !== S.searchKind) { S.searchKind = k; repaint(true); }
+          return;
+        }
+        if (k === S.searchKind) return;
+        S.searchKind = k; S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; S.searchErr = ''; S.searchLoading = false;
+        doSearch(1, false);
+        return;
+      }
+      if (act === 'search-more') {
+        if (S.searchKind === 'all' || S.searchLoading) return;
+        doSearch(S.searchPage + 1, true);
+        return;
+      }
       if (act === 'album') {
         if (!id) return;
         hashTo('#/audiobook/online/album/' + encodeURIComponent(id));
@@ -1823,23 +1959,10 @@
       }
       if (act === 'track-menu') {
         const tid = normId(id);
-        const t = S.albumTracks.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; })[0];
+        const list = page === 'search' ? ((S.searchRes && S.searchRes.tracks) || []) : (S.albumTracks || []);
+        const t = list.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; })[0];
         if (!t) return;
-        const list = S.albumTracks;
-        const idx = list.indexOf(t);
-        const liked = S.me.likes && S.me.likes.some(function (x) { return normId(x.trackId) === tid; });
-        openSheetMenu(t.title || '章节', [
-          { label: '播放', icon: 'play', onClick: function () { playItems(list, idx); } },
-          { label: '下一首播放', icon: 'list', onClick: function () { P.playNext([X.buildTrack(t)]); toast('已设为下一首播放'); } },
-          { label: '加入播放队列', icon: 'plus', onClick: function () { P.addToQueue([X.buildTrack(t)]); toast('已加入播放队列'); } },
-          { label: '下载这一集', icon: 'download', onClick: function () { downloadTracks([t]); } },
-          { label: liked ? '取消收藏' : '收藏这一集', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
-            if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享收藏'); return; }
-            X.like(tid, t.albumId || S.albumId, !liked).then(function () {
-              S.me.loaded = false; toast(liked ? '已取消收藏' : '已收藏'); repaint(true);
-            }, function (e) { toast(errMsg(e), 'warn'); });
-          } }
-        ]);
+        openTrackMenu(t, list, page === 'search' ? '' : (S.albumId || ''));
         return;
       }
       if (act === 'multi-toggle-all') {
@@ -1941,8 +2064,12 @@
       e.preventDefault();
       const inp = f.querySelector('input[name="q"]');
       const q = inp ? String(inp.value || '').trim() : '';
-      if (!q) { S.searchQ = ''; S.searchRes = null; repaint(true); return; }
-      S.searchQ = q; S.searchKind = 'album'; S.searchRes = null; S.searchPage = 1; S.searchErr = '';
+      if (!q) {
+        S.searchSeq++;
+        S.searchQ = ''; S.searchKind = 'all'; S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; S.searchErr = ''; S.searchLoading = false;
+        repaint(true); return;
+      }
+      S.searchQ = q; S.searchRes = null; S.searchPage = 1; S.searchHasMore = false; S.searchErr = ''; S.searchLoading = false;
       if (X.pushSearchHistory) X.pushSearchHistory(q);
       doSearch(1, false);
     });

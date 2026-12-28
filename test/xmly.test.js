@@ -354,6 +354,89 @@ test('search：all 三栏解析、单栏 kind、关键词与分页校验', async
   await assert.rejects(X.search(store, { q: 'a', page: 0 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
 });
 
+test('search：单类型顶层 response 与线上蛇形字段映射', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    const core = new URL(url).searchParams.get('core');
+    if (core === 'album') {
+      return jsonRes({ ret: 200, data: { result: { response: { numFound: 2, docs: [
+        { id: 20665610, title: '三国演义（115回）', nickname: '单田芳评书', cover_path: '//imagev2.xmcdn.com/a.jpg', play: 389994309, tracks: 116, is_paid: false }
+      ] } } } });
+    }
+    if (core === 'track') {
+      return jsonRes({ ret: 200, data: { result: { response: { numFound: 1, docs: [
+        { id: 914505412, title: '第101集 三国演义', nickname: '保林叔叔讲故事', album_id: 25171945, album_title: '保林叔叔讲《三国演义》', cover_path: 'https://imagev2.xmcdn.com/t.jpg', count_play: 141354, duration: 164, is_paid: true }
+      ] } } } });
+    }
+    if (core === 'user') {
+      return jsonRes({ ret: 200, data: { result: { response: { numFound: 1, docs: [
+        { uid: 108591351, nickname: '主播甲', smallPic: '//imagev2.xmcdn.com/u.jpg', isVerified: true, tracks_counts: 5, followers_counts: 6, album_counts: 7 }
+      ] } } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const a = await X.search(store, { q: '三国演义', kind: 'album' }, { fetchImpl, now: NOW });
+  assert.equal(a.albums.length, 1);
+  assert.equal(a.albums[0].id, '20665610');
+  assert.equal(a.albums[0].cover, 'https://imagev2.xmcdn.com/a.jpg');
+  assert.equal(a.albums[0].playCount, 389994309);
+  assert.equal(a.albums[0].total, 116);
+  assert.equal(a.totals.album, 2);
+  const t = await X.search(store, { q: '三国演义', kind: 'track' }, { fetchImpl, now: NOW });
+  assert.equal(t.tracks.length, 1);
+  assert.equal(t.tracks[0].albumId, '25171945');
+  assert.equal(t.tracks[0].albumTitle, '保林叔叔讲《三国演义》');
+  assert.equal(t.tracks[0].cover, 'https://imagev2.xmcdn.com/t.jpg');
+  assert.equal(t.tracks[0].playCount, 141354);
+  assert.equal(t.tracks[0].isPaid, true);
+  const u = await X.search(store, { q: '三国演义', kind: 'user' }, { fetchImpl, now: NOW });
+  assert.equal(u.anchors.length, 1);
+  assert.equal(u.anchors[0].followersCount, 6);
+  assert.equal(u.anchors[0].albumsCount, 7);
+  assert.equal(u.anchors[0].verified, true);
+});
+
+test('search：all 兼容 result[kind].docs 直出与蛇形字段', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch(() => jsonRes({
+    ret: 200,
+    data: { result: {
+      album: { numFound: 1, docs: [
+        { id: 20665610, title: '直出专辑', nickname: '主播', cover_path: 'https://imagev2.xmcdn.com/a.jpg', play: 389994309, tracks: 116 }
+      ] },
+      track: { numFound: 1, docs: [
+        { id: 914505412, title: '直出声音', nickname: '主播', album_id: 20665610, album_title: '直出专辑', count_play: 141354, duration: 164 }
+      ] },
+      user: { numFound: 1, docs: [
+        { uid: 108591351, nickname: '直出主播', smallPic: 'https://imagev2.xmcdn.com/u.jpg', isVerified: true, tracks_counts: 5, followers_counts: 6, album_counts: 7 }
+      ] }
+    } }
+  }));
+  const r = await X.search(store, { q: '直出', kind: 'all' }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 3);
+  assert.equal(r.albums[0].cover, 'https://imagev2.xmcdn.com/a.jpg');
+  assert.equal(r.albums[0].playCount, 389994309);
+  assert.equal(r.tracks[0].albumTitle, '直出专辑');
+  assert.equal(r.tracks[0].playCount, 141354);
+  assert.equal(r.anchors[0].followersCount, 6);
+});
+
+test('hotwords：线上无 ret 结构可解析，异常 ret 仍拒绝', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const live = makeFetch(() => jsonRes({ hotWordResultList: [
+    { word: '三国演义', display_word: '三国演义' }, { word: '米小圈', display_word: '米小圈' }
+  ] }));
+  const hw = await X.hotwords(store, { fetchImpl: live, now: NOW });
+  assert.deepEqual(hw.map((x) => x.word), ['三国演义', '米小圈']);
+  const bad = makeFetch(() => jsonRes({ ret: 500, msg: '服务异常' }));
+  await assert.rejects(X.hotwords(store, { fetchImpl: bad, now: NOW, skipCache: true }), (e) => e.code === 'rejected' && e.apiCode === '500');
+  const badNoRet = makeFetch(() => jsonRes({ msg: '服务异常', hotWordResultList: [] }));
+  await assert.rejects(X.hotwords(store, { fetchImpl: badNoRet, now: NOW, skipCache: true }), (e) => e.code === 'rejected');
+});
+
 test('ranking / hotwords / related：归一化', async () => {
   X._internals.resetState();
   const store = memStore();

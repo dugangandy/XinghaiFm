@@ -321,9 +321,9 @@
   }
   function search(kw, p) {
     const o = p || {};
-    return call('search', { q: String(kw || '').trim(), kind: o.kind || 'all', page: o.page || 1, pageSize: o.pageSize || 20, refresh: o.refresh ? '1' : '' });
+    return call('search', { q: String(kw || '').trim(), kind: o.kind || 'all', page: o.page || 1, pageSize: o.pageSize || 20, v: 2, refresh: o.refresh ? '1' : '' });
   }
-  function hotwords(opts) { return call('hotwords', { refresh: opts && opts.refresh ? '1' : '' }); }
+  function hotwords(opts) { return call('hotwords', { v: 2, refresh: opts && opts.refresh ? '1' : '' }); }
   function album(id, opts) { return call('album', { albumId: normId(id), refresh: opts && opts.refresh ? '1' : '' }); }
   function albumTracks(id, p) {
     const o = p || {};

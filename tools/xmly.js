@@ -401,7 +401,9 @@ async function attempt(store, method, originKey, path, p, env, authenticated, cr
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw makeErr('invalid_json', '接口返回无效 JSON', 502);
 
-  const structured = originKey === 'hotWords' && path === '/front-vertical' && payload.response && typeof payload.response === 'object';
+  const structured = originKey === 'hotWords' &&
+    ((path === '/front-vertical' && payload.response && typeof payload.response === 'object') ||
+      (path === '/hotWordBillboard/list/2.0' && Array.isArray(payload.hotWordResultList) && !payload.msg));
   const rawCode = payload.ret !== undefined ? payload.ret : (payload.status !== undefined ? payload.status : (structured ? 200 : 0));
   const code = String(rawCode);
   const successCode = (originKey === 'search' || originKey === 'pc' || originKey === 'hotWords') ? '200' : '0';
@@ -857,7 +859,7 @@ function albumOf(row) {
     intro: text(r.intro || r.albumIntro || r.description || r.detail),
     cover: coverOf(r),
     total: nonNeg(r.tracks != null ? r.tracks : (r.totalCount != null ? r.totalCount : (r.albumTrackCount != null ? r.albumTrackCount : r.trackCount))),
-    playCount: nonNeg(r.playCount != null ? r.playCount : r.albumPlayCount),
+    playCount: nonNeg(r.playCount != null ? r.playCount : (r.albumPlayCount != null ? r.albumPlayCount : r.play)),
     subscribeCount: nonNeg(r.subscribeCount),
     score: score,
     isPaid: flag(r.isPaid != null ? r.isPaid : r.is_paid),
@@ -1176,7 +1178,7 @@ async function search(store, params, opts) {
   let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
   if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
   if (pageSize < 1 || pageSize > 50) pageSize = 20;
-  const key = [kind, page, pageSize, q].join(':');
+  const key = ['v2', kind, page, pageSize, q].join(':');
   return cached(env, 'search', key, TTL.search, !!o.skipCache, async function () {
     const res = await request(store, 'GET', 'search', '/revision/search', {
       query: {
@@ -1191,26 +1193,23 @@ async function search(store, params, opts) {
     const anchors = [];
     const totals = { album: 0, track: 0, user: 0 };
 
+    function searchSectionOf(result, section) {
+      /* 单类型搜索（core=album|track|user）的 docs 在顶层 response；core=all 在 result[section] 下 */
+      if (kind !== 'all' && result.response && typeof result.response === 'object') return result.response;
+      const sec = result[section] && typeof result[section] === 'object' ? result[section] : {};
+      return sec.response && typeof sec.response === 'object' ? sec.response : sec;
+    }
+
     function parseSection(section, dataObj) {
       const docs = (dataObj && Array.isArray(dataObj.docs)) ? dataObj.docs : [];
       totals[section] = nonNeg(dataObj && dataObj.numFound);
       docs.forEach(function (doc) {
         if (!doc || typeof doc !== 'object') return;
         if (section === 'album') {
-          const a = albumOf({
-            albumId: doc.albumId != null ? doc.albumId : doc.id, title: doc.title != null ? doc.title : doc.albumTitle,
-            nickname: doc.nickname, intro: doc.intro, coverLarge: doc.coverLarge, coverMiddle: doc.coverMiddle, coverSmall: doc.coverSmall, cover: doc.cover,
-            tracks: doc.tracks != null ? doc.tracks : doc.trackCount, playCount: doc.playCount, isPaid: doc.isPaid,
-            isFinished: doc.isFinished, uid: doc.uid
-          });
+          const a = albumOf(doc);
           if (a.id) albums.push(a);
         } else if (section === 'track') {
-          const t = trackOf({
-            trackId: doc.trackId != null ? doc.trackId : doc.id, albumId: doc.albumId, albumTitle: doc.albumTitle,
-            title: doc.title, nickname: doc.nickname, duration: doc.duration, coverLarge: doc.coverLarge,
-            coverSmall: doc.coverSmall, cover: doc.cover, playtimes: doc.playtimes, playCount: doc.playCount,
-            isPaid: doc.isPaid, createdAt: doc.createdAt
-          });
+          const t = trackOf(doc);
           if (t.id) tracks.push(t);
         } else if (section === 'user') {
           const uid = posId(doc.uid != null ? doc.uid : doc.id);
@@ -1231,12 +1230,10 @@ async function search(store, params, opts) {
 
     if (kind === 'all') {
       ['album', 'track', 'user'].forEach(function (section) {
-        const sec = result[section] && typeof result[section] === 'object' ? result[section] : {};
-        parseSection(section, sec.response && typeof sec.response === 'object' ? sec.response : sec);
+        parseSection(section, searchSectionOf(result, section));
       });
     } else {
-      const sec = result[kind] && typeof result[kind] === 'object' ? result[kind] : {};
-      parseSection(kind, sec.response && typeof sec.response === 'object' ? sec.response : sec);
+      parseSection(kind, searchSectionOf(result, kind));
     }
     return {
       kind: kind, page: page, pageSize: pageSize,
@@ -1249,7 +1246,7 @@ async function search(store, params, opts) {
 async function hotwords(store, opts) {
   const o = opts || {};
   const env = envOf(o);
-  return cached(env, 'hotwords', 'v1', TTL.search, !!o.skipCache, async function () {
+  return cached(env, 'hotwords', 'v2', TTL.search, !!o.skipCache, async function () {
     const res = await request(store, 'GET', 'hotWords', '/hotWordBillboard/list/2.0', {
       query: { categoryId: -1, size: 20 }, account: false
     }, o);
