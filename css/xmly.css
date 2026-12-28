@@ -174,13 +174,17 @@
 .xa-crumb b{color:var(--xa-sub);font-weight:400}
 .xa-ahero{display:flex;gap:20px;padding:8px 0 16px;border-bottom:1px solid var(--xa-line)}
 .xa-ainfo{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:8px}
-.xa-atitle{font-size:22px;font-weight:700;line-height:1.35;color:var(--xa-txt);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.xa-ahead,.xa-abody{display:flex;flex-direction:column;gap:8px;min-width:0}
+.xa-atitle{font-size:22px;font-weight:700;line-height:1.35;color:var(--xa-txt);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;word-break:break-word}
 .xa-asub{font-size:13px;color:var(--xa-sub);line-height:1.4}
 .xa-astat{font-size:12px;color:var(--xa-dim);line-height:1.4}
 .xa-atags{display:flex;gap:8px;flex-wrap:wrap}
+.xa-adesc-wrap{position:relative;min-width:0}
 .xa-adesc{font-size:13px;line-height:1.65;color:var(--xa-sub);white-space:pre-wrap;word-break:break-word}
 .xa-adesc.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.xa-expand{color:var(--xa-accent);margin-left:4px;white-space:nowrap;font-size:12px}
+.xa-adesc-wrap .xa-expand{position:absolute;right:0;bottom:0;color:var(--xa-accent);white-space:nowrap;font-size:12px;line-height:1.65;
+  margin:0;padding:0 0 0 18px;height:auto;background:linear-gradient(90deg,transparent,var(--xa-bg) 42%)}
+.xa-adesc-wrap.open .xa-expand{position:static;display:block;margin:4px 0 0 auto;padding:0;background:none}
 .xa-aacts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
 .xa-aacts .xa-btn.pri{flex:1;min-width:150px}
 .xa-dcols{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:24px;padding-top:16px}
@@ -210,8 +214,9 @@
 /* 我的 */
 .xa-acc{background:var(--xa-card);border:1px solid var(--xa-line);border-radius:8px;padding:14px 16px}
 .xa-acc-top{display:flex;align-items:center;gap:12px}
-.xa-acc-name{font-size:16px;font-weight:600;line-height:1.4;color:var(--xa-txt)}
-.xa-acc-uid{font-size:12px;color:var(--xa-dim);margin-top:2px}
+.xa-acc-top > div{flex:1;min-width:0}
+.xa-acc-name{font-size:16px;font-weight:600;line-height:1.4;color:var(--xa-txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xa-acc-uid{font-size:12px;color:var(--xa-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .xa-acc-top .xa-tag{margin-left:auto}
 .xa-acc-note{font-size:12px;color:var(--xa-dim);margin-top:8px;line-height:1.55}
 .xa-quota{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--xa-line)}
@@ -261,7 +266,7 @@
 .xa-gee{min-height:52px;border-radius:6px;border:1px solid var(--xa-line);background:var(--xa-card);display:flex;align-items:center;gap:10px;padding:8px 12px}
 .xa-gee-ico{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex:none;color:var(--xa-ok);border:1px solid var(--xa-line)}
 .xa-gee-ico .i{width:15px;height:15px}
-.xa-gee b{font-size:13px;font-weight:500;color:var(--xa-txt);flex:1}
+.xa-gee b{font-size:13px;font-weight:500;color:var(--xa-txt);flex:1;min-width:0}
 .xa-gee span{font-size:12px;color:var(--xa-ok)}
 .xa-gee button{font-size:12px;color:var(--xa-accent);white-space:nowrap}
 .xa-modal .xa-btn.pri.full{width:100%;margin-top:16px;height:44px}
@@ -322,10 +327,17 @@
   .xa-sec{margin-top:20px}
   .xa-more{font-size:11.5px}
   .xa-subhead{min-height:44px;padding:0 0 8px}
-  .xa-ahero{gap:12px;padding:4px 0 12px}
+  .xa-ahero{display:grid;grid-template-columns:108px minmax(0,1fr);column-gap:12px;row-gap:0;align-items:start;padding:4px 0 12px}
+  .xa-ahero > .xa-cov{grid-column:1;grid-row:1}
+  .xa-ahero > .xa-ainfo{display:contents}
+  .xa-ahead{grid-column:2;grid-row:1;min-width:0;gap:4px}
+  .xa-abody{grid-column:1 / -1;grid-row:2;min-width:0;gap:10px;margin-top:12px}
   .xa-cov.a108{width:96px;height:96px;font-size:32px}
   .xa-cov.d184{width:108px;height:108px;font-size:38px}
   .xa-atitle{font-size:16px;line-height:1.4}
+  .xa-adesc{font-size:12.5px;line-height:1.6}
+  .xa-aacts{margin-top:0;flex-wrap:nowrap}
+  .xa-aacts .xa-btn.pri{min-width:0}
   .xa-aacts .xa-btn{height:44px}
   .xa-aacts .xa-btn.icon{width:44px}
   .xa-btn{min-height:44px}

@@ -1301,23 +1301,29 @@
       '<div class="xa-crumb"><button type="button" data-xa="back">有声书</button><span>/</span><b>专辑详情</b></div>' +
       '<div class="xa-ahero">' + coverHtml(a, 'd184', { title: a.title || '' }) +
         '<div class="xa-ainfo">' +
-          '<div class="xa-atitle">' + esc(a.title || '未命名专辑') + '</div>' +
-          '<div class="xa-asub">' + esc([a.artist ? '主播 ' + a.artist : '', a.finished ? '已完结' : ''].filter(Boolean).join(' · ') || '喜马拉雅有声书') + '</div>' +
-          '<div class="xa-astat">' + esc([(a.total || S.albumTotal || 0) + ' 集', a.playCount ? fmtCount(a.playCount) + ' 次播放' : '', a.score ? '评分 ' + a.score : ''].filter(Boolean).join(' · ')) + '</div>' +
-          '<div class="xa-atags">' + tags.map(function (t) { return '<span class="xa-tag">' + esc(t) + '</span>'; }).join('') +
-            (a.isPaid ? '<span class="xa-tag">付费内容</span>' : '<span class="xa-tag accent">免费内容</span>') +
-            (subscribed ? '<span class="xa-tag ok">已订阅</span>' : '') + '</div>' +
-          (desc
-            ? '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">' + esc(desc) +
-                (desc.length > 60
-                  ? '<button type="button" class="xa-expand" data-xa="album-desc">' + (S.albumDescOpen ? '收起' : '展开') + '</button>'
-                  : '') + '</div>'
-            : '') +
-          '<div class="xa-aacts">' +
-            '<button type="button" class="xa-btn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
-            '<button type="button" class="xa-btn sec' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + (subscribed ? '已订阅' : '订阅') + '</button>' +
-            '<button type="button" class="xa-btn icon" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
-            '<button type="button" class="xa-btn icon' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
+          '<div class="xa-ahead">' +
+            '<div class="xa-atitle">' + esc(a.title || '未命名专辑') + '</div>' +
+            '<div class="xa-asub">' + esc([a.artist ? '主播 ' + a.artist : '', a.finished ? '已完结' : ''].filter(Boolean).join(' · ') || '喜马拉雅有声书') + '</div>' +
+            '<div class="xa-astat">' + esc([(a.total || S.albumTotal || 0) + ' 集', a.playCount ? fmtCount(a.playCount) + ' 次播放' : '', a.score ? '评分 ' + a.score : ''].filter(Boolean).join(' · ')) + '</div>' +
+          '</div>' +
+          '<div class="xa-abody">' +
+            '<div class="xa-atags">' + tags.map(function (t) { return '<span class="xa-tag">' + esc(t) + '</span>'; }).join('') +
+              (a.isPaid ? '<span class="xa-tag">付费内容</span>' : '<span class="xa-tag accent">免费内容</span>') +
+              (subscribed ? '<span class="xa-tag ok">已订阅</span>' : '') + '</div>' +
+            (desc
+              ? '<div class="xa-adesc-wrap' + (S.albumDescOpen ? ' open' : '') + '">' +
+                  '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">' + esc(desc) + '</div>' +
+                  (desc.length > 60
+                    ? '<button type="button" class="xa-expand" data-xa="album-desc">' + (S.albumDescOpen ? '收起' : '展开') + '</button>'
+                    : '') +
+                '</div>'
+              : '') +
+            '<div class="xa-aacts">' +
+              '<button type="button" class="xa-btn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+              '<button type="button" class="xa-btn sec' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + (subscribed ? '已订阅' : '订阅') + '</button>' +
+              '<button type="button" class="xa-btn icon" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
+              '<button type="button" class="xa-btn icon' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
+            '</div>' +
           '</div>' +
         '</div>' +
       '</div>';
