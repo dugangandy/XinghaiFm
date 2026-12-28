@@ -359,8 +359,8 @@ test('home：部分失败不写缓存，下一次请求会重试失败的推荐�
   const store = memStore();
   let failHot = true;
   const fetchImpl = async function (url) {
-    if (url.indexOf('/personalized/newsong') >= 0) {
-      return res({ code: 200, result: [{ id: 1, name: '新歌', song: { id: 1, name: '新歌', artists: [{ name: 'A' }], duration: 1000 } }] });
+    if (url.indexOf('/v1/discovery/new/songs') >= 0) {
+      return res({ code: 200, data: [{ id: 1, name: '新歌', ar: [{ name: 'A' }], al: { name: 'AL', picUrl: 'http://p/n.jpg' }, dt: 1000, fee: 1 }] });
     }
     if (url.indexOf('/personalized/playlist') >= 0) {
       return res({ code: 200, result: [{ id: 9, name: '歌单', picUrl: 'http://p/pl.jpg', playCount: 12 }] });
@@ -394,10 +394,64 @@ test('home：部分失败不写缓存，下一次请求会重试失败的推荐�
   assert.equal(b.artists[0].pic, 'https://p/a.jpg');
   assert.equal(b.albums.length, 1);
   assert.equal(b.albums[0].artist, '歌手');
+  assert.equal(b.newsong.length, 1);
+  assert.equal(b.newsong[0].id, '1');
+  assert.equal(b.newsong[0].name, '新歌');
+  assert.deepEqual(b.newsong[0].artist, ['A']);
+  assert.equal(b.newsong[0].pic, 'https://p/n.jpg');
   assert.equal(b.dailySongs.length, 1);
   assert.equal(b.dailySongs[0].id, '31');
   assert.deepEqual(b.dailySongs[0].artist, ['C']);
   assert.equal(b.dailySongs[0].pic, 'https://p/d.jpg');
+});
+
+test('home.newsong 与 newsongs 子页同源：首页取前 8 首、子页刷新后首页缓存失效、上游空列表不算失败', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const t0 = Date.UTC(2026, 11, 27, 2, 0, 0);
+  const now = function () { return t0; };
+  let version = 0;
+  let empty = false;
+  const fetchImpl = async function (url) {
+    if (url.indexOf('/v1/discovery/new/songs') >= 0) {
+      if (empty) return res({ code: 200, data: [] });
+      const arr = [];
+      for (let i = 1; i <= 10; i++) {
+        arr.push({ id: version * 100 + i, name: '新歌' + (version * 100 + i), ar: [{ name: 'A' }], al: { name: 'AL', picUrl: 'http://p/n.jpg' }, dt: 1000, fee: 0 });
+      }
+      return res({ code: 200, data: arr });
+    }
+    if (url.indexOf('/personalized/playlist') >= 0) return res({ code: 200, result: [{ id: 9, name: '歌单', picUrl: 'http://p/pl.jpg' }] });
+    if (url.indexOf('/v6/playlist/detail') >= 0) return res({ code: 200, playlist: { tracks: [{ id: 2, name: '热歌', ar: [{ name: 'B' }], al: { name: 'AL' }, dt: 1000 }] } });
+    if (url.indexOf('/artist/list') >= 0) return res({ code: 200, artists: [] });
+    if (url.indexOf('/discovery/newAlbum') >= 0) return res({ code: 200, albums: [] });
+    if (url.indexOf('/v3/discovery/recommend/songs') >= 0) return res({ code: 200, data: { dailySongs: [] } });
+    return res({ code: 500 });
+  };
+
+  const a = await N.home(store, { fetchImpl: fetchImpl, now: now });
+  assert.equal(a.newsong.length, 8, '首页只取前 8 首');
+  assert.deepEqual(a.newsong.map(function (x) { return x.id; }), ['1', '2', '3', '4', '5', '6', '7', '8']);
+  assert.ok(a.failed.indexOf('newsong') < 0);
+  const sub = await N.newsongs(store, { fetchImpl: fetchImpl, now: now });
+  assert.equal(sub.length, 10);
+  assert.deepEqual(sub.slice(0, 8).map(function (x) { return x.id; }), a.newsong.map(function (x) { return x.id; }), '首页与子页前 8 首一致');
+
+  /* 子页刷新得到新一批新歌：服务端首页缓存失效，下次 home() 重新聚合拿到新列表 */
+  version = 1;
+  await N.newsongs(store, { skipCache: true, fetchImpl: fetchImpl, now: now });
+  const b = await N.home(store, { fetchImpl: fetchImpl, now: now });
+  assert.deepEqual(b.newsong.map(function (x) { return x.id; }), ['101', '102', '103', '104', '105', '106', '107', '108']);
+
+  /* 上游回空列表：首页保留空态（不算 failed），子页仍给出「暂时还没有歌曲」提示 */
+  N._internals.clearCaches();
+  empty = true;
+  const c = await N.home(store, { fetchImpl: fetchImpl, now: now });
+  assert.deepEqual(c.newsong, []);
+  assert.ok(c.failed.indexOf('newsong') < 0, '空列表不应当作分区失败');
+  await assert.rejects(function () {
+    return N.newsongs(store, { skipCache: true, fetchImpl: fetchImpl, now: now });
+  }, /稍后再试/);
 });
 
 test('simi / playlists：相似歌曲归一化并排除种子，更多歌单取前 N', async () => {

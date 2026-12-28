@@ -196,7 +196,7 @@
     return String(v == null ? '' : v).trim().replace(/^music:netease:/, '');
   }
 
-  /* ── 喜欢（本机收藏，按用户隔离；不写网易云账号，原因同搜索历史）── */
+  /* ── 收藏（本机，按用户隔离；不写网易云账号，原因同搜索历史）── */
   function liked() {
     const v = FM.store.read('online.liked', []);
     if (!Array.isArray(v)) return [];
@@ -278,7 +278,7 @@
     return changed;
   }
 
-  /* ── 收藏歌手 / 专辑（本机，和喜欢歌曲同层）── */
+  /* ── 收藏歌手 / 专辑（本机，和收藏歌曲同层）── */
   function favList(key) {
     const v = FM.store.read(key, []);
     return Array.isArray(v) ? v.filter(function (x) { return x && String(x.id || '').trim(); }) : [];

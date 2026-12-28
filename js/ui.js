@@ -3865,7 +3865,7 @@
      发现 / 榜单 / 歌手是同页签子页，数据来自 home() 一次聚合与 playlists / simi 接口。 */
   const OH_TILES = [
     { key: 'newsong', label: '新歌速递', ic: 'music', cls: 'oh-t1' },
-    { key: 'charts', label: '热门榜单', ic: 'chart', cls: 'oh-t2' },
+    { key: 'charts', label: '热门排行榜', ic: 'chart', cls: 'oh-t2' },
     { key: 'discover', label: '推荐歌单', ic: 'playlist', cls: 'oh-t3' },
     { key: 'artists', label: '热门歌手', ic: 'mic', cls: 'oh-t4' },
     { key: 'albums', label: '新碟上架', ic: 'star', cls: 'oh-t5' },
@@ -4103,7 +4103,7 @@
     const head = ohHead('新歌速递', '今日上新', ohMore('更多', ' data-oh-newsongs'));
     if (!list.length) {
       return '<section class="oh-sec" id="ol-sec-newsong">' + head +
-        (failed ? ohFailHtml('新歌加载失败') : '<div class="oh-empty">暂无新歌，去榜单看看</div>') + '</section>';
+        (failed ? ohFailHtml('新歌加载失败') : '<div class="oh-empty">暂无新歌，去排行榜看看</div>') + '</section>';
     }
     return '<section class="oh-sec" id="ol-sec-newsong">' + head +
       '<div class="oh-list oh-only-m">' + list.slice(0, 5).map(function (s, i) { return ohRowHtml(s, i, 'newsong'); }).join('') + '</div>' +
@@ -4122,13 +4122,13 @@
   function ohChartsSection(H) {
     const charts = H.charts || [];
     const partial = charts.length > 0 && (H.failed || []).indexOf('charts') >= 0;
-    const head = ohHead('排行榜', '实时热度', ohMore('完整榜单', ' data-ol-nav="charts"'));
+    const head = ohHead('排行榜', '实时热度', ohMore('完整排行榜', ' data-ol-nav="charts"'));
     if (!charts.length) {
       if ((H.failed || []).indexOf('charts') < 0) return '';
       return '<section class="oh-sec">' + head + ohFailHtml('排行榜加载失败') + '</section>';
     }
     return '<section class="oh-sec">' + head +
-      (partial ? '<div class="oh-note">部分榜单加载失败，已显示可用的榜单</div>' : '') +
+      (partial ? '<div class="oh-note">部分排行榜加载失败，已显示可用的排行榜</div>' : '') +
       '<div class="oh-charts">' + charts.map(function (c) { return ohChartCard(c, false); }).join('') + '</div></section>';
   }
 
@@ -5019,7 +5019,7 @@
       { label: liked ? '取消收藏' : '收藏', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
         const on = FM.online.toggleLike(it);
         oaRenderKeepScroll();
-        toast(on ? '已加入喜欢' : '已取消喜欢');
+        toast(on ? '已收藏' : '已取消收藏');
       } }
     ]);
   }
@@ -5840,6 +5840,10 @@
         if (isNs) {
           onlineState.nsList = list;
           onlineState.nsAt = Date.now();
+          /* 与推荐页「新歌速递」区块同源：子页拿到 / 刷新到新列表后同步首页内存数据，并清掉客户端 home 缓存，
+             避免回到推荐页时仍显示旧的 6 首或与子页列表不一致 */
+          if (onlineState.home) onlineState.home.newsong = list.slice(0, 8);
+          if (FM.ocache && FM.ocache.del) { try { FM.ocache.del('home?').catch(function () {}); } catch (e) {} }
         } else if (isHeart) {
           onlineState.heartList = list;
           onlineState.heartAt = Date.now();
@@ -6172,7 +6176,7 @@
     const changed = FM.online.setLikedMany(items, !wasAll);
     onlineDailyPaintLikes();
     if (wasAll) toast(changed ? '已取消收藏全部' : '收藏里本来就没有' + nm);
-    else if (!changed) toast(nm + '已在喜欢中');
+    else if (!changed) toast(nm + '已在收藏中');
     else toast(changed === items.length ? '已收藏全部 ' + items.length + ' 首' : '已收藏 ' + changed + ' 首');
   }
   function onlineDailyPaintLikes() {
@@ -6466,7 +6470,7 @@
     const on = !allLiked;
     const changed = FM.online.setLikedMany(items, on);
     onlineDailyPaintLikes();
-    if (on) toast(changed === items.length ? '已收藏 ' + items.length + ' 首' : (changed ? '已收藏 ' + changed + ' 首' : '所选歌曲已在喜欢中'));
+    if (on) toast(changed === items.length ? '已收藏 ' + items.length + ' 首' : (changed ? '已收藏 ' + changed + ' 首' : '所选歌曲已在收藏中'));
     else toast(changed ? '已取消收藏 ' + changed + ' 首' : '所选歌曲本来就没有收藏');
   }
   function onlineDailyPlayNextSel(items) {
@@ -6541,7 +6545,7 @@
       { label: liked ? '取消收藏' : '收藏', icon: liked ? 'heart-fill' : 'heart', onClick: function () {
         const on = FM.online.toggleLike(it);
         onlineDailyPaintLikes();
-        toast(on ? '已加入喜欢' : '已取消喜欢');
+        toast(on ? '已收藏' : '已取消收藏');
       } }
     ]);
   }
@@ -7152,7 +7156,7 @@
         else playOnlineItems([song], 0);
       } else if (act === 'fav') {
         const on = FM.online.toggleLike(song);
-        toast(on ? '已加入喜欢' : '已取消喜欢');
+        toast(on ? '已收藏' : '已取消收藏');
         onlinePaintResults();
       } else if (act === 'dl') {
         onlineStartDownload(song);
@@ -8299,7 +8303,7 @@
         const it = (onlineState.artistDetailState.hot || []).filter(function (x) { return String(x.id) === String(id); })[0] || { id: id };
         const on = FM.online.toggleLike(it);
         oaRenderKeepScroll();
-        toast(on ? '已加入喜欢' : '已取消喜欢');
+        toast(on ? '已收藏' : '已取消收藏');
         return;
       }
       const oaMoreSong = e.target.closest('[data-oa-more-song]');
@@ -8381,7 +8385,7 @@
           const it = odItems.filter(function (x) { return String(x.id) === oid; })[0] || { id: oid };
           const on = FM.online.toggleLike(it);
           onlineDailyPaintLikes();
-          toast(on ? '已加入喜欢' : '已取消喜欢');
+          toast(on ? '已收藏' : '已取消收藏');
           return;
         }
         const odMore = e.target.closest('[data-od-more]');
@@ -8479,7 +8483,7 @@
         const it = onlineState.searchPlay[Number(osFavSong.dataset.idx) || 0];
         if (it) {
           const on = FM.online.toggleLike(it);
-          toast(on ? '已加入喜欢' : '已取消喜欢');
+          toast(on ? '已收藏' : '已取消收藏');
           onlinePaintResults();
         }
         return;
@@ -8535,7 +8539,7 @@
           b.setAttribute('aria-label', on ? '取消收藏' : '收藏');
           b.innerHTML = icon(on ? 'heart-fill' : 'heart');
         });
-        toast(on ? '已加入喜欢' : '已取消喜欢');
+        toast(on ? '已收藏' : '已取消收藏');
         return;
       }
       const plplay = e.target.closest('[data-oh-plplay]');
@@ -14247,7 +14251,7 @@
     btns.forEach(function (btn) {
       btn.classList.toggle('liked', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      btn.title = on ? (t.music ? '取消喜欢' : '取消收藏') : (t.music ? '喜欢' : '收藏');
+      btn.title = on ? '取消收藏' : '收藏';
       btn.setAttribute('aria-label', btn.title);
       btn.innerHTML = icon(on ? 'heart-fill' : 'heart');
     });
@@ -14593,7 +14597,7 @@
     if (mode === 'online') {
       return [
         { key: 'all', label: '全部' },
-        { key: 'like', label: '我喜欢' },
+        { key: 'like', label: '已收藏' },
         { key: 'vip', label: 'VIP' }
       ];
     }
@@ -14893,7 +14897,7 @@
         id: t.mid, name: t.title, artist: t.sub ? String(t.sub).split(' / ') : [],
         album: t.album, pic: t.pic || t.image, duration: Math.round((Number(t.duration) || 0) * 1000)
       });
-      toast(on ? '已添加到「我喜欢」' : '已取消喜欢');
+      toast(on ? '已收藏' : '已取消收藏');
       mpPaintLike(t);
       mpRenderPanelIfMusic();
     } else {
@@ -15023,7 +15027,7 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); mpOpenLyrics(); }
       });
     }
-    /* 全屏歌词页：点行跳转 / 喜欢 / 返回封面 / 播放暂停 / 下一首 */
+    /* 全屏歌词页：点行跳转 / 收藏 / 返回封面 / 播放暂停 / 下一首 */
     if (refs.mpLrcList) {
       refs.mpLrcList.addEventListener('click', function (e) {
         const line = e.target.closest('[data-mp-lrc-seek]');

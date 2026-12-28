@@ -639,20 +639,11 @@ async function home(store, opts) {
   const cookie = cookieHeaderFromAuth(auth);
 
   async function newsong() {
-    const r = await eapiRequest('/eapi/personalized/newsong', { limit: 8 }, cookie, deps);
-    const arr = Array.isArray(r.json.result) ? r.json.result : [];
-    return arr.slice(0, 8).map(function (it) {
-      const s = (it && it.song) || {};
-      return {
-        id: String((it && it.id) || s.id || ''),
-        name: String((it && it.name) || s.name || ''),
-        artist: normArtist(s.artists || s.ar || []),
-        album: String((s.album && s.album.name) || ''),
-        pic: httpsUrl((it && it.picUrl) || s.picUrl || (s.album && s.album.picUrl) || ''),
-        duration: Number(s.duration || s.dt || 0),
-        fee: Number(s.fee != null ? s.fee : 0)
-      };
-    }).filter(function (x) { return x.id && x.name; });
+    /* 与「新歌速递」子页共用同一数据源（/eapi/v1/discovery/new/songs，limit 50 + 同一份缓存），
+       首页取前 8 首，保证区块内容与右上角「更多」打开的列表一致；
+       空列表不算分区失败，首页仍显示空态 */
+    const list = await fetchNewsongs(store, { limit: 50, skipCache: deps.skipCache, fetchImpl: deps.fetchImpl, now: deps.now });
+    return list.slice(0, 8);
   }
   async function hot() {
     const r = await eapiRequest('/eapi/v6/playlist/detail', { id: HOT_PLAYLIST_ID, n: 10, s: 0 }, cookie, deps);
@@ -1022,9 +1013,10 @@ async function heart(store, opts) {
   return fresh;
 }
 
-/* ── 新歌速递子页：网易云新歌速递（不要求登录，最多取 100 首，默认 50）──
-   上游一次可能回 100 首，这里按 limit 截断；5 分钟内命中缓存，refresh 穿透 */
-async function newsongs(store, opts) {
+/* ── 新歌速递数据（首页区块与子页共用）：网易云新歌速递（不要求登录，最多取 100 首，默认 50）──
+   上游一次可能回 100 首，这里按 limit 截断；5 分钟内命中缓存，refresh 穿透。
+   返回空数组不抛错（首页按空态处理），子页由 newsongs() 统一转成「暂时还没有歌曲」提示 */
+async function fetchNewsongs(store, opts) {
   const deps = depsOf(opts);
   const lim = Math.min(100, Math.max(1, parseInt((opts && opts.limit), 10) || 50));
   if (!deps.skipCache) {
@@ -1037,8 +1029,17 @@ async function newsongs(store, opts) {
   if (j.code != null && Number(j.code) !== 200) throw makeErr('新歌速递暂不可用', 502);
   const arr = Array.isArray(j.data) ? j.data : (Array.isArray(j.songs) ? j.songs : []);
   const items = arr.map(normalizeTrack).filter(function (x) { return x.id && x.name; }).slice(0, lim);
+  if (items.length) {
+    newsongCache.set(lim, { v: items, t: deps.now() + 5 * 60 * 1000 });
+    /* 新歌列表变了，首页缓存一并失效，避免首页区块与子页列表不一致 */
+    homeCache.at = 0;
+  }
+  return items;
+}
+
+async function newsongs(store, opts) {
+  const items = await fetchNewsongs(store, opts);
   if (!items.length) throw makeErr('新歌速递暂时还没有歌曲，请稍后再试', 502);
-  newsongCache.set(lim, { v: items, t: deps.now() + 5 * 60 * 1000 });
   return items;
 }
 

@@ -527,7 +527,7 @@ body.music-route #view{background:var(--ol-bg)}
   --ol-shadow-1:0 6px 18px -12px rgba(24,24,48,.22);
   --ol-shadow-2:0 16px 34px -20px rgba(24,24,48,.30);
   --ol-sk:#ECECF5;
-  --ol-head-bg:rgba(255,255,255,.88);
+  --ol-head-bg:rgba(246,246,251,.88);
 }
 .online-view .online-body{min-width:0;padding-bottom:0}
 .online-view b,.online-view em,.online-view i,.online-view u{font-style:normal}
@@ -538,7 +538,7 @@ body.music-route #view{background:var(--ol-bg)}
    导致导航压住下方内容（手机端发现页标题被搜索框遮掉一截） */
 .oh-head{
   position:sticky;top:-8px;z-index:24;
-  background:var(--ol-surface);
+  background:var(--ol-bg);
   border-bottom:1px solid var(--ol-line);
 }
 .oh-head-in{
@@ -571,7 +571,7 @@ body.music-route #view{background:var(--ol-bg)}
 .oh-search{
   flex:1;max-width:372px;margin-left:8px;height:40px;padding:0 7px 0 13px;min-width:0;
   display:flex;align-items:center;gap:8px;border-radius:999px;
-  background:var(--ol-chip);border:1px solid transparent;color:var(--ol-text);
+  background:var(--ol-surface);border:1px solid var(--ol-line);color:var(--ol-text);
   cursor:pointer;transition:background .18s var(--ease),border-color .18s var(--ease);
 }
 .oh-search:hover{background:var(--ol-surface);border-color:var(--ol-line-2)}
@@ -596,7 +596,7 @@ body.music-route #view{background:var(--ol-bg)}
 .oh-head .ol-acct-txt{font-size:12px;color:var(--ol-text-2)}
 .oh-head .ol-acct-txt b{color:var(--ol-text);font-weight:600}
 .oh-head .ol-login-btn{background:var(--ol-grad-primary);color:#fff;box-shadow:none;height:30px;padding:0 13px;font-size:12px}
-.oh-head .ol-acct-btn{height:28px;background:var(--ol-chip);border-color:var(--ol-line);color:var(--ol-text-2)}
+.oh-head .ol-acct-btn{height:28px;background:var(--ol-surface);border-color:var(--ol-line);color:var(--ol-text-2)}
 
 /* ── 封面与兜底色板 ── */
 .oh-cover{

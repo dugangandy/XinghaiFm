@@ -291,7 +291,7 @@
 #sheet.is-music .mp-lyric:hover .mp-lrc-cur{color:#fff}
 #sheet.is-music .mp-lyric[hidden]{display:none}
 
-/* 操作行：喜欢 / 下载 / 歌曲信息（贴底锚点：吸收歌词区剩余高度，最小间距 18px） */
+/* 操作行：收藏 / 下载 / 歌曲信息（贴底锚点：吸收歌词区剩余高度，最小间距 18px） */
 #sheet.is-music .mp-actions{
   display:flex;
   align-items:center;
