@@ -23,6 +23,9 @@ function load(opts) {
     ui: {},
     fs: {}
   };
+  if (o.xmly) Object.assign(FM.xmly, o.xmly);
+  if (o.ui) Object.assign(FM.ui, o.ui);
+  if (o.fs) Object.assign(FM.fs, o.fs);
   const sandbox = {
     FM: FM,
     location: { hash: '' },
@@ -259,4 +262,82 @@ test('homeTabsHtml：二级 pageTab 页签渲染与高亮', function () {
   const html = U.homeTabsHtml([{ id: 31, title: '推荐' }, { id: 32, title: '完结' }], 32);
   assert.ok(html.indexOf('data-xa="home-tab" data-id="31"') >= 0);
   assert.ok(html.indexOf('class="on" data-xa="home-tab" data-id="32"') >= 0);
+});
+
+test('听时：fmtQuota / quotaText 与账号卡查询/领取入口，去掉不自动领取文案', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.fmtQuota(0), '0 小时 0 分 0 秒');
+  assert.strictEqual(U.fmtQuota(3661), '1 小时 1 分 1 秒');
+  assert.strictEqual(U.fmtQuota(-5), '0 小时 0 分 0 秒');
+  assert.strictEqual(U.fmtQuota('bad'), '0 小时 0 分 0 秒');
+  U.S.quota = { remainingSeconds: 7200 };
+  U.S.quotaLoading = false; U.S.quotaErr = '';
+  assert.strictEqual(U.quotaText(), '2 小时 0 分 0 秒');
+  U.S.quota = null; U.S.quotaLoading = true;
+  assert.strictEqual(U.quotaText(), '查询中…');
+  U.S.quotaLoading = false; U.S.quotaErr = '失败';
+  assert.strictEqual(U.quotaText(), '未核验');
+  U.S.quotaErr = '';
+  assert.strictEqual(U.quotaText(), '未查询');
+  assert.ok(SRC.indexOf('不自动领取') < 0, '去掉不自动领取文案');
+  assert.ok(SRC.indexOf('前往喜马拉雅 App 领取') < 0, '去掉引导去 App 领取文案');
+  assert.ok(SRC.indexOf('data-xa="claim"') >= 0);
+  assert.ok(SRC.indexOf('data-xa="quota"') >= 0);
+  assert.ok(SRC.indexOf('领取听时') >= 0);
+  assert.ok(SRC.indexOf('可用听时') >= 0);
+});
+
+test('听时：查询与领取并发不残留 loading、uncertain 标记、非管理员不可领取、登录失效转未登录', async function () {
+  let resolveQuota, resolveClaim;
+  const toasts = [];
+  const UI = load({
+    ui: { toast: function (m, t) { toasts.push({ m: m, t: t }); } },
+    xmly: {
+      quota: function () { return new Promise(function (r) { resolveQuota = r; }); },
+      claim: function () { return new Promise(function (r) { resolveClaim = r; }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true };
+  const p1 = U.loadQuota();
+  assert.strictEqual(U.S.quotaLoading, true);
+  const p2 = U.claimQuota();
+  assert.strictEqual(U.S.claiming, true);
+  resolveClaim({ ok: true, quota: { remainingSeconds: 7200, newDevice: false, checkedAt: 1 } });
+  await p2;
+  assert.strictEqual(U.S.claiming, false);
+  assert.strictEqual(U.S.quota && U.S.quota.remainingSeconds, 7200);
+  assert.strictEqual(U.S.quotaLoading, false, '领取成功后不残留查询中');
+  resolveQuota({ remainingSeconds: 1, newDevice: false, checkedAt: 2 });
+  await p1;
+  assert.strictEqual(U.S.quota.remainingSeconds, 7200, '旧查询结果不回写');
+  assert.strictEqual(toasts[0].t, 'ok');
+
+  const Uc = load({ xmly: { claim: function () { return Promise.reject(Object.assign(new Error('x'), { code: 'uncertain' })); } } })._internals;
+  Uc.S.status = { loggedIn: true };
+  assert.strictEqual(await Uc.claimQuota(), null);
+  assert.strictEqual(Uc.S.claimUncertain, true);
+  assert.ok(Uc.S.quotaErr.indexOf('不要重复领取') >= 0);
+
+  const Ur = load({ xmly: { claim: function () { return Promise.reject(Object.assign(new Error('x'), { code: 'reward_rejected' })); } } })._internals;
+  Ur.S.status = { loggedIn: true };
+  await Ur.claimQuota();
+  assert.strictEqual(Ur.S.claimUncertain, false);
+  assert.ok(Ur.S.quotaErr.indexOf('未成功') >= 0);
+
+  let called = 0;
+  const Un = load({
+    fs: { serverReached: true, isAdmin: false },
+    xmly: { claim: function () { called++; return Promise.resolve({}); } }
+  })._internals;
+  Un.S.status = { loggedIn: true };
+  assert.strictEqual(await Un.claimQuota(), null);
+  assert.strictEqual(called, 0, '非管理员不触发领取');
+
+  const Ue = load({ xmly: { quota: function () { return Promise.reject(Object.assign(new Error('expired'), { code: 'login_expired' })); } } })._internals;
+  Ue.S.status = { loggedIn: true };
+  await Ue.loadQuota();
+  assert.strictEqual(Ue.S.status.loggedIn, false);
+  assert.strictEqual(Ue.S.quotaErr, '');
+  assert.ok(Ue.S.me.err.indexOf('登录已失效') >= 0);
 });

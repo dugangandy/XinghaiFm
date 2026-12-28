@@ -566,3 +566,141 @@ test('resolveStreamUrl：跟随 mobile 跳转并校验 CDN 落地地址；非 CD
   assert.equal(X.isCdnAllowed('https://evil.com/a.mp3'), false);
   assert.equal(X.isCdnAllowed('https://xmcdn.com.evil.com/a.mp3'), false);
 });
+
+function encDuration(text) {
+  const c = nodeCrypto.createCipheriv('aes-128-ecb', XC.DURATION_KEY, null);
+  const out = Buffer.concat([c.update(Buffer.from(text, 'utf8')), c.final()])
+    .toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
+  return out + '\n';
+}
+
+test('quota：config 活动签名、解密听时余额、newDevice 缺省与异常校验', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  await assert.rejects(X.quota(store, { now: NOW }), (e) => e.code === 'login_required');
+  X._internals.saveCred(store, { uid: '777', token: 'tok7', deviceId: 'dev-7' }, { now: () => 1, secret: 'sec' });
+  let mode = 'ok';
+  const fetchImpl = makeFetch((url, init) => {
+    assert.ok(url.indexOf('https://mobile.ximalaya.com/lite-mobile/audi/func/v1/config') === 0);
+    assert.equal(init.method, 'POST');
+    const body = JSON.parse(init.body);
+    assert.equal(body.deviceId, 'dev-7');
+    assert.equal(body.timestamp, String(NOW()));
+    assert.equal(body.uid, undefined);
+    assert.equal(body.signature, XC.activitySignature({ deviceId: 'dev-7', timestamp: String(NOW()), uid: '777' }));
+    assert.match(init.headers['Cookie'], /1&_token=777&tok7/);
+    if (mode === 'newdev') {
+      return jsonRes({ ret: 0, data: { newDevice: encDuration('true|' + NOW()) } });
+    }
+    if (mode === 'stale') {
+      return jsonRes({ ret: 0, data: {
+        newDevice: encDuration('false|' + NOW()),
+        availableListenDuration: encDuration('100|' + (NOW() - 200000))
+      } });
+    }
+    if (mode === 'baddev') {
+      return jsonRes({ ret: 0, data: { newDevice: encDuration('yes|' + NOW()) } });
+    }
+    if (mode === 'nulldur') {
+      return jsonRes({ ret: 0, data: { newDevice: encDuration('true|' + NOW()), availableListenDuration: null } });
+    }
+    return jsonRes({ ret: 0, data: {
+      newDevice: encDuration('false|' + NOW()),
+      availableListenDuration: encDuration('3605|' + NOW())
+    } });
+  });
+  const o = { fetchImpl, secret: 'sec', now: NOW };
+  const q = await X.quota(store, o);
+  assert.deepEqual(q, { remainingSeconds: 3605, newDevice: false, checkedAt: NOW() });
+  mode = 'newdev';
+  assert.deepEqual(await X.quota(store, o), { remainingSeconds: 0, newDevice: true, checkedAt: NOW() });
+  mode = 'stale';
+  await assert.rejects(X.quota(store, o), (e) => e.code === 'invalid_quota' && /过期/.test(e.message));
+  mode = 'baddev';
+  await assert.rejects(X.quota(store, o), (e) => e.code === 'invalid_quota' && /设备授权/.test(e.message));
+  mode = 'nulldur';
+  await assert.rejects(X.quota(store, o), (e) => e.code === 'invalid_quota' && /缺失或已过期/.test(e.message));
+});
+
+test('claim：奖励签名/票据载荷、success 语义、写请求不重放、成功刷新额度且串行执行', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  await assert.rejects(X.claim(store, { now: NOW }), (e) => e.code === 'login_required');
+  X._internals.saveCred(store, { uid: '777', token: 'tok7', deviceId: 'dev-7' }, { now: () => 1, secret: 'sec' });
+  let claimCalls = 0, quotaCalls = 0, active = 0, maxActive = 0;
+  let claimResp = { ret: 0, data: { success: true } };
+  let slow = false;
+  const fetchImpl = makeFetch((url, init) => {
+    if (url.indexOf('/lite-mobile/audi/func/v1/config') >= 0) {
+      quotaCalls++;
+      return jsonRes({ ret: 0, data: {
+        newDevice: encDuration('false|' + NOW()),
+        availableListenDuration: encDuration('7200|' + NOW())
+      } });
+    }
+    if (url.indexOf('https://m.ximalaya.com/lite-earn/ting/welfare/rewardDuration/ts-') === 0) {
+      claimCalls++;
+      const body = JSON.parse(init.body);
+      assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+      assert.equal(body.uid, 777);
+      assert.equal(body.ts, NOW());
+      assert.equal(body.signature, XC.rewardSignature(body.requestId, '777', body.ts));
+      assert.match(body.ticket, /^TAC/);
+      const payload = Buffer.from(body.ticket.slice(3).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      assert.ok(payload.indexOf('b=lite&s=lite_time_reward&u=777') >= 0);
+      assert.equal(init.headers['x-tk'], undefined);
+      if (slow) {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        return new Promise(function (resolve) {
+          setTimeout(function () { active--; resolve(jsonRes(claimResp)); }, 5);
+        });
+      }
+      return jsonRes(claimResp);
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 'sec', now: NOW };
+  const r = await X.claim(store, o);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.quota, { remainingSeconds: 7200, newDevice: false, checkedAt: NOW() });
+  assert.equal(claimCalls, 1);
+  assert.equal(quotaCalls, 1);
+
+  claimResp = { ret: 0, data: { success: false } };
+  await assert.rejects(X.claim(store, o), (e) => e.code === 'reward_rejected');
+  claimResp = { ret: 0, data: {} };
+  await assert.rejects(X.claim(store, o), (e) => e.code === 'invalid_response');
+  claimResp = { ret: 500, msg: 'x' };
+  const beforeReject = claimCalls;
+  await assert.rejects(X.claim(store, o), (e) => e.code === 'rejected');
+  assert.equal(claimCalls, beforeReject + 1, '业务拒绝不重放');
+
+  /* 上游 5xx：写请求不重放，转 uncertain 并提示不要重复领取 */
+  claimResp = {};
+  const beforeNet = claimCalls;
+  const netFetch = makeFetch((url, init) => {
+    if (url.indexOf('/lite-mobile/audi/func/v1/config') >= 0) return fetchImpl(url, init);
+    claimCalls++;
+    return jsonRes({}, 500);
+  });
+  await assert.rejects(X.claim(store, Object.assign({}, o, { fetchImpl: netFetch })),
+    (e) => e.code === 'uncertain' && /不要重复领取/.test(e.message));
+  assert.equal(claimCalls, beforeNet + 1);
+
+  /* 并发领取串行执行（最多一个 POST 在途） */
+  X._internals.resetState();
+  X._internals.saveCred(store, { uid: '777', token: 'tok7', deviceId: 'dev-7' }, { now: () => 1, secret: 'sec' });
+  claimResp = { ret: 0, data: { success: true } };
+  slow = true;
+  await Promise.all([X.claim(store, o), X.claim(store, o)]);
+  assert.equal(maxActive, 1);
+
+  /* 时钟为小数时时间戳向下取整，路径与载荷一致 */
+  slow = false;
+  X._internals.resetState();
+  X._internals.saveCred(store, { uid: '777', token: 'tok7', deviceId: 'dev-7' }, { now: () => 1, secret: 'sec' });
+  const rf = await X.claim(store, Object.assign({}, o, { now: function () { return NOW() + 0.9; } }));
+  assert.equal(rf.ok, true);
+  assert.equal(rf.quota.checkedAt, NOW() + 0.9);
+});

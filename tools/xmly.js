@@ -8,7 +8,8 @@
  *     login/quick/v2；挑战 600s、最多 5 次、同号 180s 冷却、lot 600s 防重放；
  *   - 凭据：AES-256-GCM（DB.secret 派生）存 settings['online:xmly:auth']；
  *   - 内容门面与个人数据：推荐/分类/榜单/搜索/专辑/章节/单曲/播放地址/相关推荐、
- *     订阅/收藏/历史/进度；进程内 TTL 缓存（URL、登录态、个人数据永不缓存）。
+ *     订阅/收藏/历史/进度；听时查询（config 活动签名）与手动领取（奖励签名 + 专属票据）；
+ *     进程内 TTL 缓存（URL、登录态、个人数据永不缓存）。
  *
  * 所有函数接受 store={get,set}，opts 可注入 fetchImpl/now/sleep/secret/timeoutMs。
  */
@@ -53,6 +54,7 @@ const pending = new Map();     /* challengeId → 挑战状态 */
 const smsCooldown = new Map(); /* phoneHash → untilMs */
 const usedLots = new Map();    /* lotHash → untilMs */
 const expiredAccounts = new Set(); /* 凭据指纹：401 后标记失效，重新保存时清除 */
+let claimChain = Promise.resolve(); /* 听时领取串行化：同一时刻只允许一个领取请求 */
 
 function resetState() {
   cooldowns.clear();
@@ -61,6 +63,7 @@ function resetState() {
   smsCooldown.clear();
   usedLots.clear();
   expiredAccounts.clear();
+  claimChain = Promise.resolve();
 }
 
 /* ── 错误 ── */
@@ -155,7 +158,8 @@ const RX = {
   subPages: /^\/lite-mobile\/index\/v1\/(?:subPages|modules)\/[0-9]+$/,
   subRank: /^\/fsubscribe-web\/subscribe\/comprehensive\/rank\/[0-9]+$/,
   playpage: /^\/fmobile-track\/fmobile\/track\/playpage\/[1-9][0-9]{0,18}\/ts-[0-9]+$/,
-  anchorTracks: /^\/m-revision\/common\/anchor\/queryAnchorTracksByPage$/
+  anchorTracks: /^\/m-revision\/common\/anchor\/queryAnchorTracksByPage$/,
+  reward: /^\/lite-earn\/ting\/welfare\/rewardDuration\/ts-[0-9]+$/
 };
 const MOBILE_GET = new Set([
   '/mobile/v1/album/info', '/mobile/v1/album/track/v2', '/mobile-album/album/plant/detail',
@@ -195,7 +199,8 @@ function isAllowed(originKey, method, path) {
   if (originKey === 'pc') return method === 'GET' && PC_GET.has(path);
   if (originKey === 'hotWords') return (method === 'GET' && path === '/hotWordBillboard/list/2.0') ||
     (method === 'POST' && path === '/front-vertical');
-  if (originKey === 'welfare') return method === 'GET' && path === '/m-revision/common/anchor/queryAnchorTracksByPage';
+  if (originKey === 'welfare') return (method === 'GET' && path === '/m-revision/common/anchor/queryAnchorTracksByPage') ||
+    (method === 'POST' && RX.reward.test(path));
   return false;
 }
 function isSignedAllowed(originKey, method, path) {
@@ -327,6 +332,13 @@ async function fetchWithTimeout(env, url, init) {
 async function attempt(store, method, originKey, path, p, env, authenticated, creds) {
   const origin = ORIGINS[originKey];
   if (p.signed && !creds) throw makeErr('login_required', '登录后使用该功能', 401);
+  /* 听时查询（config）为只读活动接口，每次尝试现算 timestamp + 签名（重试不复用旧签名） */
+  if (authenticated && creds && method === 'POST' && originKey === 'mobile' && path === '/lite-mobile/audi/func/v1/config') {
+    const c = XC.tokenOf(creds);
+    const ts = String(env.now());
+    const sig = XC.activitySignature({ deviceId: c.deviceId, timestamp: ts, uid: c.uid });
+    p = Object.assign({}, p, { data: { deviceId: c.deviceId, timestamp: ts, signature: sig } });
+  }
   const headers = {
     'Accept': originKey === 'collector' ? '*/*' : 'application/json',
     'User-Agent': UA_MOBILE
@@ -695,6 +707,96 @@ function status(store, opts) {
     qualities: QUALITIES.slice(),
     captcha: XC.loginConfig()
   };
+}
+
+/* ── 听时（免费收听额度）：查询与手动领取 ──
+ * 参考 XMPlus lib/api/xmly_rewards.dart 与 xmly_client.dart 的 _activity/config：
+ *   - 查询：POST mobile /lite-mobile/audi/func/v1/config，参数 deviceId/timestamp + 活动签名；
+ *     响应 data.newDevice 与 data.availableListenDuration 为 AES-128-ECB(DURATION_KEY) 密文，
+ *     明文形如 "value|时间戳(ms)"，时间戳偏差需小于 180 秒；
+ *   - 领取：POST welfare /lite-earn/ting/welfare/rewardDuration/ts-<ts>，body 含
+ *     requestId/uid/ts/signature/ticket；data.success 必须为 true；写请求失败不自动重放。 */
+function quotaField(data, field, env) {
+  let plain;
+  try {
+    if (!data || typeof data[field] !== 'string' || !data[field]) throw new Error('missing');
+    plain = XC.decrypt(data[field], XC.DURATION_KEY);
+  } catch (e) {
+    throw makeErr('invalid_quota', '听时信息缺失或已过期', 502);
+  }
+  const idx = plain.lastIndexOf('|');
+  const stamp = idx >= 0 ? Number(plain.slice(idx + 1)) : NaN;
+  if (idx < 0 || !Number.isFinite(stamp) || Math.abs(env.now() - stamp) >= 180000) {
+    throw makeErr('invalid_quota', '听时信息缺失或已过期', 502);
+  }
+  return plain.slice(0, idx);
+}
+
+async function quota(store, opts) {
+  const env = envOf(opts);
+  const creds = readCreds(store, env);
+  if (!creds) throw makeErr('login_required', '请先登录喜马拉雅', 401);
+  const res = await request(store, 'POST', 'mobile', '/lite-mobile/audi/func/v1/config', {
+    account: true, data: {}
+  }, opts);
+  const data = res && res.data && typeof res.data === 'object' ? res.data : {};
+  const devText = quotaField(data, 'newDevice', env);
+  if (devText !== 'true' && devText !== 'false') throw makeErr('invalid_quota', '设备授权信息无效', 502);
+  const newDevice = devText === 'true';
+  const hasDur = Object.prototype.hasOwnProperty.call(data, 'availableListenDuration');
+  let remaining = 0;
+  if (!(newDevice && !hasDur)) {
+    const txt = quotaField(data, 'availableListenDuration', env);
+    if (!/^[0-9]{1,15}$/.test(txt)) throw makeErr('invalid_quota', '听时余额无效', 502);
+    remaining = Number(txt);
+    if (!Number.isSafeInteger(remaining) || remaining < 0) throw makeErr('invalid_quota', '听时余额无效', 502);
+  }
+  return { remainingSeconds: remaining, newDevice: newDevice, checkedAt: env.now() };
+}
+
+async function doClaim(store, opts) {
+  const env = envOf(opts);
+  const creds = readCreds(store, env);
+  if (!creds) throw makeErr('login_required', '请先登录喜马拉雅', 401);
+  const c = XC.tokenOf(creds);
+  if (!/^[1-9][0-9]*$/.test(c.uid)) throw makeErr('auth_required', '登录态缺少有效账号标识', 401);
+  const uidNum = Number(c.uid);
+  if (!Number.isSafeInteger(uidNum)) throw makeErr('auth_required', '登录态缺少有效账号标识', 401);
+  const requestId = XC.uuidV4();
+  const ts = Math.floor(Number(env.now()));
+  if (!Number.isFinite(ts) || ts <= 0) throw makeErr('invalid_time', '无法生成领取时间戳', 500);
+  const payload = {
+    requestId: requestId,
+    uid: uidNum,
+    ts: ts,
+    signature: XC.rewardSignature(requestId, c.uid, ts),
+    ticket: XC.freshTicket(creds, { attributes: 'b=lite&s=lite_time_reward&u=' + c.uid, nowMs: ts })
+  };
+  let res;
+  try {
+    res = await request(store, 'POST', 'welfare', '/lite-earn/ting/welfare/rewardDuration/ts-' + ts, {
+      data: payload, account: true
+    }, opts);
+  } catch (e) {
+    if (e && e.code === 'uncertain') {
+      throw makeErr('uncertain', '请求结果未知，请先在喜马拉雅 App 核对，不要重复领取', 504);
+    }
+    throw e;
+  }
+  const data = res && res.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.success !== 'boolean') {
+    throw makeErr('invalid_response', '福利响应缺少明确结果', 502);
+  }
+  if (data.success !== true) throw makeErr('reward_rejected', '领取未成功，请在喜马拉雅 App 检查', 400);
+  const q = await quota(store, opts);
+  return { ok: true, quota: q };
+}
+
+/* 领取串行化（并发点击不会重复发 POST）；失败不自动重放 */
+function claim(store, opts) {
+  const run = claimChain.catch(function () {}).then(function () { return doClaim(store, opts); });
+  claimChain = run.then(function () {}, function () {});
+  return run;
 }
 
 /* ── 归一化 ── */
@@ -1708,6 +1810,7 @@ async function downloadInfo(store, params, opts) {
 module.exports = {
   ORIGINS, QUALITIES, KEY_AUTH, KEY_ENABLED,
   status, loginConfig, loginSms, loginVerify, importCred, logout,
+  quota, claim,
   home, categories, catalogue, ranking, search, hotwords, album, albumTracks, track, url, related,
   profile, subscriptions, subscribe, likes, like, history, historySync, downloadInfo,
   resolveStreamUrl, isCdnAllowed, isValidMediaUrl,

@@ -105,6 +105,7 @@
     me: { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: 'subs',
       subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false },
     cloudHistory: null,
+    quota: null, quotaLoading: false, quotaErr: '', claiming: false, claimUncertain: false,
     continueAt: 0, continueLoading: false,
     multi: null,
     dls: null,
@@ -114,6 +115,7 @@
 
   let homeSeq = 0;
   let rankSeq = 0;
+  let quotaSeq = 0;
   function resetXmlyData() {
     homeSeq++;
     rankSeq++;
@@ -127,6 +129,8 @@
     S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: S.me.tab || 'subs',
       subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false };
     S.cloudHistory = null; S.continueAt = 0; S.subscribed = {};
+    quotaSeq++;
+    S.quota = null; S.quotaLoading = false; S.quotaErr = ''; S.claiming = false; S.claimUncertain = false;
   }
 
   function getStatus(force) {
@@ -217,6 +221,70 @@
     }, function () {
       S.continueLoading = false;
       if (S.lastPage === 'home' || S.lastPage === 'me') repaint(true);
+    });
+  }
+  function fmtQuota(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return h + ' 小时 ' + m + ' 分 ' + r + ' 秒';
+  }
+  function quotaText() {
+    if (S.quota && typeof S.quota.remainingSeconds === 'number') return fmtQuota(S.quota.remainingSeconds);
+    if (S.quotaLoading) return '查询中…';
+    if (S.quotaErr) return '未核验';
+    return '未查询';
+  }
+  function loadQuota() {
+    if (!X || typeof X.quota !== 'function') return Promise.resolve(null);
+    if (S.quotaLoading) return Promise.resolve(null);
+    if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
+    const seq = ++quotaSeq;
+    S.quotaLoading = true; S.quotaErr = '';
+    return X.quota().then(function (q) {
+      if (seq !== quotaSeq) return null;
+      S.quotaLoading = false;
+      S.quota = (q && typeof q === 'object' && typeof q.remainingSeconds === 'number') ? q : null;
+      if (S.lastPage === 'me') repaint(true);
+      return S.quota;
+    }, function (e) {
+      if (seq !== quotaSeq) return null;
+      S.quotaLoading = false;
+      if (e && (e.code === 'login_expired' || e.code === 'login_required')) {
+        S.status.loggedIn = false;
+        S.me.err = '登录已失效，请管理员重新登录';
+        S.quota = null; S.quotaErr = '';
+      } else {
+        S.quotaErr = errMsg(e);
+      }
+      if (S.lastPage === 'me') repaint(true);
+      return null;
+    });
+  }
+  function claimQuota() {
+    if (!X || typeof X.claim !== 'function' || S.claiming) return Promise.resolve(null);
+    if (!(S.status && S.status.loggedIn) || !canLogin()) return Promise.resolve(null);
+    S.claiming = true; S.quotaErr = '';
+    return X.claim().then(function (r) {
+      S.claiming = false;
+      quotaSeq++;
+      S.quotaLoading = false;
+      S.claimUncertain = false;
+      const q = (r && r.quota && typeof r.quota === 'object' && typeof r.quota.remainingSeconds === 'number') ? r.quota : null;
+      if (q) S.quota = q;
+      const msg = '领取成功' + (q ? '，可用听时 ' + fmtQuota(q.remainingSeconds) : '');
+      toast(msg, 'ok');
+      if (S.lastPage === 'me') repaint(true);
+      return q || r;
+    }, function (e) {
+      S.claiming = false;
+      const code = (e && e.code) || '';
+      let msg = errMsg(e);
+      if (code === 'reward_rejected') msg = '领取未成功，请在喜马拉雅 App 检查';
+      else if (code === 'uncertain') { msg = '请求结果未知，请先在喜马拉雅 App 核对，不要重复领取'; S.claimUncertain = true; }
+      S.quotaErr = msg;
+      toast(msg, 'warn');
+      if (S.lastPage === 'me') repaint(true);
+      return null;
     });
   }
   function loadCatalogue(append) {
@@ -857,7 +925,7 @@
             '<div class="xa-input"><input id="xaImportDev" type="text" maxlength="128" placeholder="Cookie 里没有 1&_device 时填写"></div></div>' +
           '<button type="button" class="xa-btn sec" data-xa-login="import" style="margin-top:12px;width:100%">导入并验证</button>' +
         '</div>' +
-        '<div class="xa-modal-foot">凭据仅加密保存在服务端，手机号不回显、不写日志；不自动领取听时。</div>' +
+        '<div class="xa-modal-foot">凭据仅加密保存在服务端，手机号不回显、不写日志。</div>' +
         '</div>';
       document.body.appendChild(root);
       L.modal = root;
@@ -1338,6 +1406,7 @@
     } else {
       if (!S.me.loaded && !S.me.loading) loadMe(false);
       if (S.status.loggedIn) ensureContinue();
+      if (!S.quota && !S.quotaLoading && !S.quotaErr) loadQuota();
       const prof = S.me.profile || {};
       const nick = prof.nickname || st.nickname || '听书人';
       const uid = prof.uid || st.uid || '';
@@ -1350,7 +1419,17 @@
         '<div><div class="xa-acc-name">' + esc(nick) + '</div><div class="xa-acc-uid">UID ' + esc(uid || '—') + '</div></div>' +
         (st.vip || prof.vip ? '<span class="xa-tag accent">VIP</span>' : '<span class="xa-tag">已登录</span>') +
       '</div>' +
-      '<div class="xa-acc-note">站点共享账号 · 管理员统一登录，全站共用；听时不足时请前往喜马拉雅 App 领取，本应用不自动领取。</div>' +
+      '<div class="xa-acc-note">站点共享账号 · 管理员统一登录，全站共用。</div>' +
+      '<div class="xa-quota">' +
+        '<span class="xa-quota-t">可用听时：<b>' + esc(quotaText()) + '</b></span>' +
+        (canLogin()
+          ? '<span class="xa-quota-acts">' +
+            '<button type="button" class="xa-btn sec sm" data-xa="quota"' + (S.quotaLoading ? ' disabled' : '') + '>' + (S.quotaLoading ? '查询中…' : '查询听时') + '</button>' +
+            '<button type="button" class="xa-btn pri sm" data-xa="claim"' + (S.claiming ? ' disabled' : '') + '>' + (S.claiming ? '领取中…' : '领取听时') + '</button>' +
+            '</span>'
+          : '') +
+      '</div>' +
+      (S.quotaErr ? '<div class="xa-msg" style="margin-top:6px">' + esc(S.quotaErr) + '</div>' : '') +
       '<div class="xa-stats">' +
         '<button type="button" class="xa-stat" data-xa="me-tab" data-id="history"><b>' + cont.length + '</b><span>最近收听</span></button>' +
         '<button type="button" class="xa-stat" data-xa="me-tab" data-id="subs"><b>' + subsN + '</b><span>我的订阅</span></button>' +
@@ -1797,6 +1876,18 @@
         return;
       }
       if (act === 'me-tab') { S.me.tab = id || 'subs'; repaint(true); return; }
+      if (act === 'quota') { loadQuota(); repaint(true); return; }
+      if (act === 'claim') {
+        if (S.claimUncertain) {
+          openConfirm({ title: '上次领取结果未知', message: '请先在喜马拉雅 App 核对是否已领取成功，确认后才会再次领取。', okText: '仍要领取', danger: true }).then(function (ok) {
+            if (!ok) return;
+            S.claimUncertain = false;
+            claimQuota(); repaint(true);
+          });
+          return;
+        }
+        claimQuota(); repaint(true); return;
+      }
       if (act === 'me-more-subs') { loadMeMore('subs'); return; }
       if (act === 'me-more-likes') { loadMeMore('likes'); return; }
       if (act === 'cycle-quality') { cycleQuality(); return; }
@@ -1954,6 +2045,7 @@
     downloadsChanged: downloadsChanged,
     _internals: {
       S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
+      fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }

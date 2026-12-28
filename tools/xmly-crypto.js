@@ -17,6 +17,7 @@ function hexToBuf(hex) { return Buffer.from(String(hex), 'hex'); }
 
 const TICKET_MATERIAL = hexToBuf('b0b1a8ac34e66efa95c7f4157cf8b6ba33dfc2075e41fb964f2e12dcaa');
 const ACTIVITY_MATERIAL = 'q35435432sadks2i3546p2ndkcaqiwurhqfebt4kn';
+const REWARD_SALT = '0ab3443b71834b33be675af744d76ef0aaa74cd2b60c4b67';
 const PLAY_KEY = hexToBuf('bf56792c145e706d1dd26c04feba6a8c');
 const DURATION_KEY = Buffer.from('jkq1hsksjxg4mf2y', 'utf8');
 const LOGIN_SALT = 'MOBILE-V1-PRODUCT-7D74899B338B4F348E2383970CC09991E8E8D8F2BC744EF0BEE94D76D718C089';
@@ -249,6 +250,11 @@ function activitySignature(params) {
   const text = canonicalPairs(params) + ACTIVITY_MATERIAL;
   return md5Hex(Buffer.from(asciiLower(text), 'utf8'));
 }
+/* 听时福利领取签名：md5(requestId&uid&ts&salt)（参数为原始大小写，不排序） */
+function rewardSignature(requestId, uid, ts) {
+  const text = [String(requestId), String(uid), String(ts)].join('&') + '&' + REWARD_SALT;
+  return md5Hex(Buffer.from(text, 'utf8'));
+}
 function loginSignature(values) {
   const text = canonicalPairs(values).toUpperCase() + LOGIN_SALT;
   return sha1Hex(Buffer.from(text, 'utf8'));
@@ -310,11 +316,11 @@ function validateCaptcha(captcha) {
 }
 
 module.exports = {
-  TICKET_MATERIAL, ACTIVITY_MATERIAL, PLAY_KEY, DURATION_KEY,
+  TICKET_MATERIAL, ACTIVITY_MATERIAL, PLAY_KEY, DURATION_KEY, REWARD_SALT,
   LOGIN_SALT, LOGIN_MODULUS_HEX, LOGIN_EXPONENT, CAPTCHA_ID, CAPTCHA_FIELDS,
   md5Hex, sha1Hex, sha256,
   isUid, isToken, isDeviceId, isMobile, isSmsCode, isChallengeId,
   uuidV4, challengeId, combineToken, tokenOf, cookieHeader, parseCredentialInput,
-  freshTicket, encrypt, decrypt, activitySignature, loginSignature,
+  freshTicket, encrypt, decrypt, activitySignature, rewardSignature, loginSignature,
   encryptMobile, loginConfig, validateCaptcha
 };

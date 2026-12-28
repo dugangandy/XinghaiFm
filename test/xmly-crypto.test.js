@@ -67,6 +67,14 @@ test('activitySignature：排序、小写后 md5', () => {
   assert.equal(XC.activitySignature(params), XC.activitySignature({ uid: '1', timestamp: '1700000000000', deviceId: 'dev-1' }));
 });
 
+test('rewardSignature：requestId&uid&ts&salt 原样拼接后 md5（不排序不改大小写）', () => {
+  const text = 'req-AbC&777&1700000000000&' + XC.REWARD_SALT;
+  const expect = crypto.createHash('md5').update(text, 'utf8').digest('hex');
+  assert.equal(XC.REWARD_SALT, '0ab3443b71834b33be675af744d76ef0aaa74cd2b60c4b67');
+  assert.equal(XC.rewardSignature('req-AbC', '777', 1700000000000), expect);
+  assert.notEqual(XC.rewardSignature('req-AbC', 777, 1700000000001), expect);
+});
+
 test('loginSignature：排序大写 + salt → sha1', () => {
   const values = { mobile: 'abc==', nonce: 'n1', sendType: '1', biz: '1' };
   const text = 'BIZ=1&MOBILE=ABC==&NONCE=N1&SENDTYPE=1&' + XC.LOGIN_SALT;

@@ -374,3 +374,38 @@ test('登录接口：入参规整与挑战码返回', async function () {
   assert.strictEqual(v.loggedIn, true);
   assert.deepStrictEqual(JSON.parse(env.httpCalls[1].body), { challengeId: 'cid-1', code: '123456' });
 });
+
+test('听时接口：quota 走 GET 不缓存，claim 走 POST 不缓存，桌面走 IPC', async function () {
+  const env = load();
+  env.setHandler((rec) => {
+    if (rec.url === '/api/xmly/quota') return jsonRes({ remainingSeconds: 3605, newDevice: false, checkedAt: 1 });
+    if (rec.url === '/api/xmly/claim') return jsonRes({ ok: true, quota: { remainingSeconds: 7210, newDevice: false, checkedAt: 2 } });
+    return jsonRes('unexpected ' + rec.url, 404);
+  });
+  const q = await env.X.quota();
+  assert.strictEqual(q.remainingSeconds, 3605);
+  assert.strictEqual(env.httpCalls[0].url, '/api/xmly/quota');
+  assert.strictEqual(env.httpCalls[0].method, 'GET');
+  assert.strictEqual(env.ocacheKeys.length, 0, '听时不走客户端元数据缓存');
+  const c = await env.X.claim();
+  assert.strictEqual(c.quota.remainingSeconds, 7210);
+  assert.strictEqual(env.httpCalls[1].url, '/api/xmly/claim');
+  assert.strictEqual(env.httpCalls[1].method, 'POST');
+  assert.strictEqual(env.ocacheKeys.length, 0);
+
+  env.win.fmNative = {
+    isDesktop: true,
+    xmly(name, params) {
+      env.ipcCalls.push({ name: name, params: params });
+      if (name === 'claim') return Promise.resolve({ ok: false, error: '领取未成功', status: 400, code: 'reward_rejected' });
+      return Promise.resolve({ ok: true, data: { remainingSeconds: 100, newDevice: true, checkedAt: 3 } });
+    }
+  };
+  const before = env.httpCalls.length;
+  const iq = await env.X.quota();
+  assert.strictEqual(iq.newDevice, true);
+  await assert.rejects(env.X.claim(), function (e) { return e.code === 'reward_rejected' && e.status === 400; });
+  assert.strictEqual(env.ipcCalls[0].name, 'quota');
+  assert.strictEqual(env.ipcCalls[1].name, 'claim');
+  assert.strictEqual(env.httpCalls.length, before);
+});

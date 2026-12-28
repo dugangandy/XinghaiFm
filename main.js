@@ -1110,6 +1110,8 @@ function bindIpc() {
         case 'loginVerify': data = await XMLY.loginVerify(store, { challengeId: P.challengeId, code: P.code }, ropts); break;
         case 'importCred': data = await XMLY.importCred(store, { credential: P.credential, deviceId: P.deviceId }, ropts); break;
         case 'logout': data = await XMLY.logout(store, ropts); break;
+        case 'quota': data = await XMLY.quota(store, ropts); break;
+        case 'claim': data = await XMLY.claim(store, ropts); break;
         case 'home': data = await XMLY.home(store, Object.assign({}, ropts, P.pageId ? { pageId: Number(P.pageId) } : null, P.tabId ? { tabId: Number(P.tabId) } : null)); break;
         case 'categories': data = await XMLY.categories(store, ropts); break;
         case 'catalogue': data = await XMLY.catalogue(store, { categoryId: P.categoryId, sort: P.sort, page: P.page, pageSize: P.pageSize }, ropts); break;

@@ -2849,6 +2849,10 @@ const server = http.createServer(async function (req, res) {
         return json(res, await XMLY.downloadInfo(xstore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, xopts));
       }
       if (sub === 'status') return json(res, XMLY.status(xstore, xopts));
+      if (sub === 'quota') {
+        if (req.method !== 'GET') return send(res, 405, 'GET only', textH);
+        return json(res, await XMLY.quota(xstore, xopts));
+      }
       if (sub === 'login/config') return json(res, XMLY.loginConfig());
       if (sub === 'home') return json(res, await XMLY.home(xstore, { pageId: qp('pageId', ''), tabId: qp('tabId', '') }, xopts));
       if (sub === 'categories') return json(res, await XMLY.categories(xstore, xopts));
@@ -2921,6 +2925,10 @@ const server = http.createServer(async function (req, res) {
         if (sub === 'logout') {
           if (!xadmin('只有管理员可以退出喜马拉雅')) return;
           return json(res, await XMLY.logout(xstore, xopts));
+        }
+        if (sub === 'claim') {
+          if (!xadmin('只有管理员可以领取听时')) return;
+          return json(res, await XMLY.claim(xstore, xopts));
         }
         if (sub === 'subscribe') return json(res, await XMLY.subscribe(xstore, { albumId: body.albumId, on: body.on }, xopts));
         if (sub === 'like') return json(res, await XMLY.like(xstore, { trackId: body.trackId, albumId: body.albumId, on: body.on }, xopts));

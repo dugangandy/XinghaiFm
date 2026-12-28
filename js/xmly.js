@@ -28,6 +28,8 @@
     loginVerify: { ipc: 'loginVerify', path: 'login/verify', method: 'POST', body: true },
     importCred: { ipc: 'importCred', path: 'login/import', method: 'POST', body: true },
     logout: { ipc: 'logout', path: 'logout', method: 'POST' },
+    quota: { ipc: 'quota', path: 'quota', method: 'GET' },
+    claim: { ipc: 'claim', path: 'claim', method: 'POST', body: true },
     home: { ipc: 'home', path: 'home', method: 'GET' },
     categories: { ipc: 'categories', path: 'categories', method: 'GET' },
     catalogue: { ipc: 'catalogue', path: 'catalogue', method: 'GET' },
@@ -299,6 +301,8 @@
   }
 
   function status() { return call('status'); }
+  function quota() { return call('quota'); }
+  function claim() { return call('claim'); }
   function home(opts) {
     const o = opts || {};
     const out = { refresh: o.refresh ? '1' : '' };
@@ -410,6 +414,7 @@
     loginVerify: function (challengeId, code) { return call('loginVerify', { challengeId: challengeId, code: String(code || '').trim() }); },
     importCred: function (credential, deviceId) { return call('importCred', { credential: credential, deviceId: deviceId || '' }); },
     logout: function () { return call('logout'); },
+    quota: quota, claim: claim,
     home, categories, catalogue, ranking, search, hotwords, album, albumTracks, track, url: songUrl, songUrl, related,
     profile, subscriptions, subscribe, likes, like, history, historySync, downloadInfo, download,
     progressGet: function () { return call('progressGet'); },
