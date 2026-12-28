@@ -31,4 +31,13 @@ function isStaticRel(v) {
   });
 }
 
-module.exports = { escHtml, safeNext, isStaticRel };
+/* 静态资源缓存策略：字体分片按版本目录（assets/fonts/v1/...）存放，内容不可变，
+   给长缓存避免每次启动重验上百个请求；其余资源走 no-cache + ETag 回源校验。
+   前缀比较统一转小写，避免大小写差异漏判。 */
+function cacheControlFor(rel) {
+  return String(rel == null ? '' : rel).toLowerCase().indexOf('assets/fonts/') === 0
+    ? 'public, max-age=31536000, immutable'
+    : 'no-cache';
+}
+
+module.exports = { escHtml, safeNext, isStaticRel, cacheControlFor };

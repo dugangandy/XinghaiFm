@@ -1227,8 +1227,7 @@
           '<div class="xa-list">' + albums.map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div>'
         : emptyHtml('chart', '榜单暂无数据', '换个分类或稍后再试。');
     }
-    return channelHead('online', sub) + tabs +
-      '<div class="xa-toolbar"><span class="xa-sub">热播榜按播放热度排序</span></div>' + content;
+    return channelHead('online', sub) + tabs + content;
   }
 
   /* ── 搜索 ── */

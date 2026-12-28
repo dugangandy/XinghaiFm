@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { escHtml, safeNext, isStaticRel } = require('../tools/safe');
+const { escHtml, safeNext, isStaticRel, cacheControlFor } = require('../tools/safe');
 const { isBlockedIp, assertPublicUrl, saveCoverForDir, safeCoverName, MAX_IMAGE_BYTES } = require('../cover-fetch');
 
 test('safeNext：只放行站内单斜杠路径', () => {
@@ -121,4 +121,28 @@ test('saveCoverForDir：超过 2MB 的上传被拒，正常尺寸能落盘', asy
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('cacheControlFor：只有字体分片走 immutable 长缓存', () => {
+  [
+    'assets/fonts/v1/noto-sans-sc/noto-sans-sc-000.woff2',
+    'Assets/Fonts/v1/ibm-plex-sans/ibm-plex-sans-500.woff2'
+  ].forEach(function (rel) {
+    assert.equal(cacheControlFor(rel), 'public, max-age=31536000, immutable', rel);
+  });
+  ['css/fonts.css', 'css/xmly.css', 'js/xmly-ui.js', 'index.html', 'assets/fonts.css', '', null].forEach(function (rel) {
+    assert.equal(cacheControlFor(rel), 'no-cache', String(rel));
+  });
+});
+
+test('字体资产：css/fonts.css 引用的分片都存在，且 index.html 已引入', () => {
+  const root = path.join(__dirname, '..');
+  const css = fs.readFileSync(path.join(root, 'css/fonts.css'), 'utf8');
+  const urls = Array.from(css.matchAll(/url\(([^)]+\.woff2)\)/g)).map(function (m) { return m[1]; });
+  assert.ok(urls.length > 100, '应引用 100+ 个字体分片，实际 ' + urls.length);
+  urls.forEach(function (u) {
+    assert.ok(fs.existsSync(path.resolve(root, 'css', u)), u + ' 不存在');
+  });
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(html, /<link rel="stylesheet" href="css\/fonts\.css/);
 });

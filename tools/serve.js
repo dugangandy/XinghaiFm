@@ -51,7 +51,7 @@ const covers = require('../cover-fetch');
 /* 和桌面端主进程共用同一套转码逻辑：flv → mp4（ape/wv/wma 直接提示不支持） */
 const TC = require('../transcode');
 /* 登录页的转义与站内跳转校验：单独成模块，方便单测 */
-const { escHtml, safeNext, isStaticRel } = require('./safe');
+const { escHtml, safeNext, isStaticRel, cacheControlFor } = require('./safe');
 /* 目录自动监听：和桌面主进程共用同一份实现 */
 const { createWatcher } = require('../watch');
 /* Alist/OpenList 网盘对接：只做元数据与直链解析，不代理媒体字节 */
@@ -3034,7 +3034,9 @@ async function handleRequest(req, res) {
     /* index.html 决定 css/js 的版本号：可以缓存，但每次都要回源校验。
        etag 里已经带了资源指纹，HTML 和资源都没变就是 304，手机端每次启动只多一个 RTT，不重下整页 */
     const ver = rel === 'index.html' ? await assetsVersion() : '';
-    const cc = 'no-cache';
+    /* 自托管字体按版本目录放，内容不可变：长缓存，避免每次启动重验上百个分片。
+       css/fonts.css 与其余静态资源仍走 no-cache + ETag，换版只需升目录名。 */
+    const cc = cacheControlFor(rel);
     /* 内容没变就别重发：ETag 用 size+mtime，比每次算哈希便宜；no-cache 让浏览器每次回来问一句 */
     const tag = st.size.toString(16) + '-' + Math.round(st.mtimeMs).toString(16) + (ver ? '-' + ver : '');
     const etag = 'W/"' + tag + '"';

@@ -4,7 +4,7 @@
 
 .xa-view,.xa-mask,.xa-sheet-mask,.xa-drawer-mask{--xa-bg:var(--cat-bg,#05070e);--xa-card:var(--cat-card,rgba(17,23,38,.88));--xa-line:var(--cat-line,rgba(255,255,255,.085));
   --xa-line-2:var(--cat-line-2,rgba(255,255,255,.12));--xa-txt:var(--cat-title,#e9eefb);--xa-sub:var(--cat-sub,#aab4cb);
-  --xa-dim:var(--cat-dim,#7a869e);--xa-accent:var(--cat-accent,#22d3ee);--xa-accent-soft:var(--cat-accent-soft,rgba(34,211,238,.08));
+  --xa-dim:var(--cat-dim,#7a869e);--xa-accent:var(--cat-accent,#22d3ee);--xa-accent-ink:var(--cat-accent,#22d3ee);--xa-accent-soft:var(--cat-accent-soft,rgba(34,211,238,.08));
   --xa-accent-line:var(--cat-accent-line,rgba(34,211,238,.32));--xa-on-accent:var(--cat-on-accent,#04070d);
   --xa-ok:var(--cat-ok,#7ef7d0);--xa-danger:var(--cat-danger,#ff8095);--xa-warn:var(--cat-warn,#ffd166);
   --xa-hover:var(--cat-hover,rgba(255,255,255,.065));color:var(--xa-txt)}
@@ -311,21 +311,34 @@
 /* 手机适配 */
 @media (max-width:760px){
   body.xmly-route .topbar{display:none !important}
-  body.xmly-route .view{padding-top:calc(var(--sat) + 8px)}
+  body.xmly-route .view{padding-top:calc(var(--sat) + 8px);padding-left:16px;padding-right:16px}
   .xa-view{padding-bottom:calc(var(--tabbar-h,0px) + 16px)}
+  /* 手机端频道令牌覆盖：只作用于有声书频道，不改共用 --cat-* */
+  .xa-view,.xa-mask,.xa-sheet-mask,.xa-drawer-mask{
+    --xa-txt:#F3F6FC;--xa-sub:#BCC6D9;--xa-dim:#8E9AB0;
+    --xa-card:rgba(17,23,38,.92);--xa-line:rgba(255,255,255,.085);--xa-line-2:rgba(255,255,255,.15);
+    --xa-accent:#22D3EE;--xa-accent-soft:rgba(34,211,238,.09);--xa-accent-ink:#22D3EE;--xa-on-accent:#04121a;
+    --xa-hover:rgba(255,255,255,.065);
+  }
+  .fm-light .xa-view,.fm-light .xa-mask,.fm-light .xa-sheet-mask,.fm-light .xa-drawer-mask{
+    --xa-txt:#15171D;--xa-sub:#4B5565;--xa-dim:#5F6B7E;
+    --xa-card:#FFFFFF;--xa-line:rgba(15,23,42,.08);--xa-line-2:rgba(15,23,42,.14);
+    --xa-accent:#D81E2A;--xa-accent-soft:rgba(216,30,42,.07);--xa-accent-ink:#B3121D;--xa-on-accent:#FFFFFF;
+    --xa-hover:rgba(15,23,42,.045);
+  }
   .xa-head{gap:8px;padding:0 0 8px;min-height:44px;flex-wrap:nowrap}
   .xa-scope{flex:1;min-width:0;gap:2px}
   .xa-scope button{flex:1;height:46px;padding:0 4px;justify-content:center;font-size:18px}
   .xa-head-note{display:none}
   .xa-head > .xa-seg{display:none}
-  .xa-mseg{display:flex;height:42px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}
-  .xa-mseg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--xa-sub);position:relative}
-  .xa-mseg button.on{color:var(--xa-accent);font-weight:600}
+  .xa-mseg{display:flex;height:44px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}
+  .xa-mseg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:20px;font-weight:500;color:var(--xa-sub);position:relative}
+  .xa-mseg button.on{color:var(--xa-accent-ink);font-weight:600}
   .xa-mseg button.on::after{content:"";position:absolute;bottom:-1px;left:50%;transform:translateX(-50%);width:24px;height:2px;border-radius:1px;background:var(--xa-accent)}
-  .xa-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 12px}
-  .xa-name{font-size:13px}
-  .xa-sec{margin-top:20px}
-  .xa-more{font-size:11.5px}
+  .xa-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 12px}
+  .xa-name{font-size:14px;line-height:20px;min-height:40px}
+  .xa-sec{margin-top:28px}
+  .xa-more{font-size:13px;line-height:20px;font-weight:500}
   .xa-subhead{min-height:44px;padding:0 0 8px}
   .xa-ahero{display:grid;grid-template-columns:108px minmax(0,1fr);column-gap:12px;row-gap:0;align-items:start;padding:4px 0 12px}
   .xa-ahero > .xa-cov{grid-column:1;grid-row:1}
@@ -351,8 +364,35 @@
   .xa-sheet,.xa-drawer{max-width:none}
   .xa-ico{width:40px;height:40px}
   .xa-iconbtn{width:40px;height:40px}
-  .xa-chip{height:36px}
-  .xa-tabs button{min-height:42px}
+  .xa-chip{height:36px;padding:0 14px;border-radius:9px;font-size:13px;line-height:20px;font-weight:500}
+  .xa-chips{margin-top:14px}
+  .xa-ava{color:var(--xa-accent-ink)}
+  .xa-sech{min-height:27px;margin-bottom:14px}
+  .xa-h{font-size:19px;line-height:27px;font-weight:700;letter-spacing:-.01em}
+  .xa-card .xa-cov{margin-bottom:10px;border-radius:10px}
+  .xa-meta{min-height:19px;font-size:13px;line-height:19px;font-weight:500;margin-top:4px}
+  .xa-cont{width:min(86vw,340px);padding:14px;border-radius:12px}
+  .xa-cont .xa-cov.s48{border-radius:8px}
+  .xa-cont-t{font-size:15px;line-height:22px;font-weight:600}
+  .xa-cont-s{font-size:13px;line-height:19px;font-weight:500;margin-top:4px}
+  .xa-cont .xa-pbtn{width:32px;height:32px}
+  .xa-cont .xa-pbtn .i{width:14px;height:14px}
+  .xa-row{min-height:76px;padding:12px 0}
+  .xa-row .xa-cov.s48{border-radius:8px}
+  .xa-row-t{font-size:15px;line-height:22px;font-weight:600}
+  .xa-row-s{font-size:13px;line-height:19px;font-weight:500;margin-top:2px}
+  .xa-rank{width:26px;font-size:16px;line-height:1;font-weight:600}
+  .xa-rank.top{font-size:20px;font-weight:700;color:var(--xa-accent-ink)}
+  .xa-tabs{height:44px;gap:18px}
+  .xa-tabs button{font-size:15px;line-height:20px;font-weight:500;min-height:44px}
+  .xa-tabs button.on{font-weight:600}
+  .xa-count{font-size:13px;line-height:19px;font-weight:500;margin:12px 0 8px}
+  .xa-view[data-xa-page="rank"] .xa-count{font-weight:600;color:var(--xa-sub);margin:4px 0 8px}
+  .xa-btn{font-size:14px;line-height:20px}
+  .xa-btn.sec{font-weight:500}
+  .xa-tag{font-size:12px;line-height:18px;font-weight:500}
+  .xa-empty p{font-size:14px;line-height:22px;font-weight:400}
+  .xa-chip.on,.xa-chip.on:hover,.xa-more:hover,.xa-cancel,.xa-btn.text,.xa-btn.on,.xa-tag.accent,.xa-fchip.on,.xa-adesc-wrap .xa-expand,.xa-ch.on .xa-ch-t,.xa-input .r,.xa-gee button{color:var(--xa-accent-ink)}
 }
 @media (min-width:761px){
   .xa-mseg{display:none}

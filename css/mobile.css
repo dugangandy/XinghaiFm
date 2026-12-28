@@ -29,6 +29,12 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
 
 @media (max-width:760px){
   :root{--pb-h:62px}
+  /* 手机端统一自托管字体：真 500 / 600 / 700 字重，避免各机型系统字体回退不一致 */
+  body{--font:"IBM Plex Sans","Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif}
+  html body .online-view,html body .os-sheet-portal,html body .odm-root,html body.music-route{
+    --ol-font:"IBM Plex Sans","Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;
+    --od-num:"IBM Plex Sans","Noto Sans SC",sans-serif;
+  }
 
   /* ── 顶栏：品牌 + 搜索 + 设置，侧栏抽屉在手机上不再出现 ── */
   /* 只隐藏不删节点：#sidebar / #drawerMask 仍被 route()、closeDrawer()、setMenuState() 直接引用 */
@@ -230,7 +236,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   /* 标题一行到底：省略号只吃标题本身，右侧按钮不跟着挤 */
   .pb-title{
     flex:1;min-width:0;max-width:none;
-    font-size:15px;font-weight:700;line-height:1.28;color:var(--txt);
+    font-size:15px;font-weight:600;line-height:20px;color:var(--txt);
   }
   /* 第二行：副标题 + 时间，与电台的「台名 + 时段」共用同一套排版。
      副标题按内容宽收缩，时间紧跟在副标题后面；副标题过长时才自己省略 */
@@ -240,12 +246,12 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   }
   .pb-sub{
     flex:0 1 auto;min-width:0;max-width:none;
-    font-size:11.5px;line-height:1.25;color:var(--txt-2);font-weight:500;
+    font-size:12px;line-height:17px;color:var(--txt-2);font-weight:500;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
   .pb-time{
     display:block;flex:none;
-    font-size:11.5px;line-height:1.25;color:var(--dim);letter-spacing:.02em;
+    font-size:12px;line-height:17px;color:var(--dim);font-weight:500;letter-spacing:.01em;
     font-variant-numeric:tabular-nums;white-space:nowrap;
   }
   .pb-subline [hidden]{display:none}
