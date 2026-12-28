@@ -117,6 +117,8 @@
   let rankSeq = 0;
   let quotaSeq = 0;
   let catSeq = 0;
+  let statusSeq = 0;
+  let avatarTriedFor = '';
   function resetXmlyData() {
     homeSeq++;
     rankSeq++;
@@ -136,19 +138,39 @@
     S.cloudHistory = null; S.continueAt = 0; S.subscribed = {};
     quotaSeq++;
     S.quota = null; S.quotaLoading = false; S.quotaErr = ''; S.claiming = false; S.claimUncertain = false;
+    avatarTriedFor = '';
   }
 
+  /* 登录后 status 只有服务端凭据里的头像；凭据缺头像时补拉一次资料页，拿到后回填并重绘头部 */
+  function refreshAvatar() {
+    if (!X || typeof X.profile !== 'function') return;
+    if (!(S.status && S.status.loggedIn)) return;
+    const key = String(S.status.uid || '') + '|' + String(S.status.avatar || '');
+    if (avatarTriedFor === key) return;
+    avatarTriedFor = key;
+    X.profile().then(function (p) {
+      if (!p || !(S.status && S.status.loggedIn)) return;
+      let changed = false;
+      if (!S.status.avatar && p.avatar) { S.status.avatar = p.avatar; changed = true; }
+      if (!S.status.nickname && p.nickname) { S.status.nickname = p.nickname; changed = true; }
+      if (changed) repaint(true);
+    }, function () {});
+  }
   function getStatus(force) {
     if (!X) return Promise.resolve(null);
     if (S.status && !force) return Promise.resolve(S.status);
-    if (S.statusLoading) return { then: function (fn) { return Promise.resolve(S.status).then(fn); } };
+    if (S.statusLoading && !force) return Promise.resolve(S.status);
     S.statusLoading = true;
+    const seq = ++statusSeq;
     return X.status().then(function (st) {
+      if (seq !== statusSeq) return S.status;
       S.status = st || { enabled: true, loggedIn: false };
       S.statusErr = ''; S.statusLoading = false;
       if (S.status.captcha && S.status.captcha.captcha_id) S.login.captchaId = S.status.captcha.captcha_id;
+      if (S.status.loggedIn && !S.status.avatar) refreshAvatar();
       return S.status;
     }, function (e) {
+      if (seq !== statusSeq) return S.status;
       S.statusLoading = false;
       S.statusErr = errMsg(e);
       return null;
@@ -600,6 +622,11 @@
     S.me.loading = true; S.me.err = '';
     X.profile().then(function (p) {
       S.me.profile = p || {};
+      /* 资料页拿到的头像/昵称同步给头部与「我的」 */
+      if (S.status && S.status.loggedIn) {
+        if (!S.status.avatar && S.me.profile.avatar) S.status.avatar = S.me.profile.avatar;
+        if (!S.status.nickname && S.me.profile.nickname) S.status.nickname = S.me.profile.nickname;
+      }
     }, function (e) {
       if (e && (e.code === 'login_expired' || e.code === 'login_required')) {
         S.me.err = '登录已失效，请管理员重新登录';
@@ -1153,15 +1180,17 @@
   /* ── 频道头部 ── */
   const XA_AVATAR_FALLBACK = 'assets/xmly/avatar-default.svg';
   const XA_BRAND_LOGO = 'assets/xmly/logo.svg';
-  /* 已登录且有头像时用用户头像；未登录 / 头像缺失时统一用兜底图 */
-  function avatarSrcOf(st) {
-    return (st && st.loggedIn && st.avatar) ? st.avatar : XA_AVATAR_FALLBACK;
+  /* 已登录且有头像时用用户头像（status 缺头像则回落资料页）；未登录 / 头像缺失时统一用兜底图 */
+  function avatarSrcOf(st, profile) {
+    if (!st || !st.loggedIn) return XA_AVATAR_FALLBACK;
+    const avatar = st.avatar || (profile && profile.avatar) || '';
+    return avatar || XA_AVATAR_FALLBACK;
   }
   function channelHead(mode, sub) {
     mode = mode === 'local' ? 'local' : 'online';
     const page = pageOf(sub || []);
     const tabs = [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
-    const avatarSrc = avatarSrcOf(S.status);
+    const avatarSrc = avatarSrcOf(S.status, S.me && S.me.profile);
     const tabHtml = tabs.map(function (t) {
       const on = mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page);
       return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="tab" data-to="' + t[0] + '">' + t[1] + '</button>';
@@ -2404,7 +2433,7 @@
     resetData: resetXmlyData,
     downloadsChanged: downloadsChanged,
     _internals: {
-      S: S, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
+      S: S, getStatus: getStatus, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK, brandLogo: XA_BRAND_LOGO,
       continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,

@@ -10,10 +10,10 @@
   --xa-hover:var(--cat-hover,rgba(255,255,255,.065));color:var(--xa-txt)}
 .xa-view{max-width:1360px;margin:0 auto;padding:0 0 24px;position:relative}
 .xa-view.xa-view-embed{max-width:none;margin:0;padding:0}
-.xa-view.xa-view-embed .xa-head{padding:4px 2px 12px;min-height:44px}
+.xa-view.xa-view-embed .xa-head{padding:4px 0 12px;min-height:44px}
 
-/* 频道头部 */
-.xa-head{display:flex;align-items:center;gap:16px;min-height:48px;padding:8px 2px 12px;flex-wrap:wrap}
+/* 频道头部：搜索 + 头像/logo 固定在右侧并排，不换行 */
+.xa-head{display:flex;align-items:center;gap:16px;min-height:48px;padding:8px 0 12px;flex-wrap:nowrap}
 /* 一级切换：与广播频道「中央台 / 地方台」页签同款字体与下划线（中央台 <=> 喜马拉雅，地方台 <=> 本地有声书） */
 .xa-scope{display:flex;align-items:center;gap:4px;flex:none}
 .xa-scope button{position:relative;display:inline-flex;align-items:center;height:42px;padding:0 18px;border:0;background:none;color:var(--xa-dim);font-size:17px;font-weight:600;cursor:pointer;white-space:nowrap;transition:color .18s var(--ease)}
@@ -24,12 +24,12 @@
 .fm-light .xa-scope button:hover{color:#526078}
 .fm-light .xa-scope button.on{color:#1a1a1a}
 .fm-light .xa-scope button.on::after{width:24px;height:3px;background:#d81e2a;box-shadow:none}
-.xa-seg{display:flex;gap:20px;align-items:center;height:36px}
+.xa-seg{display:flex;gap:20px;align-items:center;height:36px;flex:none}
 .xa-seg button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap}
 .xa-seg button.on{color:var(--xa-txt);font-weight:600}
 .xa-seg button.on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:1px;background:var(--xa-accent)}
-.xa-head-note{margin-left:auto;font-size:12px;color:var(--xa-dim);white-space:nowrap}
-.xa-hacts{margin-left:auto;display:flex;align-items:center;gap:8px}
+.xa-head-note{margin-left:auto;min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;font-size:12px;color:var(--xa-dim);white-space:nowrap}
+.xa-hacts{margin-left:auto;flex:none;display:flex;align-items:center;gap:8px;white-space:nowrap}
 .xa-head-note + .xa-hacts{margin-left:0}
 .xa-ico{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:6px;color:var(--xa-sub);transition:background .15s,color .15s}
 .xa-ico:hover{background:var(--xa-hover);color:var(--xa-txt)}
@@ -450,10 +450,13 @@
     --xa-hover:rgba(15,23,42,.045);
   }
   .xa-head{gap:8px;padding:0 0 8px;min-height:44px;flex-wrap:nowrap}
+  .xa-view.xa-view-embed .xa-head{padding:0 0 8px}
   /* 一级页签固定宽度、靠左排列：不随右侧搜索/头像变化而伸缩，两个视图位置一致 */
   .xa-scope{flex:none;min-width:0;gap:4px}
   .xa-scope button{flex:none;height:46px;padding:0 8px;justify-content:center;font-size:18px}
   .xa-head-note{display:none}
+  /* 说明文案隐藏后，右侧操作组仍需贴齐右边缘（相邻选择器 margin-left:0 会失效） */
+  .xa-head > .xa-hacts{margin-left:auto}
   .xa-head > .xa-seg{display:none}
   .xa-mseg{display:flex;height:44px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}
   .xa-mseg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:20px;font-weight:500;color:var(--xa-sub);position:relative}

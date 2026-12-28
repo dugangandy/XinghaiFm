@@ -996,3 +996,35 @@ test('claim：奖励签名/票据载荷、success 语义、写请求不重放、
   assert.equal(rf.ok, true);
   assert.equal(rf.quota.checkedAt, NOW() + 0.9);
 });
+
+test('资料解析：homePage 嵌套结构与 avatar_url 等字段都能取到头像/昵称', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '4242', token: 'tok4', deviceId: 'dev-4' }, { now: () => 1, secret: 's' });
+  let payload = { ret: 0, data: { userInfo: { uid: 4242, nickname: '嵌套用户', avatar_url: '//imagev2.xmcdn.com/a.jpg', isVip: false } } };
+  const fetchImpl = makeFetch(() => jsonRes(payload));
+  const o = { fetchImpl, secret: 's', now: NOW };
+
+  let prof = await X.profile(store, o);
+  assert.equal(prof.nickname, '嵌套用户');
+  assert.equal(prof.avatar, 'https://imagev2.xmcdn.com/a.jpg');
+  assert.equal(prof.uid, '4242');
+  /* 资料补齐后回写凭据，status 直接带昵称/头像 */
+  let st = X.status(store, { secret: 's' });
+  assert.equal(st.avatar, 'https://imagev2.xmcdn.com/a.jpg');
+  assert.equal(st.nickname, '嵌套用户');
+
+  payload = { ret: 0, data: { profile: { user_id: 4242, nickName: '驼峰昵称', avatar_url: 'http://fdfs.xmcdn.com/storages/b.jpg', vip_type: 2 } } };
+  prof = await X.profile(store, o);
+  assert.equal(prof.nickname, '驼峰昵称');
+  assert.equal(prof.avatar, 'https://fdfs.xmcdn.com/storages/b.jpg');
+  assert.equal(prof.vip, true);
+  st = X.status(store, { secret: 's' });
+  assert.equal(st.vip, true);
+
+  payload = { ret: 0, data: { account: { uid: 4242, nickname: '顶层账号', avatarUrl: 'https://imagev2.xmcdn.com/c.jpg' } } };
+  prof = await X.profile(store, o);
+  assert.equal(prof.nickname, '顶层账号');
+  assert.equal(prof.avatar, 'https://imagev2.xmcdn.com/c.jpg');
+  X._internals.resetState();
+});

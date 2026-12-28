@@ -143,12 +143,59 @@ test('channelHead：一级切换参考广播频道（喜马拉雅 / 本地有声
   assert.strictEqual(local.indexOf('class="xa-seg"'), -1);
 });
 
-test('avatarSrcOf：已登录用头像，未登录或头像缺失用兜底图', function () {
+test('avatarSrcOf：已登录用头像（status 缺失时回落资料页），未登录或头像缺失用兜底图', function () {
   const U = load()._internals;
   assert.strictEqual(U.avatarSrcOf(null), U.avatarFallback);
   assert.strictEqual(U.avatarSrcOf({ loggedIn: false, avatar: 'https://x/a.png' }), U.avatarFallback);
   assert.strictEqual(U.avatarSrcOf({ loggedIn: true, avatar: '' }), U.avatarFallback);
   assert.strictEqual(U.avatarSrcOf({ loggedIn: true, avatar: 'https://x/a.png' }), 'https://x/a.png');
+  assert.strictEqual(U.avatarSrcOf({ loggedIn: true, avatar: '' }, { avatar: 'https://x/p.png' }), 'https://x/p.png');
+  assert.strictEqual(U.avatarSrcOf({ loggedIn: false }, { avatar: 'https://x/p.png' }), U.avatarFallback,
+    '未登录即使有资料页头像也用兜底图');
+});
+
+test('登录后 status 缺头像：自动拉一次 profile 补头像并回填头部状态', async function () {
+  let repaints = 0;
+  const UI = load({
+    ui: { renderMain: function () { repaints++; } },
+    xmly: {
+      status: function () { return Promise.resolve({ enabled: true, loggedIn: true, uid: '7', nickname: '', avatar: '' }); },
+      profile: function () { return Promise.resolve({ uid: '7', nickname: '听友', avatar: 'https://imagev2.xmcdn.com/me.jpg' }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = null;
+  const st = await U.getStatus(true);
+  assert.strictEqual(st.loggedIn, true);
+  await new Promise(function (r) { setTimeout(r, 0); });
+  assert.strictEqual(U.S.status.avatar, 'https://imagev2.xmcdn.com/me.jpg');
+  assert.strictEqual(U.S.status.nickname, '听友');
+  assert.ok(repaints >= 1, '补齐头像后重绘头部');
+  const html = UI.channelHead('online');
+  assert.ok(html.indexOf('src="https://imagev2.xmcdn.com/me.jpg"') >= 0);
+});
+
+test('已登录且 status 自带头像：不重复请求 profile', async function () {
+  let profileCalls = 0;
+  const UI = load({
+    xmly: {
+      status: function () { return Promise.resolve({ enabled: true, loggedIn: true, uid: '8', nickname: '已有头像', avatar: 'https://imagev2.xmcdn.com/a.jpg' }); },
+      profile: function () { profileCalls++; return Promise.resolve({ avatar: 'https://imagev2.xmcdn.com/b.jpg' }); }
+    }
+  });
+  UI._internals.S.status = null;
+  await UI._internals.getStatus(true);
+  await new Promise(function (r) { setTimeout(r, 0); });
+  assert.strictEqual(profileCalls, 0);
+  assert.strictEqual(UI._internals.S.status.avatar, 'https://imagev2.xmcdn.com/a.jpg');
+});
+
+test('频道头部布局：搜索与头像/logo 右对齐同排，不换行，移动端隐藏说明后仍贴右边缘', function () {
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(/\.xa-head\{[^}]*flex-wrap:nowrap/.test(CSS), '桌面头部不换行');
+  assert.ok(/\.xa-hacts\{[^}]*margin-left:auto[^}]*flex:none/.test(CSS), '右侧操作组贴右且不被压缩');
+  assert.ok(CSS.indexOf('.xa-head > .xa-hacts{margin-left:auto}') >= 0, '移动端隐藏 .xa-head-note 后仍贴右');
+  assert.ok(CSS.indexOf('.xa-head > .xa-seg{display:none}') >= 0);
 });
 
 test('头像与品牌资源：svg 文件存在且引用路径正确', function () {

@@ -244,8 +244,12 @@ test('登录流程：nonce → 短信发送（加密手机号+极验+签名）�
   const dec = X._internals.decryptCred('my-secret', raw);
   assert.equal(dec.uid, '10086');
   assert.equal(dec.token, 'TOKEN_abc-1');
+  const homeGet = seen.find(function (s) { return s.url.indexOf('/fmobile-user/homePage/') >= 0; });
+  assert.ok(homeGet, '登录后取资料');
+  assert.match(homeGet.init.headers['Cookie'], /1&_token=10086&TOKEN_abc-1/, '取资料带刚登录的凭据');
   const st = X.status(store, { secret: 'my-secret', now: () => nowMs });
   assert.equal(st.loggedIn, true);
+  assert.equal(st.avatar, 'https://imagev2.xmcdn.com/avatar.jpg');
   const dump = JSON.stringify(st);
   assert.ok(dump.indexOf('TOKEN_abc') < 0 && dump.indexOf('dev-') < 0 && dump.indexOf('13800138000') < 0);
   assert.equal(st.captcha.captcha_id, XC.CAPTCHA_ID);
@@ -303,6 +307,9 @@ test('导入凭据：格式校验与一次探测，401 拒绝', async () => {
   assert.equal(r.loggedIn, true);
   assert.equal(r.nickname, '导入用户');
   const probe = fetchImpl.calls[0];
+  /* 取资料要带上导入凭据：匿名请求 homePage 会返回「请登录」，保存的头像为空 */
+  const homeCall = fetchImpl.calls.filter((c) => c.url.indexOf('/fmobile-user/homePage/') >= 0)[0];
+  assert.ok(homeCall && /1&_token=555&tok-import/.test(homeCall.headers['Cookie'] || ''), '取资料带凭据');
   assert.match(probe.headers['Cookie'], /1&_token=555&tok-import; 1&_device=android&dev-2&3\.4\.10/);
 
   const deny = makeFetch(() => jsonRes({}, 401));

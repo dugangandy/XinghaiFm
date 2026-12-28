@@ -644,8 +644,13 @@ async function loginVerify(store, params, opts) {
   const creds = { uid: got.uid, token: got.token, deviceId: ch.deviceId };
   let prof = null;
   try {
+    /* 带刚登录的凭据取资料：匿名请求 homePage 会返回「请登录」，拿不到头像与昵称 */
     const fres = await request(store, 'GET', 'mobile', '/fmobile-user/homePage/ts-' + env.now(),
-      { query: { device: 'android', uid: creds.uid }, account: false }, Object.assign({}, opts, { fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs }));
+      { query: { device: 'android', uid: creds.uid }, account: 'auto' },
+      Object.assign({}, opts, {
+        fetchImpl: env.fetchImpl, now: env.now, sleep: env.sleep, timeoutMs: env.timeoutMs,
+        credsOverride: Object.assign({}, opts && opts.credsOverride, creds)
+      }));
     prof = profOf(fres);
   } catch (e) { prof = null; }
   pending.delete(cid);
@@ -676,8 +681,9 @@ async function importCred(store, params, opts) {
   }
   let prof = null;
   try {
+    /* 导入的凭据同样用于取资料，避免匿名请求被拒导致头像为空 */
     const fres = await request(store, 'GET', 'mobile', '/fmobile-user/homePage/ts-' + env.now(),
-      { query: { device: 'android', uid: parsed.uid }, account: false }, probeOpts);
+      { query: { device: 'android', uid: parsed.uid }, account: 'auto' }, probeOpts);
     prof = profOf(fres);
   } catch (e) { prof = null; }
   saveCred(store, { uid: parsed.uid, token: parsed.token, deviceId: parsed.deviceId, nickname: prof ? prof.nickname : '', avatar: prof ? prof.avatar : '' }, env);
@@ -828,8 +834,8 @@ function requireId(v, label) {
 function coverOf(row) {
   if (!row || typeof row !== 'object') return '';
   const keys = ['coverLarge', 'coverMiddle', 'coverSmall', 'cover_path', 'album_cover_path', 'cover_url',
-    'albumCoverPath', 'albumImage', 'albumCover', 'cover', 'avatarPath', 'smallPic', 'avatarUrl', 'avatar', 'smallLogo',
-    'mobileMiddleLogo', 'mobileSmallLogo', 'mobileLargeLogo'];
+    'albumCoverPath', 'albumImage', 'albumCover', 'cover', 'avatarPath', 'avatar_url', 'smallPic', 'avatarUrl',
+    'avatar', 'headUrl', 'smallLogo', 'mobileMiddleLogo', 'mobileSmallLogo', 'mobileLargeLogo'];
   for (let i = 0; i < keys.length; i++) {
     const v = row[keys[i]];
     if (typeof v !== 'string' || !v || v.length > 16384 || /[\x00-\x20]/.test(v)) continue;
@@ -896,16 +902,55 @@ function trackOf(row, opts) {
   };
 }
 
-function profOf(payload) {
+/* homePage 响应可能把用户资料放在 data / userInfo / user / profile 等嵌套层，统一摊平读取 */
+function profSources(payload) {
+  const out = [];
   const p = payload && typeof payload === 'object' ? payload : {};
+  function push(o) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return;
+    if (out.indexOf(o) < 0) out.push(o);
+  }
+  push(p);
+  push(p.data);
+  push(p.userInfo);
+  push(p.user);
+  push(p.profile);
+  push(p.account);
+  if (p.data && typeof p.data === 'object') {
+    push(p.data.userInfo);
+    push(p.data.user);
+    push(p.data.profile);
+    push(p.data.account);
+    push(p.data.anchor);
+  }
+  return out;
+}
+function profOf(payload) {
+  const srcs = profSources(payload);
+  function pick(keys) {
+    for (let i = 0; i < keys.length; i++) {
+      for (let j = 0; j < srcs.length; j++) {
+        const v = srcs[j][keys[i]];
+        if (v != null && v !== '' && typeof v !== 'object') return v;
+      }
+    }
+    return '';
+  }
+  let avatar = '';
+  for (let i = 0; i < srcs.length; i++) {
+    avatar = coverOf(srcs[i]);
+    if (avatar) break;
+  }
+  const vipType = pick(['vipType', 'vip_type']);
+  const isVip = pick(['isVip', 'vip', 'is_vip', 'vipStatus']);
   return {
-    uid: text(p.uid),
-    nickname: text(p.nickname).trim(),
-    avatar: coverOf(p),
-    vip: !!(p.isVip || p.vip || (p.vipType && String(p.vipType) !== '0')),
-    intro: text(p.personalDescription || p.personDescribe || p.intro),
-    fans: nonNeg(p.fansCount != null ? p.fansCount : p.followers_counts),
-    albums: nonNeg(p.albumCount != null ? p.albumCount : p.album_counts)
+    uid: text(pick(['uid', 'userId', 'user_id'])),
+    nickname: text(pick(['nickname', 'nickName', 'nick_name', 'userName', 'username'])).trim(),
+    avatar: avatar,
+    vip: flag(isVip) || (vipType !== '' && String(vipType) !== '0'),
+    intro: text(pick(['personalDescription', 'personDescribe', 'intro', 'description'])),
+    fans: nonNeg(pick(['fansCount', 'fans_count', 'followers_counts', 'followerCount'])),
+    albums: nonNeg(pick(['albumCount', 'album_count', 'album_counts']))
   };
 }
 
@@ -1659,6 +1704,15 @@ async function profile(store, opts) {
   prof.nickname = prof.nickname || creds.nickname || '';
   prof.avatar = prof.avatar || creds.avatar || '';
   prof.loggedIn = true;
+  /* 资料补齐后回写凭据，之后的 status 直接带昵称/头像，并允许前端缓存头像 */
+  if (prof.avatar !== (creds.avatar || '') || prof.nickname !== (creds.nickname || '') || !!prof.vip !== !!creds.vip) {
+    try {
+      saveCred(store, {
+        uid: creds.uid, token: creds.token, deviceId: creds.deviceId,
+        nickname: prof.nickname, avatar: prof.avatar, vip: prof.vip
+      }, env);
+    } catch (e) {}
+  }
   return prof;
 }
 
