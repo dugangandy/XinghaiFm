@@ -2444,14 +2444,13 @@ body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-sub .i{width:11px;
   .online-view.is-ns .od-top.solid .od-top-btn{color:var(--od-top-ink)}
 }
 
-/* ── 心动模式：手机端叠层顶栏按钮浮在莓红 Hero 上，同样玻璃底 + 白图标保证可读 ── */
+/* ── 心动模式：手机端叠层顶栏按钮浮在莓红 Hero 上，白图标无底 + 轻投影（对齐每日推荐顶栏与效果稿）── */
 @media (max-width:760px){
   .online-view.is-heart .od-top:not(.solid) .od-top-btn{
-    color:#fff;background:rgba(40,6,18,.3);
-    -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
-    box-shadow:inset 0 0 0 1px rgba(255,255,255,.2),0 4px 10px -6px rgba(40,0,15,.5);
+    color:#fff;background:transparent;box-shadow:none;
+    filter:drop-shadow(0 1px 5px rgba(20,8,16,.45));
   }
-  .online-view.is-heart .od-top:not(.solid) .od-top-btn:hover{background:rgba(40,6,18,.42)}
+  .online-view.is-heart .od-top:not(.solid) .od-top-btn:hover{background:transparent}
   .online-view.is-heart .od-top:not(.solid) .od-top-btn:focus-visible{outline-color:#fff}
   .online-view.is-heart .od-top.solid .od-top-btn{color:var(--od-top-ink)}
   /* 窄屏光盘跟着 Hero 宽度等比收缩、贴右排布：始终落在标题右侧且封面底边在说明文案上方，避免压字 */
