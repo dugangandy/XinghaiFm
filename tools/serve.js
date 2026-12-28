@@ -51,7 +51,7 @@ const covers = require('../cover-fetch');
 /* 和桌面端主进程共用同一套转码逻辑：flv → mp4（ape/wv/wma 直接提示不支持） */
 const TC = require('../transcode');
 /* 登录页的转义与站内跳转校验：单独成模块，方便单测 */
-const { escHtml, safeNext } = require('./safe');
+const { escHtml, safeNext, isStaticRel } = require('./safe');
 /* 目录自动监听：和桌面主进程共用同一份实现 */
 const { createWatcher } = require('../watch');
 /* Alist/OpenList 网盘对接：只做元数据与直链解析，不代理媒体字节 */
@@ -366,6 +366,16 @@ function verifyPassword(username, password) {
 /* 登录成功后，如果旧轮数偏低，用同一口令重算（换 salt/hash，不动 secret） */
 function upgradeHash(user, password) {
   if (user && user.iterations < ITERATIONS) DB.setUserPassword(db, user.id, password);
+}
+/* 用户不存在时也走一次等量的 PBKDF2，避免通过响应时间枚举账号。
+   用异步版 crypto.pbkdf2，避免随机用户名批量登录把事件循环同步卡死；登录入口另有限流。 */
+const DUMMY_SALT = Buffer.alloc(16, 0x5a);
+async function loginPasswordOk(user, pw) {
+  if (user) return DB.checkPassword(user, pw);
+  await new Promise(function (resolve) {
+    crypto.pbkdf2(String(pw), DUMMY_SALT, ITERATIONS, 32, 'sha256', function () { resolve(); });
+  });
+  return false;
 }
 function sign(payload, secret) {
   return crypto.createHmac('sha256', Buffer.from(secret, 'base64')).update(payload).digest('base64url');
@@ -753,7 +763,8 @@ function inside(base, rel) {
 function cookieOf(req, name) {
   const raw = req.headers.cookie || '';
   const hit = raw.split(';').map(function (s) { return s.trim(); }).find(function (s) { return s.indexOf(name + '=') === 0; });
-  return hit ? decodeURIComponent(hit.slice(name.length + 1)) : '';
+  if (!hit) return '';
+  try { return decodeURIComponent(hit.slice(name.length + 1)); } catch (e) { return ''; }
 }
 
 function loginPage(err, next) {
@@ -1415,9 +1426,11 @@ setInterval(function () {
   if (lag > 300) console.log('[lag] 事件循环停顿 ' + lag + 'ms');
 }, 1000).unref();
 
-const server = http.createServer(async function (req, res) {
-  const u = new URL(req.url, 'http://localhost');
-  const p = decodeURIComponent(u.pathname);
+async function handleRequest(req, res) {
+  let u;
+  try { u = new URL(req.url, 'http://localhost'); } catch (e) { return send(res, 400, 'bad request'); }
+  let p;
+  try { p = decodeURIComponent(u.pathname); } catch (e) { return send(res, 400, 'bad request'); }
   const ip = (req.socket.remoteAddress || '').replace('::ffff:', '');
   reqOf.set(res, req);
   const t0 = Date.now();
@@ -1449,12 +1462,13 @@ const server = http.createServer(async function (req, res) {
     if (body === null) { req.destroy(); return; }
     let username = '', pw = '';
     try { const j = JSON.parse(body || '{}'); username = j.username || j.user || ''; pw = j.password || ''; } catch (e) {}
+    if (!writeAllowed(ip, 3, 'login')) return send(res, 429, '尝试过多，请稍后再试');
     const key = failKey(username);
     const lock = lockedFor(key);
     if (lock) return send(res, 429, '尝试过多，请 ' + lock + ' 秒后再试');
     if (NO_AUTH) { const fu = DB.getUser(db, DB.firstUserId(db) || ''); const t0 = Math.floor(Date.now() / 1000); return json(res, { token: fu ? makeToken(t0, t0 + SESSION_ABS, fu.id, fu.token_version) : '' }); }
     const user = DB.findUser(db, username);
-    if (!user || !DB.checkPassword(user, pw)) { noteFail(key); return send(res, 401, '用户名或密码不正确'); }
+    if (!(await loginPasswordOk(user, pw))) { noteFail(key); return send(res, 401, '用户名或密码不正确'); }
     /* 密码正确但账号被禁用：明确提示；提示放在密码校验之后，避免账号枚举 */
     if (user.disabled) return send(res, 403, '账号已被禁用');
     fails.delete(key);
@@ -1473,11 +1487,12 @@ const server = http.createServer(async function (req, res) {
       const username = form.get('user') || '';
       const pw = form.get('pw') || '';
       const next = safeNext(form.get('next'));
+      if (!writeAllowed(ip, 3, 'login')) return send(res, 429, loginPage('尝试过多，请稍后再试', next), { 'content-type': 'text/html; charset=utf-8' });
       const key = failKey(username);
       const lock = lockedFor(key);
       if (lock) return send(res, 429, loginPage('尝试过多，请 ' + lock + ' 秒后再试', next), { 'content-type': 'text/html; charset=utf-8' });
       const user = DB.findUser(db, username);
-      if (!user || !DB.checkPassword(user, pw)) {
+      if (!(await loginPasswordOk(user, pw))) {
         noteFail(key);
         return send(res, 401, loginPage('用户名或密码不正确', next), { 'content-type': 'text/html; charset=utf-8' });
       }
@@ -3011,7 +3026,7 @@ const server = http.createServer(async function (req, res) {
   }
 
   const rel = p === '/' ? 'index.html' : p.replace(/^[/]+/, '');
-  if (!/^(index[.]html|css[/]|js[/]|build[/]|assets[/])/.test(rel)) return send(res, 404, 'not found');
+  if (!isStaticRel(rel)) return send(res, 404, 'not found');
   let file;
   try { file = inside(APP_ROOT, rel); } catch (e) { return send(res, 403, 'forbidden'); }
   try {
@@ -3038,8 +3053,18 @@ const server = http.createServer(async function (req, res) {
       'content-length': String(buf.length)
     });
   } catch (e) {
-    return send(res, 404, 'not found: ' + rel);
+    return send(res, 404, 'not found');
   }
+}
+
+const server = http.createServer(function (req, res) {
+  handleRequest(req, res).catch(function (e) {
+    console.log('[request] 未处理异常：' + ((e && e.stack) || e));
+    try {
+      if (!res.headersSent) send(res, 500, 'server error');
+      else res.destroy();
+    } catch (e2) { try { res.destroy(); } catch (e3) {} }
+  });
 });
 
 server.on('error', function (e) {

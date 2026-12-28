@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
+const { isStaticRel } = require('../tools/safe');
 
 test('页面引用的 SVG 素材均存在且会被静态服务与打包包含', () => {
   const ui = fs.readFileSync(path.join(ROOT, 'js', 'ui.js'), 'utf8');
@@ -24,8 +25,9 @@ test('页面引用的 SVG 素材均存在且会被静态服务与打包包含', 
     assert.ok(fs.readFileSync(file, 'utf8').trimStart().startsWith('<svg'), '素材不是合法 SVG：' + rel);
   }
 
-  const serve = fs.readFileSync(path.join(ROOT, 'tools', 'serve.js'), 'utf8');
-  assert.ok(serve.includes('assets[/]'), 'serve.js 静态白名单应放行 assets/');
+  for (const rel of refs) {
+    assert.equal(isStaticRel(rel), true, '静态服务白名单应放行：' + rel);
+  }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(pkg.build.files.includes('assets/**/*'), 'electron-builder files 应包含 assets/**/*');

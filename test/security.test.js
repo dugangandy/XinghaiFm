@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { escHtml, safeNext } = require('../tools/safe');
+const { escHtml, safeNext, isStaticRel } = require('../tools/safe');
 const { isBlockedIp, assertPublicUrl, saveCoverForDir, safeCoverName, MAX_IMAGE_BYTES } = require('../cover-fetch');
 
 test('safeNext：只放行站内单斜杠路径', () => {
@@ -19,6 +19,16 @@ test('safeNext：只放行站内单斜杠路径', () => {
   assert.equal(safeNext('/album/abc?a=1'), '/album/abc?a=1');
   /* 控制字符（CRLF）要被剥掉，避免写进 location 头部 */
   assert.equal(safeNext('/a\r\nSet-Cookie: x=1'), '/aSet-Cookie: x=1');
+});
+
+test('isStaticRel：拒绝编码斜杠穿越，只放行白名单静态资源', () => {
+  ['index.html', 'css/app.css', 'js/app.js', 'build/icon.png', 'assets/x/y.png'].forEach(function (ok) {
+    assert.equal(isStaticRel(ok), true, ok + ' 应放行');
+  });
+  ['js/../.release.env', 'css/../../x', 'js//app.js', 'js/./app.js', 'js\\..\\x',
+    'js/..', '.git/config', 'tools/serve.js', 'index.html.bak', 'js'].forEach(function (bad) {
+    assert.equal(isStaticRel(bad), false, String(bad) + ' 应被拒');
+  });
 });
 
 test('escHtml：引号尖括号都转义', () => {

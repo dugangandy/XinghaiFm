@@ -18,4 +18,17 @@ function safeNext(v) {
   return /^\/(?![/\\])/.test(s) ? s : '/';
 }
 
-module.exports = { escHtml, safeNext };
+/* 静态资源相对路径校验：先按解码后的字符串逐段检查，禁止空段 / . / .. /
+   反斜杠 / NUL，再限制到白名单目录。只对原始字符串做前缀匹配会被
+   "js%2f..%2f.release.env" 这类编码斜杠绕过（解码后变成 js/../.release.env）。 */
+function isStaticRel(v) {
+  const rel = String(v == null ? '' : v);
+  if (rel === 'index.html') return true;
+  if (!/^(css|js|build|assets)\//.test(rel)) return false;
+  const segs = rel.split('/');
+  return segs.every(function (s) {
+    return !!s && s !== '.' && s !== '..' && s.indexOf('\\') < 0 && s.indexOf('\0') < 0;
+  });
+}
+
+module.exports = { escHtml, safeNext, isStaticRel };
