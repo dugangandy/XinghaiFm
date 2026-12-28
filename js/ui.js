@@ -55,12 +55,12 @@
      桌面端与 761px 以上保持原样。用函数而不是加载期常量：横竖屏、分屏改宽度后要跟着变。 */
   const APP = !!(FM.android && FM.android.native);
   function inlineBack() { return !APP && !isPhone(); }
-  function backBtn() { return inlineBack() ? '<button class="link-btn" data-act="back">← 返回</button>' : ''; }
+  function backBtn(act) { return inlineBack() ? '<button class="link-btn" data-act="' + (act || 'back') + '">← 返回</button>' : ''; }
   function backSpare() { return inlineBack() ? '<span class="dl-page-spare"></span>' : ''; }
 
-  function backHead(actions) {
+  function backHead(actions, backAct) {
     if (!inlineBack()) return '';
-    return '<div class="view-head" style="padding:10px 2px 0">' + backBtn() +
+    return '<div class="view-head" style="padding:10px 2px 0">' + backBtn(backAct) +
       (actions ? '<div class="head-actions">' + actions + '</div>' : '') + '</div>';
   }
 
@@ -1298,7 +1298,7 @@
     }
     if (ch === 'radio') return state.view === 'radio' && !state.radioId;
     if (ch === 'home') return state.view === 'home' && (!location.hash || location.hash === '#/');
-    if (ch === 'audiobook') return state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abInput && !state.abQ;
+    if (ch === 'audiobook') return (state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abInput && !state.abQ) || atXmlyHome();
     return state.view === ch && location.hash === channelHomeHash(ch);
   }
   /* 是否已在喜马拉雅首页（#/audiobook/online）：只有真正停在首页才算，
@@ -10824,7 +10824,7 @@
 
     const wrap = U.el('div');
     wrap.innerHTML =
-      backHead('') +
+      backHead('', 'album-back') +
       '<section class="album-hero" style="' + U.coverVars(a.seed) + '">' +
         '<div class="hero-cover' + (cover ? ' has-photo' : '') + '">' +
           (cover ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">' : '<span class="card-char' + (initialOf(a).length > 2 ? ' word' : '') + '">' + esc(initialOf(a)) + '</span>') +
@@ -12340,6 +12340,9 @@
           else goChannelHome('audiobook');
           break;
         case 'back': history.back(); break;
+        /* 专辑详情返回：桌面页内返回也走频道收口，按来源频道回首页（如本地有声书专辑回 #/audiobook），
+           不依赖 history 上一个入口，和手机 / 壳内返回行为一致 */
+        case 'album-back': goBack(); break;
         case 'resume': { const t = L.track(id); if (t) P.playTrack(t); break; }
         case 'open-album':
           if (!id) break;
@@ -18261,6 +18264,8 @@
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }
     if (layerStack.length) { layerStack[layerStack.length - 1](); return true; }
+    /* 喜马拉雅弹层（多选抽屉 / 操作表 / 确认框 / 登录框）挂在 body 上：安卓返回先收它们，别直接退页 */
+    if (FM.xmlyUI && typeof FM.xmlyUI.closeTopLayer === 'function' && FM.xmlyUI.closeTopLayer()) return true;
     /* 每日推荐多选抽屉（portal 到 body）优先收掉，再管返回子页 */
     if (onlineState.dailySel) { onlineCloseDailyMulti(false); return true; }
     /* 在线搜索的手机端操作表挂在 body 的 portal 里，不在 queue/sheet 体系内，返回键要先单独收掉它 */

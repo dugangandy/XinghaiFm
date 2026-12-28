@@ -554,6 +554,20 @@
     L.gt = null; L.gtReady = false; L.gtLoading = false;
     if (gt && gt.destroy) { try { gt.destroy(); } catch (e) {} }
   }
+  /* 安卓返回键：只收最上层的一个喜马拉雅浮层（多选抽屉 > 操作表 > 确认框 > 登录框），
+     返回 true 表示这一下被浮层消化了；没有浮层返回 false，交给 ui.js 继续做页面返回 */
+  function closeTopLayer() {
+    if (S.multi) { S.multi = null; repaint(true); return true; }
+    const order = ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot'];
+    for (let i = 0; i < order.length; i++) {
+      const el = document.getElementById(order[i]);
+      if (!el) continue;
+      if (order[i] === 'xaLoginRoot') { removeEl('xaLoginRoot'); S.login.modal = null; }
+      else if (el.parentNode) el.parentNode.removeChild(el);
+      return true;
+    }
+    return false;
+  }
   function closeLayers() {
     ['xaLoginRoot', 'xaConfirmRoot', 'xaSheetRoot', 'xaDrawerRoot'].forEach(function (id) {
       const el = document.getElementById(id);
@@ -1939,6 +1953,7 @@
   function view(sub) {
     sub = sub || [];
     const page = pageOf(sub);
+    if (page !== 'album' && S.multi) S.multi = null;
     if (page !== 'rank') { rankSeq++; S.rankLoading = false; }
     const h = String(location.hash || '');
     if (h !== lastLayersHash) { lastLayersHash = h; closeLayers(); }
@@ -2038,6 +2053,7 @@
   FM.xmlyUI = {
     view: view,
     channelHead: channelHead,
+    closeTopLayer: closeTopLayer,
     closeLayers: closeLayers,
     showTabbar: showTabbar,
     openLogin: openLoginModal,

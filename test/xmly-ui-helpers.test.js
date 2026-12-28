@@ -255,6 +255,33 @@ test('startGeetest：初始化失败（onError）时提示并展开导入登录�
   assert.strictEqual(modal.els['#xaImportSec'].hidden, false, '失败后展开导入凭据');
   assert.ok(modal.els['.xa-login-msg'].textContent.indexOf('导入登录凭据') >= 0);
 });
+test('closeTopLayer：没有浮层不消费返回；先收多选抽屉，再按操作表 > 确认框 > 登录框逐个收', function () {
+  const UI = load();
+  assert.strictEqual(UI.closeTopLayer(), false, '无浮层时交给页面返回');
+  const S = UI._internals.S;
+  S.multi = { picked: { '1': true } };
+  assert.strictEqual(UI.closeTopLayer(), true, '多选抽屉应被返回键收起');
+  assert.strictEqual(S.multi, null);
+
+  const removed = [];
+  const dom = {};
+  function el(id) { return { id: id, parentNode: { removeChild: function (n) { removed.push(n.id); delete dom[n.id]; } } }; }
+  dom.xaSheetRoot = el('xaSheetRoot');
+  dom.xaConfirmRoot = el('xaConfirmRoot');
+  dom.xaLoginRoot = el('xaLoginRoot');
+  const UI2 = load({ globals: { document: {
+    addEventListener: function () {},
+    getElementById: function (id) { return dom[id] || null; }
+  } } });
+  assert.strictEqual(UI2.closeTopLayer(), true);
+  assert.deepStrictEqual(removed, ['xaSheetRoot'], '最上层的操作表先收');
+  assert.strictEqual(UI2.closeTopLayer(), true);
+  assert.deepStrictEqual(removed, ['xaSheetRoot', 'xaConfirmRoot']);
+  assert.strictEqual(UI2.closeTopLayer(), true);
+  assert.deepStrictEqual(removed, ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot']);
+  assert.strictEqual(UI2.closeTopLayer(), false, '浮层收完交给页面返回');
+});
+
 test('homeTabsHtml：二级 pageTab 页签渲染与高亮', function () {
   const U = load()._internals;
   assert.strictEqual(U.homeTabsHtml([], 1), '');
