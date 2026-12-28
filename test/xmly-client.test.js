@@ -48,6 +48,9 @@ test('白名单：未登记的端点直接拒绝，不发网络请求', async ()
   assert.equal(X._internals.isAllowed('mobile', 'GET', '/mobile/v1/album/info'), true);
   assert.equal(X._internals.isAllowed('mobile', 'POST', '/mobile/v1/album/info'), false);
   assert.equal(X._internals.isAllowed('search', 'GET', '/revision/rank/v3/element'), true);
+  assert.equal(X._internals.isAllowed('pc', 'GET', '/simple-revision-for-pc/rank/v4/rankTabs'), true);
+  assert.equal(X._internals.isAllowed('pc', 'GET', '/simple-revision-for-pc/rank/v4/element'), true);
+  assert.equal(X._internals.isAllowed('pc', 'POST', '/simple-revision-for-pc/rank/v4/element'), false);
   assert.equal(X._internals.isAllowed('passport', 'GET', '/mobile/nonce/1'), false);
   X._internals.resetState();
 });

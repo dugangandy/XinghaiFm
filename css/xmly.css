@@ -188,6 +188,35 @@
 .xa-sort{flex:none;display:inline-flex;align-items:center;gap:2px;font-size:12px;color:var(--xa-sub);padding:4px 2px 4px 8px;white-space:nowrap}
 .xa-sort .i{width:12px;height:12px}
 
+/* 榜单页：一级分类胶囊页签（横向滑动 + 右侧渐隐）、二级子分类 chips、榜单卡片 */
+.xa-rtabs{display:flex;gap:8px;align-items:center;overflow-x:auto;margin-top:10px;padding-bottom:2px;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 26px),rgba(0,0,0,0) 100%);
+  mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 26px),rgba(0,0,0,0) 100%)}
+.xa-rtabs::-webkit-scrollbar{display:none}
+.xa-rtabs button{position:relative;flex:none;height:36px;padding:0 14px;display:inline-flex;align-items:center;border-radius:10px;
+  font-size:14px;line-height:20px;font-weight:500;color:var(--xa-sub);white-space:nowrap}
+.xa-rtabs button:hover{color:var(--xa-txt)}
+.xa-rtabs button.on{color:var(--xa-txt);font-weight:700;background:var(--xa-card)}
+.xa-rtabs button.on::after{content:"";position:absolute;left:50%;bottom:3px;transform:translateX(-50%);width:18px;height:2.5px;border-radius:99px;background:var(--xa-accent)}
+.xa-rsubs{margin-top:8px;padding-bottom:0;
+  -webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 26px),rgba(0,0,0,0) 100%);
+  mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - 26px),rgba(0,0,0,0) 100%)}
+.xa-rsubs .xa-chip{height:36px;padding:0 14px;border-radius:9px;font-size:13px;line-height:20px;font-weight:500}
+.xa-rhead{display:flex;align-items:center;gap:8px;margin-top:16px;min-height:40px}
+.xa-rhead .xa-h{font-size:19px;line-height:27px;font-weight:700;letter-spacing:-.01em;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xa-rmeta{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:12px;line-height:18px;font-weight:500;color:var(--xa-dim);white-space:nowrap}
+.xa-rmeta .xa-iconbtn{width:36px;height:36px;margin-right:-6px;color:var(--xa-sub)}
+.xa-rlist{margin-top:10px;display:flex;flex-direction:column;gap:10px}
+.xa-rcard{display:flex;align-items:center;gap:12px;padding:12px;border-radius:14px;background:var(--xa-card);border:1px solid var(--xa-line);min-height:90px;width:100%;text-align:left;cursor:pointer}
+.xa-rcard:hover{border-color:var(--xa-line-2)}
+.xa-rno{width:22px;flex:none;text-align:center;font-size:16px;line-height:1;font-weight:600;color:var(--xa-dim);font-variant-numeric:tabular-nums}
+.xa-rno.top{font-size:19px;font-weight:700;color:var(--xa-accent-ink)}
+.xa-cov.r64{width:64px;height:64px;font-size:26px;border-radius:10px;aspect-ratio:auto}
+.xa-rcard-info{flex:1;min-width:0;display:flex;flex-direction:column}
+.xa-rtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:15px;line-height:21px;font-weight:600;color:var(--xa-txt);word-break:break-word}
+.xa-rauthor{margin-top:2px;font-size:12px;line-height:17px;font-weight:500;color:var(--xa-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xa-rstat{margin-top:2px;font-size:12px;line-height:17px;font-weight:500;color:var(--xa-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
 /* 专辑详情 */
 .xa-crumb{display:flex;align-items:center;gap:8px;height:24px;font-size:12px;color:var(--xa-dim)}
 .xa-crumb b{color:var(--xa-sub);font-weight:400}
@@ -482,7 +511,6 @@
   .xa-tabs button{font-size:15px;line-height:20px;font-weight:500;min-height:44px}
   .xa-tabs button.on{font-weight:600}
   .xa-count{font-size:13px;line-height:19px;font-weight:500;margin:12px 0 8px}
-  .xa-view[data-xa-page="rank"] .xa-count{font-weight:600;color:var(--xa-sub);margin:4px 0 8px}
   .xa-btn{font-size:14px;line-height:20px}
   .xa-btn.sec{font-weight:500}
   .xa-tag{font-size:12px;line-height:18px;font-weight:500}
@@ -523,6 +551,13 @@
   .xa-ctabs button.on{font-weight:600}
   .xa-ghead{margin-top:16px}
   .xa-subchips{margin-top:14px}
+  .xa-rtabs{height:40px;gap:8px;margin-top:10px}
+  .xa-rtabs button{height:40px;padding:0 14px;border-radius:10px;font-size:15px;line-height:20px;font-weight:500}
+  .xa-rtabs button.on{font-weight:700}
+  .xa-rsubs{margin-top:8px}
+  .xa-rhead{margin-top:16px;min-height:40px}
+  .xa-rhead .xa-h{font-size:20px;line-height:28px}
+  .xa-rmeta .xa-iconbtn{width:40px;height:40px;margin-right:-6px}
 }
 @media (min-width:761px){
   .xa-mseg{display:none}

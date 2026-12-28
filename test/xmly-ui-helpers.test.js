@@ -507,3 +507,157 @@ test('分类页：刷新同时重取分类，列表已有的失败改用 toast �
   assert.ok(toasts.length >= 1 && toasts[toasts.length - 1].t === 'warn', '刷新失败给 toast 提示');
 });
 
+test('榜单页：两级分类（一级胶囊页签 + 二级 chips）渲染与事件', function () {
+  const calls = [];
+  const UI = load({
+    xmly: {
+      ranking: function (p) {
+        calls.push(p);
+        return Promise.resolve({
+          categoryId: 5, rankingId: 100092, title: '儿童总榜', subtitle: '儿童类最热专辑排名',
+          categories: [
+            { id: 1, title: '全站', tabs: [{ id: 1, title: '热播', rankingId: 100006 }, { id: 287, title: '完结', rankingId: 100271 }] },
+            { id: 5, title: '儿童', tabs: [{ id: 1, title: '热播', rankingId: 100092 }, { id: 153, title: '新品', rankingId: 100283 }] }
+          ],
+          albums: [
+            { id: '73772901', title: '李哪吒上学记', artist: '东海小学广播站', playCount: 2752399154, total: 498, finished: false, cover: 'https://imagev2.xmcdn.com/a.jpg' },
+            { id: '73772902', title: '米小圈上学记', artist: '米小圈', playCount: 100, total: 282, finished: true }
+          ]
+        });
+      }
+    }
+  });
+  const U = UI._internals;
+  U.S.rankCat = 5; U.S.rankSub = 100092;
+  U.S.rankCats = [
+    { id: 1, title: '全站', tabs: [{ id: 1, title: '热播', rankingId: 100006 }, { id: 287, title: '完结', rankingId: 100271 }] },
+    { id: 5, title: '儿童', tabs: [{ id: 1, title: '热播', rankingId: 100092 }, { id: 153, title: '新品', rankingId: 100283 }] }
+  ];
+  /* 占位：下面首次调用 viewRank 为加载态，再填入榜单数据渲染卡片 */
+  const loadingHtml = U.viewRank([]);
+  assert.ok(loadingHtml.indexOf('class="xa-rtabs"') >= 0 && loadingHtml.indexOf('class="xa-subchips xa-rsubs"') >= 0, '加载中也显示两级分类');
+  assert.ok(loadingHtml.indexOf('正在加载榜单') >= 0);
+  U.S.rank = {
+    categoryId: 5, rankingId: 100092, title: '儿童总榜',
+    albums: [
+      { id: '73772901', title: '李哪吒上学记', artist: '东海小学广播站', playCount: 2752399154, total: 498, finished: false, cover: 'https://imagev2.xmcdn.com/a.jpg' },
+      { id: '73772902', title: '米小圈上学记', artist: '米小圈', playCount: 100, total: 282, finished: true }
+    ]
+  };
+  const html = U.viewRank([]);
+  assert.ok(html.indexOf('class="xa-rtabs"') >= 0, '一级分类胶囊页签');
+  assert.ok(html.indexOf('data-xa="rank-cat" data-id="1"') >= 0 && html.indexOf('data-xa="rank-cat" data-id="5"') >= 0);
+  assert.ok(html.indexOf('class="on" data-xa="rank-cat" data-id="5"') >= 0, '当前一级分类高亮');
+  assert.ok(html.indexOf('class="xa-subchips xa-rsubs"') >= 0, '二级子分类用精选同款 chips');
+  assert.ok(html.indexOf('data-xa="rank-sub" data-id="100092"') >= 0, '二级子分类按 rankingId 切换');
+  assert.ok(html.indexOf('class="xa-chip on" data-xa="rank-sub" data-id="100092"') >= 0);
+  assert.ok(html.indexOf('>新品<') >= 0, '二级子分类来自当前一级分类的 tabs');
+  assert.ok(html.indexOf('100283') >= 0);
+  assert.ok(html.indexOf('data-xa="rank-refresh"') >= 0, '榜单标题行带刷新按钮');
+  assert.ok(html.indexOf('xa-rcard') >= 0 && html.indexOf('xa-rno top') >= 0);
+  assert.ok(html.indexOf('27.5亿播放') >= 0, '卡片显示播放量');
+  assert.ok(html.indexOf('498集') >= 0, '卡片显示集数');
+  assert.ok(html.indexOf('282集 · 完结') >= 0, '完结标记');
+  assert.strictEqual(html.indexOf('data-xa="rank-sub" data-id="100006"'), -1, '全站的子分类不在儿童分类下渲染');
+  return U.loadRanking().then(function () {
+    assert.strictEqual(calls[0].categoryId, 5);
+    assert.strictEqual(calls[0].rankingId, 100092);
+    assert.strictEqual(calls[0].refresh, false);
+    assert.ok(U.S.rank && U.S.rank.title === '儿童总榜');
+  });
+});
+
+test('榜单页：路由与默认值（无参数走接口首个分类首个榜单，不写死 id）', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.pageOf(['rank', '5', '100092']), 'rank');
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(CSS.indexOf('.xa-rtabs') >= 0 && CSS.indexOf('.xa-rcard') >= 0 && CSS.indexOf('.xa-rhead') >= 0, '榜单样式');
+  const SRC2 = fs.readFileSync(path.join(ROOT, 'js/xmly-ui.js'), 'utf8');
+  assert.strictEqual(SRC2.indexOf('100006'), -1, '前端不写死热播 rankingId');
+  assert.ok(SRC2.indexOf("'#/audiobook/online/rank/'") >= 0, '路由含一级分类与 rankingId');
+  const f = load()._internals.showTabbarFromHash;
+  assert.strictEqual(f('#/audiobook/online/rank/5/100092'), true);
+  assert.strictEqual(f('#/audiobook/online/rank'), true);
+});
+
+test('榜单页：从二级页回无参数排行页不会卡加载（省略 rankingId 视为当前分类首个榜单）', async function () {
+  const calls = [];
+  const UI = load({
+    xmly: {
+      ranking: function (p) {
+        calls.push(p);
+        return Promise.resolve({ categoryId: 1, rankingId: 100006, title: '热播榜', categories: [], albums: [{ id: '1', title: '榜一' }] });
+      }
+    }
+  });
+  const U = UI._internals;
+  const cats = [
+    { id: 1, title: '全站', tabs: [{ id: 1, title: '热播', rankingId: 100006 }, { id: 287, title: '完结', rankingId: 100271 }] }
+  ];
+  U.S.rankCats = cats;
+  U.S.rankCat = 1; U.S.rankSub = 100271; U.S.rankLoading = false; U.S.rankErr = '';
+  U.S.rank = { categoryId: 1, rankingId: 100271, title: '完结榜', albums: [{ id: '2', title: '完结一' }] };
+  /* 回到 #/audiobook/online/rank（一级被省略）：状态回到 rankCat=0/rankSub=0，rank 保留 */
+  U.S.rankCat = 0; U.S.rankSub = 0;
+  assert.strictEqual(U.rankExpect().cat, 1);
+  assert.strictEqual(U.rankExpect().rankingId, 100006);
+  assert.strictEqual(U.rankHasCurrent(), false, '当前榜单是完结榜，不是默认热播榜');
+  U.loadRanking();
+  await new Promise(function (r) { setTimeout(r, 0); });
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].categoryId, 1);
+  assert.strictEqual(calls[0].rankingId, 100006);
+  assert.strictEqual(U.S.rank.rankingId, 100006);
+  assert.ok(U.viewRank(['rank']).indexOf('热播榜') >= 0);
+  assert.ok(U.viewRank(['rank']).indexOf('完结榜') < 0, '切回后不再显示完结榜');
+});
+
+test('榜单页：刷新失败保留旧榜单并 toast；失效 id 回退到首个榜单并同步路由', async function () {
+  const toasts = [];
+  const hashes = [];
+  let rejectWith = null;
+  const UI = load({
+    ui: { toast: function (m, t) { toasts.push({ m: m, t: t }); }, go: function (h) { hashes.push(h); } },
+    xmly: {
+      ranking: function () { return rejectWith ? Promise.reject(rejectWith) : Promise.resolve({ categoryId: 1, rankingId: 100006, title: '热播榜', albums: [{ id: '1', title: '榜一' }] }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.rankCats = [{ id: 1, title: '全站', tabs: [{ id: 1, title: '热播', rankingId: 100006 }, { id: 287, title: '完结', rankingId: 100271 }] }];
+  U.S.rankCat = 1; U.S.rankSub = 100006; U.S.rankErr = ''; U.S.rankLoading = false;
+  U.S.rank = { categoryId: 1, rankingId: 100006, title: '热播榜', albums: [{ id: '1', title: '榜一' }] };
+  rejectWith = new Error('网络异常');
+  await U.loadRanking(true);
+  assert.strictEqual(U.S.rankErr, '', '有当前榜单时不落错误页');
+  assert.ok(U.S.rank && U.S.rank.title === '热播榜', '旧榜单仍在');
+  assert.ok(toasts.length >= 1 && toasts[toasts.length - 1].t === 'warn', '刷新失败 toast 提示');
+
+  /* rankingId 已下线：回退到当前分类首个榜单并同步 hash */
+  U.S.rankCat = 1; U.S.rankSub = 999999; U.S.rank = null; U.S.rankErr = '';
+  rejectWith = Object.assign(new Error('该榜单暂不可用'), { code: 'invalid_ranking_id' });
+  await U.loadRanking();
+  assert.strictEqual(U.S.rankCat, 1);
+  assert.strictEqual(U.S.rankSub, 100006);
+  assert.ok(hashes.length >= 1 && hashes[hashes.length - 1].indexOf('/rank/1/100006') >= 0, '回退并同步路由');
+  assert.strictEqual(U.S.rankErr, '');
+
+  /* 一级分类已下线：回退到默认分类 */
+  U.S.rankCat = 999; U.S.rankSub = 0; U.S.rank = null;
+  rejectWith = Object.assign(new Error('该榜单分类暂不可用'), { code: 'invalid_ranking_category' });
+  await U.loadRanking();
+  assert.strictEqual(U.S.rankCat, 1);
+  assert.strictEqual(U.S.rankSub, 100006);
+  assert.strictEqual(U.S.rankErr, '');
+
+  /* 首次加载分类未知（无 rankCats 缓存）带失效 rankingId：保留一级交给后端回退 */
+  const Uc = load()._internals;
+  Uc.S.rankCats = null; Uc.S.rankCat = 5; Uc.S.rankSub = 999999; Uc.S.rank = null; Uc.S.rankErr = '';
+  assert.strictEqual(Uc.rankExpect().cat, 5);
+  assert.strictEqual(Uc.rankExpect().rankingId, 999999);
+});
+
+test('首页榜单速览：不传死 id，走后端默认榜单', function () {
+  const SRC2 = fs.readFileSync(path.join(ROOT, 'js/xmly-ui.js'), 'utf8');
+  assert.ok(SRC2.indexOf('X.ranking({})') >= 0, '首页榜单速览用后端默认榜单');
+  assert.strictEqual(SRC2.indexOf('X.ranking({ categoryId: 1'), -1, '首页不写死全站分类 id');
+});

@@ -502,17 +502,16 @@ test('ranking / hotwords / related：归一化', async () => {
   X._internals.resetState();
   const store = memStore();
   const fetchImpl = makeFetch((url) => {
-    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
-      return jsonRes({ ret: 200, data: { clusterType: [
-        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 5, rankClusterCategories: [
-          { categoryId: 0, rankClusterId: 80, rankId: 90 },
-          { categoryId: 1, rankClusterId: 81, rankId: 91 }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/rankTabs') >= 0) {
+      return jsonRes({ ret: 200, data: { tabLists: [
+        { id: 1, name: '全站', position: 1, tabWraps: [
+          { id: 1, name: '热播', position: 1, rankingId: 100006 }
         ] }
       ] } });
     }
-    if (url.indexOf('/revision/rank/v3/element') >= 0) {
-      return jsonRes({ ret: 200, data: { typeId: 5, clusterId: 80, rankList: [
-        { rankId: 90, title: '热播榜', count: 2, albums: [
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/element') >= 0) {
+      return jsonRes({ ret: 200, data: { rankList: [
+        { rankId: 100006, title: '热播榜', subtitle: '全站每日最热的专辑排名', count: 2, albums: [
           { id: 71, albumTitle: '榜一', anchorName: '主播', cover: 'https://imagev2.xmcdn.com/r.jpg', trackCount: 10, playCount: 999, description: 'd' }
         ] }
       ] } });
@@ -534,11 +533,15 @@ test('ranking / hotwords / related：归一化', async () => {
     }
     throw new Error('unexpected ' + url);
   });
-  const rk = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
-  assert.equal(rk.title, '全站热播榜');
+  const rk = await X.ranking(store, {}, { fetchImpl, now: NOW });
+  assert.equal(rk.title, '热播榜');
+  assert.equal(rk.subtitle, '全站每日最热的专辑排名');
+  assert.equal(rk.categoryId, 1);
+  assert.equal(rk.rankingId, 100006);
   assert.equal(rk.albums.length, 1);
   assert.equal(rk.albums[0].title, '榜一');
   assert.equal(rk.albums[0].playCount, 999);
+  assert.equal(rk.albums[0].isRanking, true);
   const hw = await X.hotwords(store, { fetchImpl, now: NOW });
   assert.deepEqual(hw, [{ word: '小说', displayWord: '悬疑小说' }, { word: '历史', displayWord: '历史' }]);
   const rel = await X.related(store, { albumId: '100' }, { fetchImpl, now: NOW });
@@ -547,74 +550,183 @@ test('ranking / hotwords / related：归一化', async () => {
   assert.equal(rel.anchorAlbums[0].id, '83');
 });
 
-test('ranking 分类：标签来自榜单 cluster，非零分类不回落全站', async () => {
+test('ranking 两级分类：rankTabs 给一级分类及各自 tabWraps，element 按 rankingId 取榜；非法分类/榜单拒绝', async () => {
   X._internals.resetState();
   const store = memStore();
   const fetchImpl = makeFetch((url) => {
-    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
-      return jsonRes({ ret: 200, data: { clusterType: [
-        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 5, rankClusterCategories: [
-          { categoryId: 0, categoryName: '全部', rankClusterId: 80, rankId: 90 },
-          { categoryId: 3, categoryName: '音乐', rankClusterId: 81, rankId: 91 }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/rankTabs') >= 0) {
+      return jsonRes({ ret: 200, data: { tabLists: [
+        { id: 5, name: '儿童', position: 2, tabWraps: [
+          { id: 287, name: '完结', position: 2, rankingId: 100351 },
+          { id: 1, name: '热播', position: 1, rankingId: 100092 },
+          { id: 153, name: '新品', position: 3, rankingId: 100283 }
+        ] },
+        { id: 1, name: '全站', position: 1, tabWraps: [
+          { id: 1, name: '热播', position: 1, rankingId: 100006 },
+          { id: 287, name: '完结', position: 2, rankingId: 100271 }
+        ] },
+        { id: 3, name: '音乐', position: 3, tabWraps: [
+          { id: 9, name: '助眠放松', position: 1, rankingId: 100500 }
         ] }
       ] } });
     }
-    if (url.indexOf('/revision/rank/v3/element') >= 0) {
-      const clusterId = new URL(url).searchParams.get('clusterId');
-      const music = clusterId === '81';
-      return jsonRes({ ret: 200, data: { typeId: 5, clusterId: Number(clusterId), rankList: [
-        { rankId: music ? 91 : 90, title: music ? '音乐热播榜' : '热播榜', albums: [
-          { id: music ? 72 : 71, albumTitle: music ? '音乐榜一' : '全站榜一', anchorName: '主播', trackCount: 10, playCount: 999 }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/element') >= 0) {
+      const rid = new URL(url).searchParams.get('rankingId');
+      const title = rid === '100092' ? '儿童总榜' : (rid === '100283' ? '儿童新品榜' : (rid === '100500' ? '音乐助眠榜' : (rid === '100351' ? '儿童完结榜' : '热播榜')));
+      return jsonRes({ ret: 200, data: { rankList: [
+        { rankId: Number(rid), title: title, subtitle: '', albums: [
+          { id: rid === '100283' ? 72 : 71, albumTitle: '榜一-' + rid, anchorName: '主播', trackCount: 10, playCount: 999 }
         ] }
       ] } });
     }
     throw new Error('unexpected ' + url);
   });
-  const all = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
-  assert.deepEqual(all.categories, [{ id: 0, title: '全站' }, { id: 3, title: '音乐' }]);
-  assert.equal(all.categoryId, 0);
-  const music = await X.ranking(store, { categoryId: 3 }, { fetchImpl, now: NOW });
+  const all = await X.ranking(store, {}, { fetchImpl, now: NOW });
+  assert.deepEqual(all.categories, [
+    { id: 1, title: '全站', tabs: [
+      { id: 1, title: '热播', rankingId: 100006 },
+      { id: 287, title: '完结', rankingId: 100271 }
+    ] },
+    { id: 5, title: '儿童', tabs: [
+      { id: 1, title: '热播', rankingId: 100092 },
+      { id: 287, title: '完结', rankingId: 100351 },
+      { id: 153, title: '新品', rankingId: 100283 }
+    ] },
+    { id: 3, title: '音乐', tabs: [
+      { id: 9, title: '助眠放松', rankingId: 100500 }
+    ] }
+  ], '一级分类按 position 排序，二级 tabWraps 按 position 排序');
+  assert.equal(all.categoryId, 1);
+  assert.equal(all.rankingId, 100006);
+  assert.equal(all.title, '热播榜');
+  const tabsCall = fetchImpl.calls[0];
+  const tu = new URL(tabsCall.url);
+  assert.equal(tu.origin + tu.pathname, 'https://pc.ximalaya.com/simple-revision-for-pc/rank/v4/rankTabs');
+  assert.equal(tu.searchParams.get('sceneId'), '1');
+  assert.equal(tabsCall.headers['Cookie'], undefined, 'PC 榜单接口不带登录态');
+
+  /* 只传一级分类：取该分类首个二级榜单 */
+  const kids = await X.ranking(store, { categoryId: 5 }, { fetchImpl, now: NOW });
+  assert.equal(kids.categoryId, 5);
+  assert.equal(kids.rankingId, 100092);
+  assert.equal(kids.title, '儿童总榜');
+  assert.equal(kids.albums[0].id, '71');
+
+  /* 传一级 + 二级：按 rankingId 拉对应榜单 */
+  const fresh = await X.ranking(store, { categoryId: 5, rankingId: 100283 }, { fetchImpl, now: NOW });
+  assert.equal(fresh.rankingId, 100283);
+  assert.equal(fresh.title, '儿童新品榜');
+  assert.equal(fresh.albums[0].id, '72');
+  const eu = new URL(fetchImpl.calls[fetchImpl.calls.length - 1].url);
+  assert.equal(eu.origin + eu.pathname, 'https://pc.ximalaya.com/simple-revision-for-pc/rank/v4/element');
+  assert.equal(eu.searchParams.get('rankingId'), '100283');
+  assert.equal(eu.searchParams.get('rankingId').indexOf(','), -1, '一次只查一个 rankingId');
+
+  /* 只传 rankingId：自动归到所属一级分类 */
+  const music = await X.ranking(store, { rankingId: 100500 }, { fetchImpl, now: NOW });
   assert.equal(music.categoryId, 3);
-  assert.equal(music.title, '音乐热播榜');
-  assert.equal(music.albums[0].id, '72');
-  assert.deepEqual(music.categories, all.categories);
+  assert.equal(music.title, '音乐助眠榜');
+
+  /* 缓存：rankTabs 只拉一次，element 按 rankingId 隔离 */
+  const n = fetchImpl.calls.length;
+  await X.ranking(store, { categoryId: 5, rankingId: 100283 }, { fetchImpl, now: NOW });
+  assert.equal(fetchImpl.calls.length, n, '同 rankingId 命中缓存');
+  await X.ranking(store, { categoryId: 5, rankingId: 100351 }, { fetchImpl, now: NOW });
+  assert.equal(fetchImpl.calls.length, n + 1, '新 rankingId 只多拉一次 element，不重拉 rankTabs');
+
   await assert.rejects(X.ranking(store, { categoryId: 99 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_category');
+  await assert.rejects(X.ranking(store, { categoryId: 5, rankingId: 999999 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_id');
+  await assert.rejects(X.ranking(store, { categoryId: 5, rankingId: 100500 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_id', 'rankingId 不属于该分类');
 });
 
-test('ranking 分类：缺 categoryName 时用 rankClusterTitle（线上真实字段）', async () => {
+test('ranking 专辑归一化：封面 imagev2、完结来自 isFinished/tagStr、评分 albumScore、去重', async () => {
   X._internals.resetState();
   const store = memStore();
   const fetchImpl = makeFetch((url) => {
-    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
-      return jsonRes({ ret: 200, data: { clusterType: [
-        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 12, rankClusterTitle: '热门', rankClusterCategories: [
-          { categoryId: 0, rankClusterTitle: '热门', categoryName: '', categoryCode: '', rankClusterId: 80, rankId: 90 },
-          { categoryId: 66, rankClusterTitle: '政务', categoryName: '', categoryCode: 'jiazhangdaxue', rankClusterId: 81, rankId: 91 },
-          { categoryId: 95, rankClusterTitle: '播客', categoryName: '', categoryCode: 'boke', rankClusterId: 82, rankId: 92 }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/rankTabs') >= 0) {
+      return jsonRes({ ret: 200, data: { tabLists: [
+        { id: 5, name: '儿童', position: 1, tabWraps: [
+          { id: 1, name: '热播', position: 1, rankingId: 100092 }
         ] }
       ] } });
     }
-    if (url.indexOf('/revision/rank/v3/element') >= 0) {
-      const clusterId = new URL(url).searchParams.get('clusterId');
-      return jsonRes({ ret: 200, data: { typeId: 12, clusterId: Number(clusterId), rankList: [
-        { rankId: clusterId === '82' ? 92 : (clusterId === '81' ? 91 : 90), title: clusterId === '82' ? '播客榜' : '热播榜', albums: [
-          { id: clusterId === '82' ? 73 : 71, albumTitle: '榜一', anchorName: '主播', trackCount: 10, playCount: 999 }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/element') >= 0) {
+      return jsonRes({ ret: 200, data: { rankList: [
+        { rankId: 100092, title: '儿童总榜', albums: [
+          { id: 73772901, albumTitle: '李哪吒上学记', anchorName: '东海小学广播站', cover: 'storages/b9/a.jpeg',
+            trackCount: 498, playCount: 2752399154, isFinished: 1, tagStr: '', albumScore: '9.0', salePoint: '专辑播放量超27.5亿' },
+          { id: 73772902, albumTitle: '完结书', anchorName: '主播乙', cover: 'group12/M00/c.jpg',
+            trackCount: 50, playCount: 100, isFinished: 2, tagStr: '完结' },
+          { id: 73772903, albumTitle: '带标签完结', anchorName: '主播丙', isFinished: 0, tagStr: '完结' },
+          { id: 73772901, albumTitle: '重复行', anchorName: '主播' }
         ] }
       ] } });
     }
     throw new Error('unexpected ' + url);
   });
-  const all = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
-  assert.deepEqual(all.categories, [
-    { id: 0, title: '全站' },
-    { id: 66, title: '政务' },
-    { id: 95, title: '播客' }
-  ]);
-  assert.equal(all.categories.some(function (c) { return /^分类 \d+$/.test(c.title); }), false);
-  const pod = await X.ranking(store, { categoryId: 95 }, { fetchImpl, now: NOW });
-  assert.equal(pod.categoryId, 95);
-  assert.equal(pod.title, '播客榜');
-  assert.equal(pod.albums[0].id, '73');
+  const r = await X.ranking(store, { categoryId: 5 }, { fetchImpl, now: NOW });
+  assert.equal(r.albums.length, 3, '同 id 去重');
+  const a = r.albums[0];
+  assert.equal(a.id, '73772901');
+  assert.equal(a.title, '李哪吒上学记');
+  assert.equal(a.artist, '东海小学广播站');
+  assert.equal(a.cover, 'https://imagev2.xmcdn.com/storages/b9/a.jpeg');
+  assert.equal(a.total, 498);
+  assert.equal(a.playCount, 2752399154);
+  assert.equal(a.score, 9);
+  assert.equal(a.finished, false);
+  assert.equal(a.tag, '');
+  assert.equal(a.salePoint, '专辑播放量超27.5亿');
+  assert.equal(r.albums[1].cover, 'https://imagev2.xmcdn.com/group12/M00/c.jpg');
+  assert.equal(r.albums[1].finished, true, 'isFinished=2 视为完结');
+  assert.equal(r.albums[1].tag, '完结');
+  assert.equal(r.albums[2].finished, true, 'tagStr 精确等于完结视为完结');
+});
+
+test('ranking：完结只认 isFinished=2 或 tagStr 精确「完结」；缓存不重复携带分类树；默认取首个分类', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/rankTabs') >= 0) {
+      return jsonRes({ ret: 200, data: { tabLists: [
+        { id: 9, name: '新分类', position: 1, tabWraps: [{ id: 1, name: '热播', position: 1, rankingId: 200001 }] },
+        { id: 2, name: '旧分类', position: 2, tabWraps: [{ id: 1, name: '热播', position: 1, rankingId: 200002 }] }
+      ] } });
+    }
+    if (url.indexOf('/simple-revision-for-pc/rank/v4/element') >= 0) {
+      const rid = new URL(url).searchParams.get('rankingId');
+      return jsonRes({ ret: 200, data: { rankList: [
+        { rankId: Number(rid), title: '榜-' + rid, albums: [
+          { id: 1, albumTitle: 'a', isFinished: 0, tagStr: '未完结' },
+          { id: 2, albumTitle: 'b', isFinished: 0, tagStr: '即将完结' },
+          { id: 3, albumTitle: 'c', isFinished: 0, tagStr: '完结' },
+          { id: 4, albumTitle: 'd', isFinished: 2, tagStr: '' }
+        ] }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  /* 不带 categoryId：取排序后的第一个一级分类（不再写死 id=1），并取首个子榜单 */
+  const first = await X.ranking(store, {}, { fetchImpl, now: NOW });
+  assert.equal(first.categoryId, 9);
+  assert.equal(first.rankingId, 200001);
+  assert.equal(first.albums[0].finished, false, '未完结不算完结');
+  assert.equal(first.albums[1].finished, false, '即将完结不算完结');
+  assert.equal(first.albums[2].finished, true, 'tagStr 精确完结算完结');
+  assert.equal(first.albums[3].finished, true, 'isFinished=2 算完结');
+
+  /* 缓存值只存榜单本体（不含 categories），返回时才拼上最新分类树；缓存命中不重拉 element */
+  const cacheKeys = Array.from(X._internals.caches.keys());
+  const rankKey = cacheKeys.filter(function (k) { return k.indexOf('ranking\x00pc:v3:200001') === 0; })[0];
+  assert.ok(rankKey, '榜单缓存 key 存在');
+  const cachedBody = X._internals.caches.get(rankKey).value;
+  assert.equal(cachedBody.categories, undefined, '榜单缓存不嵌分类树');
+  assert.ok(Array.isArray(cachedBody.albums));
+  const n = fetchImpl.calls.length;
+  const again = await X.ranking(store, { categoryId: 9, rankingId: 200001 }, { fetchImpl, now: NOW });
+  assert.equal(fetchImpl.calls.length, n, '同榜单命中缓存');
+  assert.equal(again.categories.length, 2, '返回时仍带完整分类树');
+  assert.strictEqual(again.categories, first.categories, '分类树来自 rankTabs 缓存同一份');
 });
 
 test('个人数据：订阅列表/订阅（791 视为已订阅）/收藏/点赞/主页', async () => {

@@ -2877,7 +2877,7 @@ async function handleRequest(req, res) {
           sort: qp('sort', 1), page: qp('page', 1), pageSize: qp('pageSize', 20)
         }, xopts));
       }
-      if (sub === 'ranking') return json(res, await XMLY.ranking(xstore, { categoryId: qp('categoryId', 0) }, xopts));
+      if (sub === 'ranking') return json(res, await XMLY.ranking(xstore, { categoryId: qp('categoryId', 0), rankingId: qp('rankingId', 0) }, xopts));
       if (sub === 'search') {
         return json(res, await XMLY.search(xstore, {
           q: qp('q') || qp('kw'), kind: qp('kind') || qp('type', 'all'), page: qp('page', 1), pageSize: qp('pageSize', 20)

@@ -320,9 +320,13 @@
     else out.groupId = o.groupId || o.categoryId || '';
     return call('catalogue', out);
   }
+  /* 榜单：一级分类 categoryId + 二级子榜单 rankingId（PC v4）；v=3 与旧榜单缓存隔离 */
   function ranking(p) {
     const o = p || {};
-    return call('ranking', { categoryId: o.categoryId || 0, v: 2, refresh: o.refresh ? '1' : '' });
+    const out = { v: 3, refresh: o.refresh ? '1' : '' };
+    if (o.categoryId) out.categoryId = o.categoryId;
+    if (o.rankingId) out.rankingId = o.rankingId;
+    return call('ranking', out);
   }
   function search(kw, p) {
     const o = p || {};

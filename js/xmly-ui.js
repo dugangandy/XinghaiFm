@@ -96,7 +96,7 @@
     homeRank: null, homeRankLoading: false,
     cats: null, catsLoading: false, catsErr: '',
     catId: '', catMeta: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
-    rankCat: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
+    rankCat: 0, rankSub: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
     hot: null, hotErr: '', hotLoading: false, hotSeq: 0,
     searchQ: '', searchKind: 'all', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false, searchSeq: 0,
     albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
@@ -126,7 +126,7 @@
     S.cats = null; S.catsErr = ''; S.catsLoading = false;
     S.catId = ''; S.catMeta = ''; S.catSort = 1;
     S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
-    S.rankCats = null; S.rank = null; S.rankErr = ''; S.rankLoading = false;
+    S.rankCat = 0; S.rankSub = 0; S.rankCats = null; S.rank = null; S.rankErr = ''; S.rankLoading = false;
     S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
     S.searchKind = 'all'; S.searchPage = 1; S.searchHasMore = false; S.searchSeq++; S.hotSeq++;
     S.hot = null; S.hotErr = ''; S.hotLoading = false;
@@ -177,10 +177,10 @@
         /* 榜单速览：失败不打断首页 */
         if (!S.homeRank && !S.homeRankLoading) {
           S.homeRankLoading = true;
-          X.ranking({ categoryId: 0 }).then(function (rr) {
+          X.ranking({}).then(function (rr) {
             if (seq !== homeSeq) return;
             S.homeRank = rr; S.homeRankLoading = false;
-            if (rr && rr.categories) S.rankCats = rr.categories;
+            repaint(true);
           }, function () {
             if (seq !== homeSeq) return;
             S.homeRankLoading = false;
@@ -370,24 +370,89 @@
     if (!S.catId && S.cats.length) S.catId = String(S.cats[0].id);
     if (!S.catAlbums.length && !S.catLoading && !S.catErr) loadCatalogue(false);
   }
-  function loadRanking() {
+  /* 榜单默认值：取接口给出的首个一级分类（线上为「全站」）及其首个子榜单，不在前端写死 id */
+  function rankDefaults() {
+    const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
+    const cat = cats[0] || null;
+    const tab = cat && Array.isArray(cat.tabs) && cat.tabs[0] ? cat.tabs[0] : null;
+    return { cat: cat ? (Number(cat.id) || 0) : 0, rankingId: tab ? (Number(tab.rankingId) || 0) : 0 };
+  }
+  /* 把路由/状态里的「可省略参数」解析成具体的一级分类与子榜单：
+     未指定一级用默认分类；指定了一级但省略二级用该分类首个榜单；显式二级原样保留（交给后端校验） */
+  function rankExpect() {
+    const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
+    const wantCat = Number(S.rankCat) || 0;
+    const wantSub = Number(S.rankSub) || 0;
+    if (!wantCat) {
+      const d = rankDefaults();
+      return { cat: d.cat, rankingId: wantSub || d.rankingId };
+    }
+    if (wantSub) return { cat: wantCat, rankingId: wantSub };
+    const cat = cats.filter(function (c) { return Number(c.id) === wantCat; })[0] || null;
+    const first = cat && Array.isArray(cat.tabs) && cat.tabs[0] ? (Number(cat.tabs[0].rankingId) || 0) : 0;
+    return { cat: wantCat, rankingId: first };
+  }
+  function rankHasCurrent() {
+    const r = S.rank;
+    if (!r) return false;
+    const exp = rankExpect();
+    if (exp.cat && Number(r.categoryId) !== exp.cat) return false;
+    if (exp.rankingId && Number(r.rankingId) !== exp.rankingId) return false;
+    return true;
+  }
+  function loadRanking(refresh) {
     if (!X) return;
-    const cat = Number(S.rankCat) || 0;
+    const exp = rankExpect();
     const seq = ++rankSeq;
     S.rankLoading = true; S.rankErr = '';
-    X.ranking({ categoryId: cat }).then(function (r) {
-      if (seq !== rankSeq || cat !== (Number(S.rankCat) || 0)) return;
-      S.rank = r; S.rankCats = (r && r.categories) || S.rankCats;
+    const params = { refresh: !!refresh };
+    if (exp.cat) params.categoryId = exp.cat;
+    if (exp.rankingId) params.rankingId = exp.rankingId;
+    return X.ranking(params).then(function (r) {
+      if (seq !== rankSeq) return;
+      S.rank = r;
+      if (r && Array.isArray(r.categories) && r.categories.length) S.rankCats = r.categories;
       S.rankLoading = false; S.rankErr = '';
       repaint(true);
     }, function (e) {
-      if (seq !== rankSeq || cat !== (Number(S.rankCat) || 0)) return;
-      S.rankLoading = false; S.rankErr = errMsg(e);
+      if (seq !== rankSeq) return;
+      S.rankLoading = false;
+      const code = (e && e.code) || '';
+      const msg = errMsg(e);
+      /* 榜单或分类已下线：回退到当前一级分类的首个榜单（无分类时回默认），并同步 hash，
+         避免「重试」按钮拿同一个失效 id 反复失败 */
+      if (code === 'invalid_ranking_id' || code === 'invalid_ranking_category') {
+        const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
+        const curCat = Number(S.rankCat) || 0;
+        const curSub = Number(S.rankSub) || 0;
+        let target = rankDefaults();
+        if (code === 'invalid_ranking_category') {
+          target = rankDefaults();
+        } else if (cats.length) {
+          const cat = cats.filter(function (c) { return Number(c.id) === curCat; })[0] || cats[0];
+          const first = cat && Array.isArray(cat.tabs) && cat.tabs[0] ? (Number(cat.tabs[0].rankingId) || 0) : 0;
+          target = { cat: Number(cat.id) || 0, rankingId: first };
+        } else if (curCat) {
+          /* 分类未知（首次加载就带失效 rankingId）：保留一级分类，交给后端回退到该分类首个榜单 */
+          target = { cat: curCat, rankingId: 0 };
+        }
+        if (curCat !== target.cat || curSub !== target.rankingId) {
+          S.rankCat = target.cat; S.rankSub = target.rankingId; S.rank = null; S.rankErr = '';
+          const h = '#/audiobook/online/rank' + (target.cat ? '/' + encodeURIComponent(String(target.cat)) : '') +
+            (target.rankingId ? '/' + encodeURIComponent(String(target.rankingId)) : '');
+          if (String(location.hash || '') !== h) hashTo(h); else repaint(true);
+          return;
+        }
+      }
+      /* 已有当前榜单时（刷新失败）不把错误页盖上去，旧榜单保留并 toast 提示 */
+      if (rankHasCurrent()) { S.rankErr = ''; toast(msg, 'warn'); }
+      else S.rankErr = msg;
       repaint(true);
     });
   }
   function ensureRankPage() {
-    if ((!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat || 0)) && !S.rankLoading && !S.rankErr) loadRanking();
+    if (!X || S.rankLoading || S.rankErr) return;
+    if (!rankHasCurrent()) loadRanking();
   }
   function hotBoxHtml() {
     if (S.hotLoading && !S.hot) return '<div class="xa-sinline-loading"><span class="xa-spin" aria-hidden="true"></span><span>正在加载热搜…</span></div>';
@@ -1346,26 +1411,54 @@
   }
 
   /* ── 榜单 ── */
+  function rankCardHtml(a, i) {
+    const meta = [
+      a.playCount ? fmtCount(a.playCount).replace(/\s+/g, '') + '播放' : '',
+      a.total ? a.total + '集' : '',
+      a.finished ? '完结' : ''
+    ].filter(Boolean).join(' · ');
+    return '<button type="button" class="xa-rcard' + (i < 3 ? ' top' : '') + '" data-xa="album" data-id="' + esc(a.id || '') + '">' +
+      '<span class="xa-rno' + (i < 3 ? ' top' : '') + '">' + (i + 1) + '</span>' +
+      coverHtml(a, 'r64', { title: a.title || '' }) +
+      '<span class="xa-rcard-info">' +
+        '<span class="xa-rtitle">' + esc(a.title || '') + '</span>' +
+        (a.artist ? '<span class="xa-rauthor">' + esc(a.artist) + '</span>' : '') +
+        (meta ? '<span class="xa-rstat">' + esc(meta) + '</span>' : '') +
+      '</span>' +
+    '</button>';
+  }
   function viewRank(sub) {
     const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
+    const exp = rankExpect();
+    const curCat = exp.cat;
+    const cat = cats.filter(function (c) { return Number(c.id) === curCat; })[0] || null;
+    const subs = (cat && Array.isArray(cat.tabs)) ? cat.tabs : [];
+    const curSub = exp.rankingId || (subs[0] ? Number(subs[0].rankingId) : 0);
     const tabs = cats.length
-      ? '<div class="xa-tabs">' + cats.map(function (c) {
+      ? '<div class="xa-rtabs">' + cats.map(function (c) {
         const cid = Number(c.id) || 0;
-        return '<button type="button" class="' + (Number(S.rankCat) === cid ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(cid) + '">' + esc(cid === 0 ? '全站' : (c.title || ('分类 ' + cid))) + '</button>';
+        return '<button type="button" class="' + (cid === curCat ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(cid) + '">' + esc(c.title || ('分类 ' + cid)) + '</button>';
+      }).join('') + '</div>'
+      : '';
+    const subTabs = subs.length
+      ? '<div class="xa-subchips xa-rsubs">' + subs.map(function (t) {
+        const rid = Number(t.rankingId) || 0;
+        return '<button type="button" class="xa-chip' + (rid === curSub ? ' on' : '') + '" data-xa="rank-sub" data-id="' + esc(rid) + '">' + esc(t.title) + '</button>';
       }).join('') + '</div>'
       : '';
     let content;
-    const curCat = Number(S.rankCat) || 0;
-    const hasCurrent = !!S.rank && Number(S.rank.categoryId) === curCat;
-    if (!hasCurrent) content = S.rankErr ? errStateHtml(S.rankErr, 'retry-rank') : loadingHtml('正在加载榜单…');
-    else {
-      const albums = S.rank.albums || [];
-      content = albums.length
-        ? '<div class="xa-count">' + esc(S.rank.title || '热播榜') + ' · 每日更新</div>' +
-          '<div class="xa-list">' + albums.map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div>'
-        : emptyHtml('chart', '榜单暂无数据', '换个分类或稍后再试。');
-    }
-    return channelHead('online', sub) + tabs + content;
+    const r = S.rank;
+    if (rankHasCurrent()) {
+      const albums = r.albums || [];
+      const head = '<div class="xa-rhead"><h2 class="xa-h">' + esc(r.title || '热播榜') + '</h2>' +
+        '<span class="xa-rmeta"><span>每天更新</span>' +
+          '<button type="button" class="xa-iconbtn" data-xa="rank-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '</button></span></div>';
+      content = head + (albums.length
+        ? '<div class="xa-rlist">' + albums.map(function (a, i) { return rankCardHtml(a, i); }).join('') + '</div>'
+        : emptyHtml('chart', '榜单暂无数据', '换个分类或稍后再试。'));
+    } else if (S.rankErr) content = errStateHtml(S.rankErr, 'retry-rank');
+    else content = loadingHtml('正在加载榜单…');
+    return channelHead('online', sub) + tabs + subTabs + content;
   }
 
   /* ── 搜索 ── */
@@ -1897,6 +1990,7 @@
       if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false, true); return; }
       if (act === 'cat-refresh') { refreshCats(); return; }
       if (act === 'retry-rank') { S.rankErr = ''; loadRanking(); return; }
+      if (act === 'rank-refresh') { loadRanking(true); return; }
       if (act === 'retry-search') { S.searchErr = ''; doSearch(1, false); return; }
       if (act === 'retry-hot') { S.hot = null; S.hotErr = ''; S.hotLoading = false; loadHot(); repaint(true); return; }
       if (act === 'retry-album') { S.albumErr = ''; S.albumInfoLoading = false; S.album = null; repaint(true); return; }
@@ -1951,8 +2045,17 @@
       if (act === 'cat-more') { loadCatalogue(true); return; }
       if (act === 'rank-cat') {
         const cid = Number(id) || 0;
-        if (cid === (Number(S.rankCat) || 0)) return;
-        hashTo('#/audiobook/online/rank' + (cid ? '/' + encodeURIComponent(String(cid)) : ''));
+        if (!cid || cid === (rankExpect().cat || 0)) return;
+        const cat = (S.rankCats || []).filter(function (c) { return Number(c.id) === cid; })[0];
+        const first = cat && cat.tabs && cat.tabs[0] ? Number(cat.tabs[0].rankingId) : 0;
+        hashTo('#/audiobook/online/rank/' + encodeURIComponent(String(cid)) + (first ? '/' + encodeURIComponent(String(first)) : ''));
+        return;
+      }
+      if (act === 'rank-sub') {
+        const rid = Number(id) || 0;
+        if (!rid || rid === rankExpect().rankingId) return;
+        const cid = rankExpect().cat || 0;
+        hashTo('#/audiobook/online/rank' + (cid ? '/' + encodeURIComponent(String(cid)) : '') + '/' + encodeURIComponent(String(rid)));
         return;
       }
       if (act === 'search-word') {
@@ -2203,11 +2306,13 @@
         html = viewCat(sub);
         if (S.cats) setImmediateSafe(ensureCatPage);
       } else if (page === 'rank') {
-        const rid = sub[1] ? String(sub[1]) : '';
-        const rc = rid !== '' ? (Number(rid) || 0) : 0;
-        if (rc !== Number(S.rankCat || 0)) {
+        const rcat = sub[1] ? (Number(sub[1]) || 0) : 0;
+        const rsub = sub[2] ? (Number(sub[2]) || 0) : 0;
+        if (rcat !== (Number(S.rankCat) || 0) || rsub !== (Number(S.rankSub) || 0)) {
           rankSeq++;
-          S.rankCat = rc; S.rank = null; S.rankErr = ''; S.rankLoading = false;
+          S.rankCat = rcat; S.rankSub = rsub;
+          if (!rankHasCurrent()) S.rank = null;
+          S.rankErr = ''; S.rankLoading = false;
         }
         html = viewRank(sub);
         setImmediateSafe(ensureRankPage);
@@ -2303,6 +2408,8 @@
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK, brandLogo: XA_BRAND_LOGO,
       continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
+      loadRanking: loadRanking, ensureRankPage: ensureRankPage, viewRank: viewRank,
+      rankDefaults: rankDefaults, rankExpect: rankExpect, rankHasCurrent: rankHasCurrent,
       viewCat: viewCat, loadCatalogue: loadCatalogue, refreshCats: refreshCats, showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }

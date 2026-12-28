@@ -1128,83 +1128,131 @@ async function catalogue(store, params, opts) {
   });
 }
 
+/* 榜单：PC v4 两级分类。rankTabs?sceneId=1 给一级分类及其各自子分类（tabWraps，含 rankingId），
+   element?rankingId= 按子分类拉榜单（title/subtitle/albums）。两个接口都匿名可用，无需 xm-sign。 */
+async function rankTabs(store, o) {
+  const env = envOf(o);
+  return cached(env, 'rankTabs', 'pc:v1', TTL.category, !!(o && o.skipCache), async function () {
+    const res = await request(store, 'GET', 'pc', '/simple-revision-for-pc/rank/v4/rankTabs', {
+      query: { sceneId: 1 },
+      account: false
+    }, o);
+    const raw = (res.data && Array.isArray(res.data.tabLists)) ? res.data.tabLists : [];
+    const cats = [];
+    const seenCat = {};
+    raw.forEach(function (c) {
+      if (!c || typeof c !== 'object') return;
+      const id = nonNeg(c.id);
+      const title = text(c.name || c.title).trim();
+      if (!id || !title || seenCat[id]) return;
+      seenCat[id] = 1;
+      const tabs = [];
+      const seenRank = {};
+      (Array.isArray(c.tabWraps) ? c.tabWraps : []).forEach(function (t) {
+        if (!t || typeof t !== 'object') return;
+        const tabId = nonNeg(t.id != null ? t.id : t.tabId);
+        const rankingId = nonNeg(t.rankingId);
+        const name = text(t.name || t.title).trim();
+        if (!tabId || !rankingId || !name || seenRank[rankingId]) return;
+        seenRank[rankingId] = 1;
+        tabs.push({ id: tabId, title: name, rankingId: rankingId, position: toInt(t.position) });
+      });
+      tabs.sort(function (a, b) {
+        if (a.position !== b.position) return a.position - b.position;
+        return a.rankingId - b.rankingId;
+      });
+      if (tabs.length) cats.push({ id: id, title: title, position: toInt(c.position), tabs: tabs });
+    });
+    if (!cats.length) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+    cats.sort(function (a, b) {
+      if (a.position !== b.position) return a.position - b.position;
+      return a.id - b.id;
+    });
+    return cats.map(function (c) {
+      return { id: c.id, title: c.title, tabs: c.tabs.map(function (t) { return { id: t.id, title: t.title, rankingId: t.rankingId }; }) };
+    });
+  });
+}
+
 async function ranking(store, params, opts) {
   const o = opts || {};
   const env = envOf(o);
   const p = params || {};
-  const categoryId = nonNeg(p.categoryId);
-  return cached(env, 'ranking', 'v2:' + categoryId, TTL.rank, !!o.skipCache, async function () {
-    const clusters = await request(store, 'GET', 'search', '/revision/rank/v3/cluster', { account: false }, o);
-    const groups = (clusters.data && Array.isArray(clusters.data.clusterType)) ? clusters.data.clusterType : [];
-    let group = null;
-    for (let i = 0; i < groups.length; i++) {
-      const g = groups[i];
-      if (g && g.rankClusterTypeCode === 'hot' && toInt(g.rankType) === 2) { group = g; break; }
+  const reqCat = nonNeg(p.categoryId);
+  const reqRanking = nonNeg(p.rankingId);
+  const cats = await rankTabs(store, o);
+  let cat = null;
+  if (reqCat) {
+    for (let i = 0; i < cats.length; i++) { if (cats[i].id === reqCat) { cat = cats[i]; break; } }
+    if (!cat) throw makeErr('invalid_ranking_category', '该榜单分类暂不可用', 404);
+  } else {
+    /* 未指定一级分类：取排序后的第一个（线上为「全站」），不再写死分类 id */
+    cat = cats[0];
+  }
+  let tab = null;
+  if (reqRanking) {
+    const owners = [];
+    cats.forEach(function (c) {
+      c.tabs.forEach(function (t) { if (t.rankingId === reqRanking) owners.push({ cat: c, tab: t }); });
+    });
+    if (!owners.length) throw makeErr('invalid_ranking_id', '该榜单暂不可用', 404);
+    if (reqCat) {
+      for (let i = 0; i < owners.length; i++) { if (owners[i].cat.id === reqCat) { tab = owners[i].tab; break; } }
+      if (!tab) throw makeErr('invalid_ranking_id', '该榜单暂不可用', 404);
+    } else {
+      cat = owners[0].cat; tab = owners[0].tab;
     }
-    if (!group) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
-    const typeId = nonNeg(group.rankClusterTypeId);
-    const rawCats = Array.isArray(group.rankClusterCategories) ? group.rankClusterCategories : [];
-    const cats = [];
-    const seenCat = {};
-    rawCats.forEach(function (c) {
-      if (!c || typeof c !== 'object') return;
-      const id = nonNeg(c.categoryId);
-      if (seenCat[id]) return;
-      seenCat[id] = 1;
-      cats.push(c);
-    });
-    let general = null;
-    const titleOfCat = function (c) {
-      return text(c && (c.rankClusterTitle || c.categoryName || c.categoryTitle || c.name || c.title)).trim();
-    };
-    const missingTitle = cats.some(function (c) {
-      return nonNeg(c.categoryId) !== 0 && !titleOfCat(c);
-    });
-    if (missingTitle) {
-      try { general = await categories(store, o); } catch (e) {}
-    }
-    const categoriesOut = cats.map(function (c) {
-      const id = nonNeg(c.categoryId);
-      let title = id === 0 ? '全站' : titleOfCat(c);
-      if (!title && general) {
-        for (let i = 0; i < general.length; i++) {
-          if (toInt(general[i].id) === id) { title = text(general[i].title).trim(); break; }
-        }
-      }
-      return { id: id, title: title || ('分类 ' + id) };
-    });
-    let selected = null;
-    for (let i = 0; i < cats.length; i++) { if (toInt(cats[i].categoryId) === categoryId) { selected = cats[i]; break; } }
-    if (!selected || !typeId) throw makeErr('invalid_ranking_category', '该榜单分类暂不可用', 404);
-    const clusterId = nonNeg(selected.rankClusterId);
-    const rankId = nonNeg(selected.rankId);
-    if (!clusterId || !rankId) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
-    const res = await request(store, 'GET', 'search', '/revision/rank/v3/element', {
-      query: { typeId: typeId, clusterId: clusterId }, account: false
+  } else {
+    tab = cat.tabs[0] || null;
+    if (!tab) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
+  }
+  const rankingId = tab.rankingId;
+  const catId = cat.id;
+  /* 只缓存 element 解析结果：全部分类树由 rankTabs 单独缓存，避免每次榜单响应重复携带 19×N 个子分类 */
+  const body = await cached(env, 'ranking', 'pc:v3:' + rankingId, TTL.rank, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'pc', '/simple-revision-for-pc/rank/v4/element', {
+      query: { rankingId: rankingId },
+      account: false
     }, o);
     const data = res.data || {};
     const rankRows = Array.isArray(data.rankList) ? data.rankList : [];
     let rank = null;
-    for (let i = 0; i < rankRows.length; i++) { if (rankRows[i] && toInt(rankRows[i].rankId) === rankId) { rank = rankRows[i]; break; } }
+    for (let i = 0; i < rankRows.length; i++) {
+      const row = rankRows[i];
+      if (row && (!toInt(row.rankId) || toInt(row.rankId) === rankingId)) { rank = row; break; }
+    }
     if (!rank) throw makeErr('invalid_response', '榜单暂时不可用，请稍后重试', 502);
-    let title = text(rank.title).trim() || '热播榜';
-    if (categoryId === 0 && title === '热播榜') title = '全站热播榜';
+    const title = text(rank.title).trim() || tab.title || '热播榜';
+    const subtitle = text(rank.subtitle).trim();
     const rows = Array.isArray(rank.albums) ? rank.albums : [];
     const albums = [];
     const seen = {};
     rows.forEach(function (r) {
       if (!r || typeof r !== 'object') return;
       const a = albumOf({
-        albumId: r.id, albumTitle: r.albumTitle, nickname: r.anchorName, intro: r.description,
-        tracks: r.trackCount, cover: r.cover, isPaid: r.isPaid, playCount: r.playCount
+        albumId: r.id, albumTitle: r.albumTitle, anchorName: r.anchorName, description: r.description,
+        trackCount: r.trackCount, cover: r.cover, isPaid: r.isPaid, playCount: r.playCount,
+        albumScore: r.albumScore, categoryId: r.categoryId
       });
       if (!a.id || seen[a.id]) return;
       seen[a.id] = 1;
+      const tag = text(r.tagStr).trim();
       a.isRanking = true;
+      a.finished = r.isFinished === 2 || r.isFinished === true || tag === '完结';
+      a.tag = tag;
+      if (r.salePoint) a.salePoint = text(r.salePoint).trim();
       albums.push(a);
     });
-    return { title: title, categoryId: categoryId, categories: categoriesOut, albums: albums };
+    return { title: title, subtitle: subtitle, albums: albums };
   });
+  return {
+    categoryId: catId,
+    rankingId: rankingId,
+    title: body.title,
+    subtitle: body.subtitle,
+    categories: cats,
+    albums: body.albums
+  };
 }
 
 async function search(store, params, opts) {
