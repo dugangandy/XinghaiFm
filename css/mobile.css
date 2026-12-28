@@ -1005,8 +1005,8 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   body.catalog-route #view .hero-cover{border-radius:16px}
   body.catalog-route #view .hero-meta,
   body.catalog-route #view .hero-actions{margin-top:0}
-  /* 播放 / 加入队列 / 收藏 / 更多 四键排成 2×2，不再 3+1 留一个孤键 */
-  body.catalog-route #view .hero-actions{gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* 播放 / 收藏 / 更多 三键平分一行（「加入队列」已收起；即使只有三键也固定一行） */
+  body.catalog-route #view .hero-actions{gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
 
   /* 详情工具条 + 曲目行 */
   body.catalog-route #view .track-toolbar{padding:10px 0;gap:8px;margin:10px 0 2px}
