@@ -403,6 +403,40 @@ test('ranking / hotwords / related：归一化', async () => {
   assert.equal(rel.anchorAlbums[0].id, '83');
 });
 
+test('ranking 分类：标签来自榜单 cluster，非零分类不回落全站', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
+      return jsonRes({ ret: 200, data: { clusterType: [
+        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 5, rankClusterCategories: [
+          { categoryId: 0, categoryName: '全部', rankClusterId: 80, rankId: 90 },
+          { categoryId: 3, categoryName: '音乐', rankClusterId: 81, rankId: 91 }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/revision/rank/v3/element') >= 0) {
+      const clusterId = new URL(url).searchParams.get('clusterId');
+      const music = clusterId === '81';
+      return jsonRes({ ret: 200, data: { typeId: 5, clusterId: Number(clusterId), rankList: [
+        { rankId: music ? 91 : 90, title: music ? '音乐热播榜' : '热播榜', albums: [
+          { id: music ? 72 : 71, albumTitle: music ? '音乐榜一' : '全站榜一', anchorName: '主播', trackCount: 10, playCount: 999 }
+        ] }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const all = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
+  assert.deepEqual(all.categories, [{ id: 0, title: '全站' }, { id: 3, title: '音乐' }]);
+  assert.equal(all.categoryId, 0);
+  const music = await X.ranking(store, { categoryId: 3 }, { fetchImpl, now: NOW });
+  assert.equal(music.categoryId, 3);
+  assert.equal(music.title, '音乐热播榜');
+  assert.equal(music.albums[0].id, '72');
+  assert.deepEqual(music.categories, all.categories);
+  await assert.rejects(X.ranking(store, { categoryId: 99 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_category');
+});
+
 test('个人数据：订阅列表/订阅（791 视为已订阅）/收藏/点赞/主页', async () => {
   X._internals.resetState();
   const store = memStore();

@@ -93,9 +93,10 @@
   const S = {
     status: null, statusErr: '', statusLoading: false,
     home: null, homeLoading: false, homeErr: '', homePageId: 0, homeTabId: 0, homeExpanded: {},
+    homeRank: null, homeRankLoading: false,
     cats: null, catsLoading: false, catsErr: '',
     catId: '', catSort: 1, catAlbums: [], catTotal: 0, catHasMore: false, catPage: 1, catLoading: false, catErr: '',
-    rankCat: 0, rank: null, rankLoading: false, rankErr: '',
+    rankCat: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
     hot: null, hotErr: '', hotLoading: false,
     searchQ: '', searchKind: 'album', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false,
     albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
@@ -112,12 +113,15 @@
   };
 
   let homeSeq = 0;
+  let rankSeq = 0;
   function resetXmlyData() {
     homeSeq++;
+    rankSeq++;
     S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeTabId = 0; S.homeExpanded = {};
+    S.homeRank = null; S.homeRankLoading = false;
     S.cats = null; S.catsErr = ''; S.catsLoading = false;
     S.catAlbums = []; S.catTotal = 0; S.catHasMore = false; S.catPage = 1; S.catErr = ''; S.catLoading = false;
-    S.rank = null; S.rankErr = ''; S.rankLoading = false;
+    S.rankCats = null; S.rank = null; S.rankErr = ''; S.rankLoading = false;
     S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
     S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
     S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: S.me.tab || 'subs',
@@ -162,12 +166,16 @@
         if (!S.homeTabId && res.tabId) S.homeTabId = Number(res.tabId) || 0;
         S.homeLoading = false; S.homeErr = '';
         /* 榜单速览：失败不打断首页 */
-        if (!S.rank && !S.rankLoading) {
-          S.rankLoading = true;
+        if (!S.homeRank && !S.homeRankLoading) {
+          S.homeRankLoading = true;
           X.ranking({ categoryId: 0 }).then(function (rr) {
             if (seq !== homeSeq) return;
-            S.rank = rr; S.rankLoading = false; S.rankErr = '';
-          }, function () { S.rankLoading = false; });
+            S.homeRank = rr; S.homeRankLoading = false;
+            if (rr && rr.categories) S.rankCats = rr.categories;
+          }, function () {
+            if (seq !== homeSeq) return;
+            S.homeRankLoading = false;
+          });
         }
         repaint(true);
       }, function (e) {
@@ -236,18 +244,22 @@
     if (!S.catAlbums.length && !S.catLoading && !S.catErr) loadCatalogue(false);
   }
   function loadRanking() {
-    if (!X || S.rankLoading) return;
+    if (!X) return;
+    const cat = Number(S.rankCat) || 0;
+    const seq = ++rankSeq;
     S.rankLoading = true; S.rankErr = '';
-    X.ranking({ categoryId: S.rankCat || 0 }).then(function (r) {
-      S.rank = r; S.rankLoading = false; S.rankErr = '';
+    X.ranking({ categoryId: cat }).then(function (r) {
+      if (seq !== rankSeq || cat !== (Number(S.rankCat) || 0)) return;
+      S.rank = r; S.rankCats = (r && r.categories) || S.rankCats;
+      S.rankLoading = false; S.rankErr = '';
       repaint(true);
     }, function (e) {
+      if (seq !== rankSeq || cat !== (Number(S.rankCat) || 0)) return;
       S.rankLoading = false; S.rankErr = errMsg(e);
       repaint(true);
     });
   }
   function ensureRankPage() {
-    if (!S.cats && !S.catsErr) ensureCats();
     if ((!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat || 0)) && !S.rankLoading && !S.rankErr) loadRanking();
   }
   function hotBoxHtml() {
@@ -1070,10 +1082,10 @@
           : '') + '</div>' +
         '<div class="xa-grid">' + shown.map(function (a) { return albumCardHtml(a); }).join('') + '</div></section>';
     });
-    if (S.rank && S.rank.albums && S.rank.albums.length) {
-      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">' + esc(S.rank.title || '热播榜') + '</h2>' +
+    if (S.homeRank && S.homeRank.albums && S.homeRank.albums.length) {
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">' + esc(S.homeRank.title || '热播榜') + '</h2>' +
         '<button type="button" class="xa-more" data-xa="tab" data-to="rank">完整榜单' + icon('chevron') + '</button></div>' +
-        '<div class="xa-list">' + S.rank.albums.slice(0, 5).map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div></section>';
+        '<div class="xa-list">' + S.homeRank.albums.slice(0, 5).map(function (a, i) { return albumRowHtml(a, { rank: i + 1 }); }).join('') + '</div></section>';
     }
     if (!(H.sections || []).length && !cont.length) {
       body = emptyHtml('headphones', '暂无推荐内容', '可以换个时间刷新，或去分类与排行看看。',
@@ -1115,16 +1127,17 @@
 
   /* ── 榜单 ── */
   function viewRank(sub) {
-    const cats = (S.cats || []).slice(0, 12);
-    const tabs = '<div class="xa-tabs">' +
-      '<button type="button" class="' + (Number(S.rankCat) === 0 ? 'on' : '') + '" data-xa="rank-cat" data-id="0">全站</button>' +
-      cats.map(function (c) {
-        return '<button type="button" class="' + (String(S.rankCat) === String(c.id) ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
-      }).join('') + '</div>';
+    const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
+    const tabs = cats.length
+      ? '<div class="xa-tabs">' + cats.map(function (c) {
+        const cid = Number(c.id) || 0;
+        return '<button type="button" class="' + (Number(S.rankCat) === cid ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(cid) + '">' + esc(cid === 0 ? '全站' : (c.title || ('分类 ' + cid))) + '</button>';
+      }).join('') + '</div>'
+      : '';
     let content;
-    if (S.rankLoading && (!S.rank || Number(S.rank.categoryId) !== Number(S.rankCat))) content = loadingHtml('正在加载榜单…');
-    else if (S.rankErr) content = errStateHtml(S.rankErr, 'retry-rank');
-    else if (!S.rank) content = loadingHtml('正在加载榜单…');
+    const curCat = Number(S.rankCat) || 0;
+    const hasCurrent = !!S.rank && Number(S.rank.categoryId) === curCat;
+    if (!hasCurrent) content = S.rankErr ? errStateHtml(S.rankErr, 'retry-rank') : loadingHtml('正在加载榜单…');
     else {
       const albums = S.rank.albums || [];
       content = albums.length
@@ -1584,7 +1597,7 @@
       if (act === 'open-search') { hashTo('#/audiobook/online/search'); return; }
       if (act === 'open-login') { openLoginModal(); return; }
       if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
-      if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.rank = null; S.rankErr = ''; S.rankLoading = false; repaint(true); return; }
+      if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.homeRank = null; S.homeRankLoading = false; repaint(true); return; }
       if (act === 'retry-cats') { S.cats = null; S.catsErr = ''; S.catsLoading = false; repaint(true); return; }
       if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false); return; }
       if (act === 'retry-rank') { S.rankErr = ''; loadRanking(); return; }
@@ -1629,8 +1642,10 @@
       }
       if (act === 'cat-more') { loadCatalogue(true); return; }
       if (act === 'rank-cat') {
-        S.rankCat = Number(id) || 0; S.rank = null; S.rankErr = ''; S.rankLoading = false;
-        repaint(true); return;
+        const cid = Number(id) || 0;
+        if (cid === (Number(S.rankCat) || 0)) return;
+        hashTo('#/audiobook/online/rank' + (cid ? '/' + encodeURIComponent(String(cid)) : ''));
+        return;
       }
       if (act === 'search-word') {
         const q = el.getAttribute('data-q') || '';
@@ -1831,6 +1846,7 @@
   function view(sub) {
     sub = sub || [];
     const page = pageOf(sub);
+    if (page !== 'rank') { rankSeq++; S.rankLoading = false; }
     const h = String(location.hash || '');
     if (h !== lastLayersHash) { lastLayersHash = h; closeLayers(); }
     const wrap = document.createElement('div');
@@ -1854,7 +1870,10 @@
       } else if (page === 'rank') {
         const rid = sub[1] ? String(sub[1]) : '';
         const rc = rid !== '' ? (Number(rid) || 0) : 0;
-        if (rc !== Number(S.rankCat || 0)) { S.rankCat = rc; S.rank = null; S.rankErr = ''; S.rankLoading = false; }
+        if (rc !== Number(S.rankCat || 0)) {
+          rankSeq++;
+          S.rankCat = rc; S.rank = null; S.rankErr = ''; S.rankLoading = false;
+        }
         html = viewRank(sub);
         setImmediateSafe(ensureRankPage);
       } else if (page === 'search') {

@@ -313,7 +313,7 @@
   }
   function ranking(p) {
     const o = p || {};
-    return call('ranking', { categoryId: o.categoryId || 0, refresh: o.refresh ? '1' : '' });
+    return call('ranking', { categoryId: o.categoryId || 0, v: 2, refresh: o.refresh ? '1' : '' });
   }
   function search(kw, p) {
     const o = p || {};
