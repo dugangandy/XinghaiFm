@@ -437,6 +437,42 @@ test('ranking 分类：标签来自榜单 cluster，非零分类不回落全站'
   await assert.rejects(X.ranking(store, { categoryId: 99 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_ranking_category');
 });
 
+test('ranking 分类：缺 categoryName 时用 rankClusterTitle（线上真实字段）', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/revision/rank/v3/cluster') >= 0) {
+      return jsonRes({ ret: 200, data: { clusterType: [
+        { rankClusterTypeCode: 'hot', rankType: 2, rankClusterTypeId: 12, rankClusterTitle: '热门', rankClusterCategories: [
+          { categoryId: 0, rankClusterTitle: '热门', categoryName: '', categoryCode: '', rankClusterId: 80, rankId: 90 },
+          { categoryId: 66, rankClusterTitle: '政务', categoryName: '', categoryCode: 'jiazhangdaxue', rankClusterId: 81, rankId: 91 },
+          { categoryId: 95, rankClusterTitle: '播客', categoryName: '', categoryCode: 'boke', rankClusterId: 82, rankId: 92 }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/revision/rank/v3/element') >= 0) {
+      const clusterId = new URL(url).searchParams.get('clusterId');
+      return jsonRes({ ret: 200, data: { typeId: 12, clusterId: Number(clusterId), rankList: [
+        { rankId: clusterId === '82' ? 92 : (clusterId === '81' ? 91 : 90), title: clusterId === '82' ? '播客榜' : '热播榜', albums: [
+          { id: clusterId === '82' ? 73 : 71, albumTitle: '榜一', anchorName: '主播', trackCount: 10, playCount: 999 }
+        ] }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const all = await X.ranking(store, { categoryId: 0 }, { fetchImpl, now: NOW });
+  assert.deepEqual(all.categories, [
+    { id: 0, title: '全站' },
+    { id: 66, title: '政务' },
+    { id: 95, title: '播客' }
+  ]);
+  assert.equal(all.categories.some(function (c) { return /^分类 \d+$/.test(c.title); }), false);
+  const pod = await X.ranking(store, { categoryId: 95 }, { fetchImpl, now: NOW });
+  assert.equal(pod.categoryId, 95);
+  assert.equal(pod.title, '播客榜');
+  assert.equal(pod.albums[0].id, '73');
+});
+
 test('个人数据：订阅列表/订阅（791 视为已订阅）/收藏/点赞/主页', async () => {
   X._internals.resetState();
   const store = memStore();

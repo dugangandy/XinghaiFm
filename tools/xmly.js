@@ -1111,15 +1111,18 @@ async function ranking(store, params, opts) {
       cats.push(c);
     });
     let general = null;
+    const titleOfCat = function (c) {
+      return text(c && (c.rankClusterTitle || c.categoryName || c.categoryTitle || c.name || c.title)).trim();
+    };
     const missingTitle = cats.some(function (c) {
-      return nonNeg(c.categoryId) !== 0 && !text(c.categoryName || c.categoryTitle || c.name || c.title).trim();
+      return nonNeg(c.categoryId) !== 0 && !titleOfCat(c);
     });
     if (missingTitle) {
       try { general = await categories(store, o); } catch (e) {}
     }
     const categoriesOut = cats.map(function (c) {
       const id = nonNeg(c.categoryId);
-      let title = id === 0 ? '全站' : text(c.categoryName || c.categoryTitle || c.name || c.title).trim();
+      let title = id === 0 ? '全站' : titleOfCat(c);
       if (!title && general) {
         for (let i = 0; i < general.length; i++) {
           if (toInt(general[i].id) === id) { title = text(general[i].title).trim(); break; }
