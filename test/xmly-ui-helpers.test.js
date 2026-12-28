@@ -427,7 +427,7 @@ test('听时：fmtQuota / quotaText 与账号卡查询/领取入口，去掉不�
   assert.ok(SRC.indexOf('可用听时') >= 0);
 });
 
-test('听时：查询与领取并发不残留 loading、uncertain 标记、非管理员不可领取、登录失效转未登录', async function () {
+test('听时：查询与领取并发不残留 loading、uncertain 标记、普通用户也可领取、登录失效转未登录', async function () {
   let resolveQuota, resolveClaim;
   const toasts = [];
   const UI = load({
@@ -471,8 +471,9 @@ test('听时：查询与领取并发不残留 loading、uncertain 标记、非�
     xmly: { claim: function () { called++; return Promise.resolve({}); } }
   })._internals;
   Un.S.status = { loggedIn: true };
-  assert.strictEqual(await Un.claimQuota(), null);
-  assert.strictEqual(called, 0, '非管理员不触发领取');
+  await Un.claimQuota();
+  assert.strictEqual(called, 1, '普通用户也可领取听时');
+  assert.strictEqual(Un.S.claiming, false, '普通用户领取后不残留 loading');
 
   const Ue = load({ xmly: { quota: function () { return Promise.reject(Object.assign(new Error('expired'), { code: 'login_expired' })); } } })._internals;
   Ue.S.status = { loggedIn: true };

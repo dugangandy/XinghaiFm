@@ -50,6 +50,7 @@
   function isPhone() {
     return !!(FM.ui && typeof FM.ui.isPhone === 'function' && FM.ui.isPhone());
   }
+  /* 喜马拉雅账号是站点共享账号：登录 / 退出等账号操作仅管理员可见可操作 */
   function canLogin() {
     return !FM.fs || !FM.fs.serverReached || !!FM.fs.isAdmin;
   }
@@ -298,7 +299,7 @@
   }
   function claimQuota() {
     if (!X || typeof X.claim !== 'function' || S.claiming) return Promise.resolve(null);
-    if (!(S.status && S.status.loggedIn) || !canLogin()) return Promise.resolve(null);
+    if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
     S.claiming = true; S.quotaErr = '';
     return X.claim().then(function (r) {
       S.claiming = false;
@@ -1114,6 +1115,8 @@
     if (S.status && S.status.loggedIn && S.lastPage === 'me' && !S.me.loaded && !S.me.loading) loadMe(false);
   }
   function openLoginModal() {
+    /* 账号是站点共享账号：登录弹窗仅管理员可见可操作 */
+    if (!canLogin()) { toast('只有管理员可以登录喜马拉雅'); return; }
     removeEl('xaLoginRoot');
     const L = S.login;
     destroyGeetest();
@@ -1742,6 +1745,8 @@
         '<div class="xa-acc-note">' + (canLogin()
           ? '登录后可全站共用该账号的订阅、收藏与收听记录；仅管理员可操作。'
           : '由管理员统一登录，普通用户可浏览免费内容与本地资源库。') + '</div>' +
+        /* 未登录时听时不可用（额度查的是共享账号），普通用户只看到状态 */
+        '<div class="xa-quota"><span class="xa-quota-t">可用听时：<b>未登录</b></span></div>' +
         (canLogin() ? '<div class="xa-aacts" style="margin-top:12px"><button type="button" class="xa-btn pri" data-xa="open-login" style="flex:1">' + icon('key') + '登录喜马拉雅</button></div>' : '') +
       '</div>';
       if (S.me.err) body += '<div class="xa-msg">' + esc(S.me.err) + '</div>';
@@ -1764,12 +1769,10 @@
       '<div class="xa-acc-note">站点共享账号 · 管理员统一登录，全站共用。</div>' +
       '<div class="xa-quota">' +
         '<span class="xa-quota-t">可用听时：<b>' + esc(quotaText()) + '</b></span>' +
-        (canLogin()
-          ? '<span class="xa-quota-acts">' +
-            '<button type="button" class="xa-btn sec sm" data-xa="quota"' + (S.quotaLoading ? ' disabled' : '') + '>' + (S.quotaLoading ? '查询中…' : '查询听时') + '</button>' +
-            '<button type="button" class="xa-btn pri sm" data-xa="claim"' + (S.claiming ? ' disabled' : '') + '>' + (S.claiming ? '领取中…' : '领取听时') + '</button>' +
-            '</span>'
-          : '') +
+        '<span class="xa-quota-acts">' +
+          '<button type="button" class="xa-btn sec sm" data-xa="quota"' + (S.quotaLoading ? ' disabled' : '') + '>' + (S.quotaLoading ? '查询中…' : '查询听时') + '</button>' +
+          '<button type="button" class="xa-btn pri sm" data-xa="claim"' + (S.claiming ? ' disabled' : '') + '>' + (S.claiming ? '领取中…' : '领取听时') + '</button>' +
+        '</span>' +
       '</div>' +
       (S.quotaErr ? '<div class="xa-msg" style="margin-top:6px">' + esc(S.quotaErr) + '</div>' : '') +
       '<div class="xa-stats">' +
@@ -2012,7 +2015,7 @@
       }
       if (act === 'back') { hashTo('#/audiobook/online'); return; }
       if (act === 'open-search') { hashTo('#/audiobook/online/search'); return; }
-      if (act === 'open-login') { openLoginModal(); return; }
+      if (act === 'open-login') { if (!canLogin()) { toast('只有管理员可以登录喜马拉雅'); return; } openLoginModal(); return; }
       if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
       if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.homeRank = null; S.homeRankLoading = false; repaint(true); return; }
       if (act === 'retry-cats') { S.cats = null; S.catsErr = ''; S.catsLoading = false; repaint(true); return; }
@@ -2257,6 +2260,7 @@
       if (act === 'me-more-likes') { loadMeMore('likes'); return; }
       if (act === 'cycle-quality') { cycleQuality(); return; }
       if (act === 'logout') {
+        if (!canLogin()) { toast('只有管理员可以退出喜马拉雅登录'); return; }
         openConfirm({ title: '退出喜马拉雅登录？', message: '全站共用该账号；退出后订阅、历史与收藏将不可用，本地资源库不受影响。', okText: '退出登录', danger: true }).then(function (ok) {
           if (!ok) return;
           X.logout().then(function () {

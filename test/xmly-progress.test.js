@@ -212,3 +212,57 @@ test('/api/xmly/progress：鉴权、校验、按用户隔离与写入限流；�
   assert.equal(r.status, 403, '播放中同步收听历史也不能回 401');
   assert.equal(r.headers.get('x-xmly-code'), 'login_required');
 });
+
+test('/api/xmly 权限：登录/退出仅管理员，领取听时全站已登录用户可用', async function (t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-xmly-role-'));
+  const dbFile = path.join(dir, 'fm.db');
+  const authFile = path.join(dir, '.auth.json');
+  const db = DB.open(dbFile);
+  DB.ensureSchema(db);
+  mkUser(db, 'admin2', 'admin');
+  mkUser(db, 'user2', 'user');
+  db.close();
+
+  const port = await freePort();
+  const proc = spawn(process.execPath, [path.join(ROOT, 'tools', 'serve.js'), String(port), '--host', '127.0.0.1'], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { FM_DATA_FILE: dbFile, FM_AUTH_FILE: authFile }),
+    stdio: 'ignore'
+  });
+  const base = 'http://127.0.0.1:' + port;
+  t.after(function () {
+    if (proc && !proc.killed) proc.kill();
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+  });
+  await waitReady(base);
+  async function login(name) {
+    const r = await fetch(base + '/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: name, password: 'pw-' + name })
+    });
+    assert.equal(r.status, 200, '登录应成功：' + name);
+    return (await r.json()).token;
+  }
+  const admin = await login('admin2');
+  const user = await login('user2');
+  const ah = function (tok) { return { authorization: 'Bearer ' + tok, 'content-type': 'application/json' }; };
+
+  /* 1. 登录 / 退出仍限管理员 */
+  let r = await fetch(base + '/api/xmly/login/import', {
+    method: 'POST', headers: ah(user), body: JSON.stringify({ credential: 'x' })
+  });
+  assert.equal(r.status, 403, '普通用户不能登录喜马拉雅');
+  r = await fetch(base + '/api/xmly/logout', { method: 'POST', headers: ah(user) });
+  assert.equal(r.status, 403, '普通用户不能退出喜马拉雅');
+
+  /* 2. 领取听时不再限管理员：普通用户能走到业务逻辑（未登录喜马拉雅时回 403 login_required，
+        而不是权限文案「只有管理员可以领取听时」） */
+  r = await fetch(base + '/api/xmly/claim', { method: 'POST', headers: ah(user) });
+  const body = await r.text();
+  assert.notEqual(body, '只有管理员可以领取听时', '普通用户不应再被权限挡在 claim 之外');
+  assert.equal(r.headers.get('x-xmly-code'), 'login_required', '403 应来自喜马拉雅未登录而非权限');
+
+  /* 3. 管理员同样可领取（权限层不误伤） */
+  r = await fetch(base + '/api/xmly/claim', { method: 'POST', headers: ah(admin) });
+  assert.notEqual(await r.text(), '只有管理员可以领取听时');
+});

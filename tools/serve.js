@@ -2943,7 +2943,7 @@ async function handleRequest(req, res) {
           return json(res, await XMLY.logout(xstore, xopts));
         }
         if (sub === 'claim') {
-          if (!xadmin('只有管理员可以领取听时')) return;
+          /* 领取听时：共享账号额度，全站用户都可领取（登录/退出才限管理员） */
           return json(res, await XMLY.claim(xstore, xopts));
         }
         if (sub === 'subscribe') return json(res, await XMLY.subscribe(xstore, { albumId: body.albumId, on: body.on }, xopts));
