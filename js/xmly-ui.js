@@ -1191,7 +1191,7 @@
   function subHead(title, right, opts) {
     const o = opts || {};
     return '<div class="xa-subhead">' +
-      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('back') + '</button>' +
+      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('arr-back') + '</button>' +
       '<span class="xa-title">' + esc(title) + '</span>' +
       (right || '') +
       '</div>';
@@ -1471,7 +1471,7 @@
   }
   function searchHeadHtml() {
     return '<div class="xa-search-top">' +
-      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('back') + '</button>' +
+      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('arr-back') + '</button>' +
       '<h1 class="xa-search-title">搜索</h1>' +
     '</div>' +
     '<form class="xa-search-bar" data-xa-form="search" role="search">' +
