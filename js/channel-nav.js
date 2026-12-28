@@ -6,6 +6,10 @@
 (function (root) {
   'use strict';
 
+  /* 喜马拉雅在线首页：有声书频道里的一级页签「喜马拉雅」的落地页，
+     和本地有声书首页（#/audiobook）不是同一个页面 */
+  const XMLY_HOME = '#/audiobook/online';
+
   function homeHash(ch) {
     if (ch === 'music') return '#/music';
     if (ch === 'radio') return '#/radio';
@@ -13,6 +17,16 @@
     if (ch === 'audiobook') return '#/audiobook';
     if (ch === 'me') return '#/me';
     return '#/';
+  }
+
+  /* 返回落点（纯函数）：喜马拉雅页签内的子页（专辑详情 / 曲目列表 / 搜索等）与
+     喜马拉雅曲目的播放页，返回固定回喜马拉雅首页，不落有声书频道默认的本地页；
+     只看当前视图 / 曲目，与进入路径（首页 / 搜索 / 分类 / 排行 / 我的 / 深链）无关。
+     o: { view, track, channel } */
+  function backHash(o) {
+    o = o || {};
+    if (o.view === 'xmly' || (o.track && o.track.xmly)) return XMLY_HOME;
+    return o.channel ? homeHash(o.channel) : '';
   }
 
   function same(a, b) { return !!a && !!b && a === b; }
@@ -100,6 +114,7 @@
   root.FM = root.FM || {};
   root.FM.channelNav = {
     homeHash: homeHash,
+    backHash: backHash,
     ofAlbum: ofAlbum,
     ofTrack: ofTrack,
     ofView: ofView,

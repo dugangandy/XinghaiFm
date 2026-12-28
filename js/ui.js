@@ -1301,6 +1301,13 @@
     if (ch === 'audiobook') return state.view === 'audiobook' && location.hash === channelHomeHash(ch) && !state.abInput && !state.abQ;
     return state.view === ch && location.hash === channelHomeHash(ch);
   }
+  /* 是否已在喜马拉雅首页（#/audiobook/online）：只有真正停在首页才算，
+     子页 / 搜索态 / 本地有声书页都不算，返回时这些位置要回喜马拉雅首页而不是本地有声书 */
+  function atXmlyHome() {
+    if (state.q || state.view !== 'xmly') return false;
+    const home = FM.channelNav.backHash({ view: 'xmly' });
+    return location.hash === home || location.hash === home + '/';
+  }
   /* 音乐频道回首页时把本地搜索 / 在线搜索 / 歌单详情这类内部层收掉；
      mode 传入时切到与当前播放曲目一致的页签（在线歌回「推荐」，本地歌回「精选」），
      未传入时保留当前页签 */
@@ -1361,22 +1368,29 @@
     onlineState.suggestOpen = false;
     onlineState.suggestIndex = -1;
   }
-  /* 回频道首页：替换当前历史记录而不是 push，避免返回后历史栈里还留着刚才的子页 */
-  function goChannelHome(ch, opts) {
-    if (!ch) return false;
+  /* 回指定首页 hash：替换当前历史记录而不是 push，避免返回后历史栈里还留着刚才的子页 */
+  function goHashHome(home) {
+    if (!home) return false;
     if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
-    if (ch === 'music') resetMusicChannel(opts && opts.musicMode);
-    const home = channelHomeHash(ch);
     if (location.hash === home) { route(); return true; }
     try { history.replaceState(null, '', home); route(); }
     catch (e) { location.hash = home; }
     return true;
+  }
+  function goChannelHome(ch, opts) {
+    if (!ch) return false;
+    if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
+    if (ch === 'music') resetMusicChannel(opts && opts.musicMode);
+    return goHashHome(channelHomeHash(ch));
   }
   /* 安卓系统返回键的频道收口（js/android.js 调）：播放页 / 子页回所属频道首页；
      已在频道首页返回 false，让壳走退后台 / 退出 */
   function channelBack() {
     if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
     if (state.q) { route(); return true; }
+    /* 喜马拉雅页签内的子页（专辑详情 / 曲目列表等）返回固定回喜马拉雅首页，
+       不按所属「有声书」频道落到本地有声书页；判定只看当前视图，不受进入路径影响 */
+    if (state.view === 'xmly' && !atXmlyHome()) return goHashHome(FM.channelNav.backHash({ view: state.view }));
     const ch = channelOfView();
     if (!ch) return false;
     if (atChannelHome(ch)) {
@@ -18261,11 +18275,17 @@
       const t = P.current;
       closeSheet();
       /* 安卓返回关播放页：直接落到曲目所属的频道首页，而不是身后的专辑详情 / 搜索结果；
-         从每日推荐子页打开的播放页则留在每日推荐（子页还在身后，不重置频道、不丢列表与滚动位置） */
+         从每日推荐子页打开的播放页则留在每日推荐（子页还在身后，不重置频道、不丢列表与滚动位置）；
+         喜马拉雅曲目固定回喜马拉雅首页，不落本地有声书页 */
       if (!solo && !(state.view === 'music' && onlineState.dailyOpen)) {
-        const ch = channelOfTrack(t);
-        if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });
-        else if (ch && !atChannelHome(ch)) goChannelHome(ch);
+        const xmlyHome = FM.channelNav.backHash({ track: t });
+        if (xmlyHome) {
+          if (!atXmlyHome()) goHashHome(xmlyHome);
+        } else {
+          const ch = channelOfTrack(t);
+          if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });
+          else if (ch && !atChannelHome(ch)) goChannelHome(ch);
+        }
       }
       return true;
     }

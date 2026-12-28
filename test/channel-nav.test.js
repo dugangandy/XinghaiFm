@@ -126,6 +126,21 @@ test('ofView：顶层 tab 与各子页归属', function () {
   assert.strictEqual(C.ofView('unknown-view', ''), 'home');
 });
 
+test('backHash：喜马拉雅视图 / 曲目固定回喜马拉雅首页，不落本地有声书', function () {
+  const C = load();
+  /* 喜马拉雅页签任意子页（专辑详情、曲目列表、分类、搜索、排行、我的等）同一落点 */
+  assert.strictEqual(C.backHash({ view: 'xmly' }), '#/audiobook/online');
+  /* 即使传入所属频道是 audiobook，也不能落到本地有声书页 */
+  assert.strictEqual(C.backHash({ view: 'xmly', channel: 'audiobook' }), '#/audiobook/online');
+  /* 喜马拉雅曲目播放页：无论来源频道 / 路径，固定回喜马拉雅首页 */
+  assert.strictEqual(C.backHash({ track: { xmly: true }, channel: 'audiobook' }), '#/audiobook/online');
+  assert.strictEqual(C.backHash({ track: { xmly: true }, view: 'home' }), '#/audiobook/online');
+  /* 其它视图仍按所属频道首页 */
+  assert.strictEqual(C.backHash({ view: 'album', channel: 'audiobook' }), '#/audiobook');
+  assert.strictEqual(C.backHash({ track: { music: true }, channel: 'music' }), '#/music');
+  assert.strictEqual(C.backHash({}), '');
+});
+
 test('顶层频道轨迹：冷启动首条只记当前，频道切换记来源，回首页清空', function () {
   const C = load();
   const trail = [];

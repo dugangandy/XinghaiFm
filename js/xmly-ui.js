@@ -1674,11 +1674,7 @@
         hashTo('#/audiobook/online/' + to);
         return;
       }
-      if (act === 'back') {
-        if (page === 'album') { hashTo('#/audiobook/online'); return; }
-        hashTo('#/audiobook/online');
-        return;
-      }
+      if (act === 'back') { hashTo('#/audiobook/online'); return; }
       if (act === 'open-search') { hashTo('#/audiobook/online/search'); return; }
       if (act === 'open-login') { openLoginModal(); return; }
       if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
