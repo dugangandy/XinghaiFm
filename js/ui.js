@@ -934,6 +934,8 @@
       /* 开关项：点一下切换并更新右侧「开启/关闭」，菜单不关，方便连着改两项 */
       if (it.toggle) {
         const b = U.el('button', { class: 'menu-item menu-item-toggle', type: 'button' });
+        if (it.key) b.setAttribute('data-key', it.key);
+        if (it.abSrc) b.setAttribute('data-ab-src', it.abSrc);
         const paint = function () {
           const on = !!it.checked();
           b.innerHTML = (o.noIcon ? '' : icon('chevron')) +
@@ -2912,6 +2914,76 @@
      结构：左上角设置按钮 + 账户卡（累计收听时长）、标签页（历史 / 关注 / 下载 / 收藏）、
      底部迷你播放条与广播等顶层视图一致。设置项与顶栏设置菜单共用 settingsGroups()。 */
 
+  /* 有声书来源开关（喜马拉雅 / 云听）：站点级设置，默认都开启，仅管理员可改
+     （桌面本地单机固定视为管理员；服务端 = 管理员 + 非免密，与字幕源同一道闸门）。
+     缓存最近一次读取结果供设置页开关行同步渲染，保存后通知 xmly-ui 即时刷新。 */
+  const abSrc = { loaded: false, loading: null, xmly: true, yting: true };
+  function canConfigAbSources() {
+    if (!FM.xmly || typeof FM.xmly.sources !== 'function' || typeof FM.xmly.setSources !== 'function') return false;
+    if (FM.fs.desktop && !FM.fs.remote) return true;
+    return !!(FM.fs.serverReached && FM.fs.isAdmin && !FM.fs.noAuth);
+  }
+  function paintAbSourceRows() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    const rows = document.querySelectorAll('.mp-settings button.mp-row[data-ab-src]');
+    Array.prototype.forEach.call(rows, function (b) {
+      const on = b.getAttribute('data-ab-src') === 'xmly' ? abSrc.xmly : abSrc.yting;
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      const sw = b.querySelector('.mp-switch');
+      if (sw) sw.classList.toggle('on', on);
+    });
+    const items = document.querySelectorAll('.menu-pop button.menu-item-toggle[data-ab-src]');
+    Array.prototype.forEach.call(items, function (b) {
+      const on = b.getAttribute('data-ab-src') === 'xmly' ? abSrc.xmly : abSrc.yting;
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      const tail = b.querySelector('.menu-tail');
+      if (tail) tail.textContent = on ? '开启' : '关闭';
+    });
+  }
+  function loadAbSources(force) {
+    if (!FM.xmly || typeof FM.xmly.sources !== 'function') return Promise.resolve(null);
+    if (abSrc.loaded && !force) return Promise.resolve({ xmly: abSrc.xmly, yting: abSrc.yting });
+    if (abSrc.loading && !force) return abSrc.loading;
+    const p = FM.xmly.sources().then(function (r) {
+      if (abSrc.loading === p) abSrc.loading = null;
+      if (r && typeof r === 'object') {
+        abSrc.xmly = r.xmly !== false;
+        abSrc.yting = r.yting !== false;
+        abSrc.loaded = true;
+      }
+      paintAbSourceRows();
+      return { xmly: abSrc.xmly, yting: abSrc.yting };
+    }, function () {
+      if (abSrc.loading === p) abSrc.loading = null;
+      return null;
+    });
+    abSrc.loading = p;
+    return p;
+  }
+  function setAbSource(kind, on) {
+    const key = kind === 'xmly' ? 'xmly' : 'yting';
+    const label = key === 'xmly' ? '喜马拉雅' : '云听';
+    const prev = abSrc[key];
+    abSrc[key] = !!on;
+    paintAbSourceRows();
+    const patch = {};
+    patch[key] = !!on;
+    return FM.xmly.setSources(patch).then(function (r) {
+      if (r && typeof r === 'object') {
+        abSrc.xmly = r.xmly !== false;
+        abSrc.yting = r.yting !== false;
+        abSrc.loaded = true;
+      }
+      paintAbSourceRows();
+      try { if (FM.xmlyUI && typeof FM.xmlyUI.refreshSources === 'function') FM.xmlyUI.refreshSources(); } catch (e) {}
+      toast(label + (on ? '已开启' : '已关闭'), 'ok');
+    }, function (e) {
+      abSrc[key] = prev;
+      paintAbSourceRows();
+      toast((e && e.message) || '保存失败，请稍后重试', 'warn');
+    });
+  }
+
   /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
   function settingsGroups() {
     /* 外观是每个人自己的显示偏好，不跟管理员权限绑定；旧 APK 壳没有原生桥时不显示入口 */
@@ -3014,10 +3086,28 @@
         setChecked: function (v) { FM.ytradio.setSource('xm', v); refreshRadioIfOpen(); }
       }
     ];
+    /* 有声书来源：站点级开关（默认都开），仅管理员可见可改 */
+    const bookSources = [];
+    if (canConfigAbSources()) {
+      loadAbSources(true);
+      bookSources.push(
+        {
+          key: 'abSrcXm', abSrc: 'xmly', label: '喜马拉雅', sub: '免费内容 · 在线有声书', toggle: true,
+          checked: function () { return abSrc.xmly; },
+          setChecked: function (v) { setAbSource('xmly', v); }
+        },
+        {
+          key: 'abSrcYt', abSrc: 'yting', label: '云听', sub: '点播专辑 · 精选 / 分类', toggle: true,
+          checked: function () { return abSrc.yting; },
+          setChecked: function (v) { setAbSource('yting', v); }
+        }
+      );
+    }
     return [
       { id: 'general', title: '通用', items: general },
       { id: 'music', title: '音乐', items: music },
       { id: 'radio', title: '广播来源', items: radio },
+      { id: 'booksrc', title: '有声书来源', items: bookSources },
       { id: 'resource', title: '资源管理', items: resource },
       { id: 'maintenance', title: '维护', items: maintenance },
       { id: 'other', title: '关于', items: other },
@@ -3029,6 +3119,8 @@
     /* 开关行：点整行切换，右侧画一个滑动开关 */
     if (it.toggle) {
       const b = U.el('button', { class: 'mp-row', type: 'button', role: 'switch' });
+      if (it.key) b.setAttribute('data-key', it.key);
+      if (it.abSrc) b.setAttribute('data-ab-src', it.abSrc);
       b.innerHTML = '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>';
       const sw = U.el('span', { class: 'mp-switch' });
       b.appendChild(sw);

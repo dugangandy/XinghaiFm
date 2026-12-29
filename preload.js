@@ -47,7 +47,8 @@ contextBridge.exposeInMainWorld('fmNative', {
   geo: () => ipcRenderer.invoke('fm:geo'),
   /* 在线音乐（网易云）代理：返回 { ok, data } 或 { ok:false, error } */
   online: (name, params) => ipcRenderer.invoke('fm:online', name, params),
-  /* 喜马拉雅有声书代理：返回 { ok, data } 或 { ok:false, error, status, code } */
+  /* 喜马拉雅有声书代理：返回 { ok, data } 或 { ok:false, error, status, code }
+     name 含 sources / setSources（设置页「有声书来源」开关读写） */
   xmly: (name, params) => ipcRenderer.invoke('fm:xmly', name, params),
   /* 云听点播有声书代理：返回 { ok, data } 或 { ok:false, error, status, code } */
   yting: (name, params) => ipcRenderer.invoke('fm:yting', name, params),

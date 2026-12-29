@@ -1445,3 +1445,74 @@ test('云听：分类/合集视图渲染（频道胶囊、模块、子分类与�
     assert.ok(CSS.indexOf(sel) >= 0, '缺少样式 ' + sel);
   });
 });
+
+test('有声书来源关闭态：喜马拉雅关闭整页提示、隐藏来源页签；云听关闭提示不改文案结构', async function () {
+  const UI = load();
+  const U = UI._internals;
+  /* 只有云听开启、喜马拉雅关闭：在线打开各类子页都给关闭态提示，来源页签不显示喜马拉雅 */
+  U.S.status = { enabled: false, loggedIn: false };
+  U.S.ytStatusLoaded = true; U.S.ytEnabled = true;
+  for (const html of [U.viewHome(), U.viewCat(['cat', '9']), U.viewRank(['rank']), U.viewSearch(['search']), U.viewMe(['me'])]) {
+    assert.ok(html.indexOf('喜马拉雅内容已关闭') >= 0);
+    assert.ok(html.indexOf('数据-xa="tab"') === -1);
+    assert.ok(html.indexOf('data-xa="lv1" data-to="local"') >= 0, '关闭态可直接去本地资源库');
+    assert.ok(html.indexOf('data-xa="lv1" data-to="yting"') >= 0, '云听开着时可切去云听');
+    assert.ok(html.indexOf('data-xa="retry-status"') >= 0, '有重新检查入口');
+  }
+  const head = UI.channelHead('online');
+  assert.ok(head.indexOf('喜马拉雅内容已关闭') >= 0, '头部说明显示已关闭');
+  assert.ok(head.indexOf('data-xa="lv1" data-to="yting"') >= 0, '云听来源仍显示');
+  assert.ok(head.indexOf('data-xa="lv1" data-to="local"') >= 0);
+  const local = UI.channelHead('local');
+  assert.ok(local.indexOf('data-to="online"') === -1, '本地页不再显示已关闭的喜马拉雅来源');
+  assert.ok(local.indexOf('data-to="yting"') >= 0, '云听开着仍显示');
+
+  /* 两个来源都关闭：只留本地出口，不显示继续用云听 */
+  U.S.ytEnabled = false;
+  const both = U.viewHome();
+  assert.ok(both.indexOf('喜马拉雅内容已关闭') >= 0);
+  assert.ok(both.indexOf('data-xa="lv1" data-to="yting"') === -1, '云听也关时不显示云听出口');
+  assert.ok(both.indexOf('data-xa="lv1" data-to="local"') >= 0);
+  const ytOff = U.viewYtHome();
+  assert.ok(ytOff.indexOf('云听内容已关闭') >= 0);
+  assert.ok(ytOff.indexOf('data-xa="lv1" data-to="online"') === -1, '云听关闭态不显示喜马拉雅出口（已关闭）');
+  assert.ok(ytOff.indexOf('data-xa="lv1" data-to="local"') >= 0);
+
+  /* 云听关闭、喜马拉雅开着：云听关闭态仍给喜马拉雅出口 */
+  U.S.status = { enabled: true, loggedIn: false };
+  U.S.ytStatusLoaded = true; U.S.ytEnabled = false;
+  const ytOff2 = U.viewYtHome();
+  assert.ok(ytOff2.indexOf('云听内容已关闭') >= 0);
+  assert.ok(ytOff2.indexOf('data-xa="lv1" data-to="online"') >= 0, '喜马拉雅开着时给出口');
+  const home = U.viewHome();
+  assert.ok(home.indexOf('喜马拉雅内容已关闭') === -1, '喜马拉雅开着不显示关闭态');
+
+  /* 专辑 / 主播页同样受开关约束 */
+  U.S.status = { enabled: false, loggedIn: false };
+  U.S.album = { id: '9', title: '专辑', anchor: null }; U.S.albumYt = false;
+  const alb = U.viewAlbum(['album', '9'], '9');
+  assert.ok(alb.indexOf('喜马拉雅内容已关闭') >= 0);
+  const anc = U.viewAnchor('6364041');
+  assert.ok(anc.indexOf('喜马拉雅内容已关闭') >= 0);
+
+  /* xmlyOff / refreshSourceStatus：保存后清缓存并重读两个来源 */
+  assert.strictEqual(U.xmlyOff(), true);
+  const seen = [];
+  const UI2 = load({
+    ui: { renderMain: function () { seen.push('repaint'); } },
+    xmly: {
+      status: function () { return Promise.resolve({ enabled: true, loggedIn: false }); },
+      ytingStatus: function () { return Promise.resolve({ enabled: false, source: 'yting' }); }
+    }
+  });
+  const U2 = UI2._internals;
+  U2.S.status = { enabled: false, loggedIn: false };
+  U2.S.ytStatusLoaded = true; U2.S.ytEnabled = true; U2.S.home = { sections: [] };
+  const res = await U2.refreshSourceStatus();
+  assert.strictEqual(res.xmly, true);
+  assert.strictEqual(res.yting, false);
+  assert.strictEqual(U2.S.home, null, '清掉在线数据缓存');
+  assert.strictEqual(U2.S.status.enabled, true);
+  assert.strictEqual(U2.S.ytEnabled, false);
+  assert.ok(seen.indexOf('repaint') >= 0, '刷新当前页');
+});

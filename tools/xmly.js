@@ -2542,7 +2542,7 @@ async function downloadInfo(store, params, opts) {
 }
 
 module.exports = {
-  ORIGINS, QUALITIES, KEY_AUTH, KEY_ENABLED,
+  ORIGINS, QUALITIES, KEY_AUTH, KEY_ENABLED, enabledOf,
   status, loginConfig, loginSms, loginVerify, importCred, logout,
   quota, claim,
   home, categories, catalogue, ranking, search, hotwords, album, albumTracks, albumComments, track, url, related,

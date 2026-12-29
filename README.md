@@ -424,12 +424,12 @@ npm run dist:mac       # macOS：dmg + zip（arm64 / x64），需在 Mac 上跑
 - **桌面与网页**：桌面本地通过 `fm:online` IPC 直连主进程；网页 / APK / 桌面远程走服务端 `/api/online/*`，前端拿不到网易云 Cookie。
 - **已知限制**：非官方接口可能随时变化；在线曲目暂不支持歌词、收藏 / 歌单同步与离线下载（列在方案文档的二期中）；B 站登录与播放为二期设计，尚未实现。
 
-### 云听有声书（可选来源）
+### 有声书来源（喜马拉雅 / 云听）
 
-「有声书」频道在线来源在「喜马拉雅」与「本地有声书」之间增加第三个页签「云听」（radio.cn 点播专辑），**默认关闭**。方案见 `doc/云听有声书接入可行性评估与方案.md`。
+「有声书」频道的在线来源有「喜马拉雅」和「云听」（radio.cn 点播专辑）两个页签，**默认都开启**；「本地有声书」页签不受来源开关影响。设置 →「有声书来源」里可以分别开启 / 关闭（仅管理员可见可改：桌面本地单机固定可改；服务端 = 管理员 + 非免密；`--no-auth` 免密模式不支持），保存后页面立即刷新。
 
-- **开启方式**：在服务端 `fm.db` 的 `settings` 表写入 `online:yting:enabled = 1`（重启 `serve.js` 或桌面端后生效；关闭置 `0` / 删除即可）。开关关闭时来源页签不显示，`/api/yting/*` 与 `fm:yting` 返回 403 `disabled`。
-- **可选项**：`online:yting:albums`（精选专辑白名单，逗号分隔专辑 ID，留空用内置默认列表）；`online:yting:gateway`（`cms` / `biz` / `auto`，默认 `cms`）；`online:yting:key:<gw>` 可覆盖各网关 key；`online:yting:legacy`（历史 `demand/detail` 兜底标记，默认 0，仅状态展示）。
+- **开关接口**：`GET /api/audiobook/sources` 读取 `{ xmly, yting }`，`POST` 传 `{ xmly?: boolean, yting?: boolean }` 保存；桌面本地走 `fm:xmly` IPC 的 `sources` / `setSources`。开关存 `fm.db` 的 `settings` 表：`online:xmly:enabled` / `online:yting:enabled`（`'1'` 开 / `'0'` 关，缺省视为开）。关闭后来源页签隐藏，对应 `/api/xmly/*`、`/api/yting/*` 与 `fm:xmly`、`fm:yting` 除 `status` 外都返回 403 `disabled`（分别带 `x-xmly-code` / `x-yting-code` 头）；`status` 始终可读，前端据此渲染关闭态。
+- **云听可选项**：`online:yting:albums`（精选专辑白名单，逗号分隔专辑 ID，留空用内置默认列表）；`online:yting:gateway`（`cms` / `biz` / `auto`，默认 `cms`）；`online:yting:key:<gw>` 可覆盖各网关 key；`online:yting:legacy`（历史 `demand/detail` 兜底标记，默认 0，仅状态展示）。方案见 `doc/云听有声书接入可行性评估与方案.md`。
 - **内容范围**：只做匿名只读的精选专辑、频道分类、合集、专辑详情与章节分页；不做全站搜索（云听搜索页按已加载的精选专辑名筛选，或粘贴专辑 ID / 官方链接解析打开）；付费 / VIP 专辑整张置灰不解析直链、不进播放队列；不支持离线下载。
 - **播放与进度**：章节直链按需现取（30s 服务端短缓存）、`*.radio.cn` 白名单反代 `/api/yting/stream`；播放进度写 `user_progress` 的 `yting` 库（键 `yting:<trackId>`），按用户隔离，不进本地库、不同步喜马拉雅云端历史。
 - **桌面与网页**：桌面本地走 `fm:yting` IPC（同 `tools/yting.js`），网页 / APK / 桌面远程走服务端 `/api/yting/*`；错误回纯文本中文并带 `x-yting-code` 头。

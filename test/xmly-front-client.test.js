@@ -568,3 +568,54 @@ test('云听：buildTrack yting 标记、pushRecent 与喜马拉雅分离、进�
   }
   assert.strictEqual(env.anchors.length, anchorsBefore);
 });
+
+test('有声书来源开关：sources / setSources 走 /api/audiobook/sources（桌面走 fmNative.xmly），错误透传', async function () {
+  const env = load();
+  env.setHandler((rec) => {
+    if (rec.url === '/api/audiobook/sources' && rec.method === 'GET') return jsonRes({ xmly: true, yting: true });
+    if (rec.url === '/api/audiobook/sources' && rec.method === 'POST') {
+      const b = JSON.parse(rec.body || '{}');
+      if (b.xmly === false) return jsonRes('只有管理员可以配置有声书来源', 403);
+      return jsonRes({ xmly: true, yting: false });
+    }
+    return jsonRes('403 只有管理员可以配置有声书来源', 403);
+  });
+  const s = await env.X.sources();
+  assert.deepStrictEqual(s, { xmly: true, yting: true });
+  assert.strictEqual(env.httpCalls[0].url, '/api/audiobook/sources');
+  assert.strictEqual(env.httpCalls[0].method, 'GET');
+  const s2 = await env.X.setSources({ yting: false });
+  assert.deepStrictEqual(s2, { xmly: true, yting: false });
+  assert.strictEqual(env.httpCalls[1].url, '/api/audiobook/sources');
+  assert.strictEqual(env.httpCalls[1].method, 'POST');
+  assert.deepStrictEqual(JSON.parse(env.httpCalls[1].body), { yting: false });
+
+  /* 非管理员：保留 status 与中文文案 */
+  await assert.rejects(env.X.setSources({ xmly: false }), function (e) {
+    return e.status === 403 && /只有管理员可以配置有声书来源/.test(e.message);
+  });
+
+  /* 桌面本地：走 fmNative.xmly('sources' / 'setSources')，不发起 HTTP */
+  const ipc = [];
+  env.win.fmNative = {
+    isDesktop: true,
+    xmly(name, params) {
+      ipc.push({ name: name, params: params });
+      if (name === 'sources') return Promise.resolve({ ok: true, data: { xmly: true, yting: false } });
+      if (name === 'setSources') return Promise.resolve({ ok: true, data: { xmly: true, yting: true } });
+      return Promise.resolve({ ok: false, error: '喜马拉雅内容已关闭', status: 403, code: 'disabled' });
+    }
+  };
+  const before = env.httpCalls.length;
+  assert.deepStrictEqual(await env.X.sources(), { xmly: true, yting: false });
+  assert.deepStrictEqual(await env.X.setSources({ yting: true }), { xmly: true, yting: true });
+  assert.strictEqual(env.httpCalls.length, before, '桌面本地不发起 HTTP');
+  assert.strictEqual(ipc[0].name, 'sources');
+  assert.strictEqual(ipc[1].name, 'setSources');
+  assert.deepStrictEqual(ipc[1].params, { yting: true });
+  env.win.fmNative = {
+    isDesktop: true,
+    xmly() { return Promise.resolve({ ok: false, error: '喜马拉雅内容已关闭', status: 403, code: 'disabled' }); }
+  };
+  await assert.rejects(env.X.sources(), function (e) { return e.status === 403 && e.message === '喜马拉雅内容已关闭'; });
+});

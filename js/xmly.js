@@ -102,6 +102,12 @@
     progressGet: { ipc: 'progressGet', path: 'progress', method: 'GET' },
     progressPut: { ipc: 'progressPut', path: 'progress', method: 'POST', body: true }
   };
+  /* 有声书来源开关（设置页「有声书来源」，站点级）：
+     服务端走 /api/audiobook/sources，桌面本地走 fm:xmly 的 sources / setSources。 */
+  const SOURCES_METHODS = {
+    sources: { ipc: 'sources', path: '/api/audiobook/sources', method: 'GET' },
+    setSources: { ipc: 'setSources', path: '/api/audiobook/sources', method: 'POST', body: true }
+  };
   const YTING_CACHE = {
     featured: { mode: 'swr', ttl: 10 * MIN, keep: 2 * DAY },
     channels: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
@@ -142,6 +148,35 @@
   function clearXmlyCache() {
     if (FM.ocache && FM.ocache.clear) { try { return Promise.resolve(FM.ocache.clear()); } catch (e) {} }
     return Promise.resolve();
+  }
+
+  async function callSources(name, params) {
+    const m = SOURCES_METHODS[name];
+    if (!m) throw new Error('未知的有声书来源接口：' + name);
+    const p = params || {};
+    if (window.fmNative && window.fmNative.isDesktop && window.fmNative.xmly && !FM.fs.remote) {
+      const r = await window.fmNative.xmly(m.ipc, p);
+      if (!r || !r.ok) {
+        const err = new Error((r && r.error) || '有声书来源设置失败');
+        err.status = r && r.status;
+        throw err;
+      }
+      return r.data;
+    }
+    const init = { method: m.method, cache: 'no-store' };
+    if (m.body) {
+      init.headers = { 'content-type': 'application/json' };
+      init.body = JSON.stringify(p);
+    }
+    const r = await FM.fs.apiFetch(m.path, init);
+    if (!r.ok) {
+      let msg = '';
+      try { msg = (await r.text()).trim(); } catch (e) {}
+      const err = new Error(msg || ('有声书来源设置失败（HTTP ' + r.status + '）'));
+      err.status = r.status;
+      throw err;
+    }
+    return r.json();
   }
 
   async function call(name, params, opts) {
@@ -379,6 +414,9 @@
   }
 
   function status() { return call('status'); }
+  /* 有声书来源开关：读取 / 修改（patch: { xmly?: boolean, yting?: boolean }），返回最新 { xmly, yting } */
+  function sources() { return callSources('sources', {}); }
+  function setSources(patch) { return callSources('setSources', patch || {}); }
   /* 云听来源开关：独立于喜马拉雅 status，失败视为关闭 */
   function ytingStatus() {
     return call('status', {}, { source: 'yting' }).then(function (st) {
@@ -564,6 +602,7 @@
   FM.xmly = {
     QUALITIES, DEFAULT_QUALITY, METHODS, CACHE_POLICY, YTING_METHODS, YTING_CACHE, call, cacheKey,
     source: source, setSource: setSource, ytingStatus: ytingStatus,
+    sources: sources, setSources: setSources,
     featured: featured, channels: channels, layout: layout, series: series, seriesSubjects: seriesSubjects, seriesItems: seriesItems,
     resolveAlbum: resolveAlbum,
     status, loginConfig: function () { return call('loginConfig'); },
@@ -588,7 +627,7 @@
     buildTrack: buildTrack, normId: normId, normPic: normPic,
     clearCache: clearXmlyCache,
     _internals: {
-      METHODS, YTING_METHODS, cacheKey, request, CACHE_POLICY,
+      METHODS, YTING_METHODS, SOURCES_METHODS, cacheKey, request, callSources, CACHE_POLICY,
       setProgMapForTest: function (m, src) { const st = progStoreOf(src); st.map = m || {}; st.loaded = true; }
     }
   };

@@ -186,8 +186,8 @@ function readSetting(store, key, def) {
   } catch (e) { return def; }
 }
 function enabledOf(store) {
-  const v = readSetting(store, KEY_ENABLED, '0');
-  return v === '1' || v === 1 || v === true || v === 'true' || v === 'on';
+  const v = readSetting(store, KEY_ENABLED, '1');
+  return !(v === '0' || v === 0 || v === false || v === 'false' || v === 'off');
 }
 function gatewayOf(store) {
   const v = String(readSetting(store, KEY_GATEWAY, 'cms') || '').trim().toLowerCase();

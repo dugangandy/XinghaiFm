@@ -1123,9 +1123,29 @@ function bindIpc() {
     };
     const P = params || {};
     const ropts = { secret: DB.secret(db), skipCache: !!P.refresh };
+    const nm = String(name);
     try {
+      if (nm === 'sources') {
+        return { ok: true, data: { xmly: XMLY.enabledOf(store), yting: YTING.enabledOf(store) } };
+      }
+      if (nm === 'setSources') {
+        const patch = {};
+        if (Object.prototype.hasOwnProperty.call(P, 'xmly')) {
+          if (typeof P.xmly !== 'boolean') return { ok: false, error: 'xmly 必须为布尔值', status: 400 };
+          patch.xmly = P.xmly;
+        }
+        if (Object.prototype.hasOwnProperty.call(P, 'yting')) {
+          if (typeof P.yting !== 'boolean') return { ok: false, error: 'yting 必须为布尔值', status: 400 };
+          patch.yting = P.yting;
+        }
+        if (!Object.keys(patch).length) return { ok: false, error: '缺少要修改的来源开关', status: 400 };
+        if ('xmly' in patch) store.set(XMLY.KEY_ENABLED, patch.xmly ? '1' : '0');
+        if ('yting' in patch) store.set(YTING.KEY_ENABLED, patch.yting ? '1' : '0');
+        return { ok: true, data: { xmly: XMLY.enabledOf(store), yting: YTING.enabledOf(store) } };
+      }
+      if (nm !== 'status' && !XMLY.enabledOf(store)) return { ok: false, error: '喜马拉雅内容已关闭', status: 403, code: 'disabled' };
       let data;
-      switch (String(name)) {
+      switch (nm) {
         case 'status': data = XMLY.status(store, ropts); break;
         case 'loginConfig': data = XMLY.loginConfig(); break;
         case 'loginSms': data = await XMLY.loginSms(store, { mobile: P.mobile, captcha: P.captcha }, ropts); break;
@@ -1189,7 +1209,7 @@ function bindIpc() {
   });
 
   /* 云听点播专辑 / 有声书：桌面本地走主进程（网页/远程走 tools/serve.js 的 /api/yting/*）。
-     只读、匿名可用；开关 online:yting:enabled 默认关闭，status 可读（前端据此隐藏来源页签），其余禁用。 */
+     只读、匿名可用；开关 online:yting:enabled 默认开启（设置 → 有声书来源可关），status 可读，其余禁用。 */
   /* 外部链接（云听官方 App 入口等）：只放行 radio.cn 的 https 链接，其余一律拒绝 */
   ipcMain.handle('fm:openExternal', async function (e, url) {
     const u = String(url || '').trim();

@@ -688,16 +688,16 @@ test('albumIdFromInput / resolveAlbum / searchAlbums：白名单解析、非法�
   assert.deepEqual(await Y.searchAlbums(store, { q: '   ' }, o), { albums: [], total: 0 });
 });
 
-test('status / probe / 开关与配置读取：默认关闭、开关值兼容、legacy/gateway 字段', async function () {
+test('status / probe / 开关与配置读取：默认开启、开关值兼容、legacy/gateway 字段', async function () {
   Y._internals.resetState();
-  const off = Y.status(memStore(), { now: NOW });
-  assert.equal(off.enabled, false);
-  assert.equal(off.source, 'yting');
-  assert.equal(off.gateway, 'cms');
-  assert.equal(off.legacy, false);
-  assert.equal(off.featuredCount, Y.DEFAULT_FEATURED.length);
-  for (const on of ['1', 1, true, 'true', 'on']) assert.equal(Y.enabledOf(memStore({ 'online:yting:enabled': on })), true, String(on));
-  for (const v of ['0', 0, false, '', 'no', undefined]) assert.equal(Y.enabledOf(memStore({ 'online:yting:enabled': v })), false, String(v));
+  const onDef = Y.status(memStore(), { now: NOW });
+  assert.equal(onDef.enabled, true, '默认开启');
+  assert.equal(onDef.source, 'yting');
+  assert.equal(onDef.gateway, 'cms');
+  assert.equal(onDef.legacy, false);
+  assert.equal(onDef.featuredCount, Y.DEFAULT_FEATURED.length);
+  for (const v of ['1', 1, true, 'true', 'on', '', 'no', undefined]) assert.equal(Y.enabledOf(memStore({ 'online:yting:enabled': v })), true, String(v));
+  for (const off of ['0', 0, false, 'false', 'off']) assert.equal(Y.enabledOf(memStore({ 'online:yting:enabled': off })), false, String(off));
   const st = memStore({ 'online:yting:enabled': '1', 'online:yting:gateway': 'biz', 'online:yting:legacy': '1', 'online:yting:albums': '1,2,3' });
   const s2 = Y.status(st, { now: NOW });
   assert.equal(s2.enabled, true);
@@ -717,7 +717,9 @@ test('status / probe / 开关与配置读取：默认关闭、开关值兼容、
   const badProbe = await Y.probe(memStore(), { fetchImpl: makeFetch(() => jsonRes({}, 500)), now: NOW, sleep: noSleep });
   assert.equal(badProbe.ok, false);
   assert.ok(badProbe.error.length > 0);
-  assert.equal(badProbe.enabled, false);
+  assert.equal(badProbe.enabled, true, 'probe 的 enabled 也跟默认开启');
+  const offProbe = await Y.probe(memStore({ 'online:yting:enabled': '0' }), { fetchImpl: makeFetch(() => jsonRes({}, 500)), now: NOW, sleep: noSleep });
+  assert.equal(offProbe.enabled, false);
 });
 
 test('inflight 去重：同一请求并发只打一次上游；不同请求互不影响', async function () {

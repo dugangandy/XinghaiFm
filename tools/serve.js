@@ -69,7 +69,7 @@ const NETEASE = require('./netease');
 const XMLY = require('./xmly');
 /* 喜马拉雅音频反代：CDN 白名单 / Range 透传 / 过期重签一次 / 大小与超时限制 */
 const XSTREAM = require('./xmly-stream');
-/* 云听点播专辑 / 有声书：只读接口 + 多网关签名（默认关闭，online:yting:enabled=1 开启） */
+/* 云听点播专辑 / 有声书：只读接口 + 多网关签名（默认开启，online:yting:enabled=0 可关闭） */
 const YTING = require('./yting');
 /* 云听点播音频反代：*.radio.cn 白名单 / Range 透传 / 过期重解一次 / 大小与超时限制 */
 const YSTREAM = require('./yting-stream');
@@ -2552,6 +2552,35 @@ async function handleRequest(req, res) {
     } catch (e) { return send(res, 400, (e && e.message) || 'bad token'); }
   }
 
+  /* 有声书来源开关（喜马拉雅 / 云听）：站点级 settings，默认都开启；和字幕源同一套管理员闸门 */
+  if (p === '/api/audiobook/sources') {
+    if (NO_AUTH) return send(res, 403, '--no-auth 免密模式不支持修改有声书来源');
+    if (!me || me.role !== 'admin') return send(res, 403, '只有管理员可以配置有声书来源');
+    const srcStore = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (e) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (e) {} }
+    };
+    const readSources = function () {
+      return { xmly: XMLY.enabledOf(srcStore), yting: YTING.enabledOf(srcStore) };
+    };
+    if (req.method === 'GET') return json(res, readSources());
+    if (req.method !== 'POST') return send(res, 405, 'GET or POST only');
+    if (!writeAllowed(ip, 5, 'sources')) return send(res, 429, 'too many requests');
+    const body = await readBody(req, 8 * 1024);
+    if (body === null) { req.destroy(); return; }
+    let b = null;
+    try { b = JSON.parse(body || '{}'); } catch (e) { return send(res, 400, 'bad json'); }
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return send(res, 400, 'bad json');
+    const hasX = Object.prototype.hasOwnProperty.call(b, 'xmly');
+    const hasY = Object.prototype.hasOwnProperty.call(b, 'yting');
+    if (!hasX && !hasY) return send(res, 400, '缺少要修改的来源开关');
+    if (hasX && typeof b.xmly !== 'boolean') return send(res, 400, 'xmly 必须为布尔值');
+    if (hasY && typeof b.yting !== 'boolean') return send(res, 400, 'yting 必须为布尔值');
+    if (hasX) srcStore.set(XMLY.KEY_ENABLED, b.xmly ? '1' : '0');
+    if (hasY) srcStore.set(YTING.KEY_ENABLED, b.yting ? '1' : '0');
+    return json(res, readSources());
+  }
+
   if (p.indexOf('/api/media/') === 0) {
     const lib = reqLib(uid, req, u);
     if (!lib) return send(res, 404, 'server mode off');
@@ -2862,6 +2891,11 @@ async function handleRequest(req, res) {
       const n = Number(st) || 502;
       return n === 401 ? 403 : n;
     };
+    /* 单一入口校验来源开关：status 始终可读（前端据此隐藏来源页签），其余全部 403 disabled */
+    if (sub === 'status') return json(res, XMLY.status(xstore, xopts));
+    if (!XMLY.enabledOf(xstore)) {
+      return send(res, 403, '喜马拉雅内容已关闭', Object.assign({}, textH, { 'x-xmly-code': 'disabled' }));
+    }
     try {
       const qp = function (k, d) {
         const v = u.searchParams.get(k);
@@ -2889,7 +2923,6 @@ async function handleRequest(req, res) {
       if (sub === 'download-info') {
         return json(res, await XMLY.downloadInfo(xstore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, xopts));
       }
-      if (sub === 'status') return json(res, XMLY.status(xstore, xopts));
       if (sub === 'quota') {
         if (req.method !== 'GET') return send(res, 405, 'GET only', textH);
         return json(res, await XMLY.quota(xstore, xopts));
@@ -3002,7 +3035,7 @@ async function handleRequest(req, res) {
     }
   }
 
-  /* ── 云听点播专辑 / 有声书（/api/yting/<name>）：只读，默认关闭；所有路由先查 online:yting:enabled ──
+  /* ── 云听点播专辑 / 有声书（/api/yting/<name>）：只读，默认开启；所有路由先查 online:yting:enabled ──
      名：status / featured / channels / layout / series / seriesSubjects / seriesItems / album /
      albumTracks / track / url(resolve) / stream / search / resolveAlbum / probe(管理员) / progress。
      错误回纯文本中文并带 x-yting-code 头与 retry-after；401 统一转 403（apiFetch 把 401 当 FM 会话失效）。 */

@@ -70,7 +70,7 @@ test('DB 进度 helper：lib_root=yting 与本地/xmly 库隔离、按用户隔�
   db.close();
 });
 
-test('/api/yting：默认关闭时仅 status 可读；开启后参数校验、错误码头、探针限管理员、progress 读写', async function (t) {
+test('/api/yting：默认开启、关闭时仅 status 可读；开启后参数校验、错误码头、探针限管理员、progress 读写', async function (t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-yting-route-'));
   const dbFile = path.join(dir, 'fm.db');
   const authFile = path.join(dir, '.auth.json');
@@ -104,18 +104,23 @@ test('/api/yting：默认关闭时仅 status 可读；开启后参数校验、�
   const user = await login('user1');
   const ah = function (tok) { return { authorization: 'Bearer ' + tok, 'content-type': 'application/json' }; };
 
-  /* 1. 未登录：所有 /api/* 统一 401（站点会话前置）；登录后关闭态下 status 可读 */
+  /* 1. 未登录：所有 /api/* 统一 401（站点会话前置）；登录后 status 默认开启 */
   let r = await fetch(base + '/api/yting/status');
   assert.equal(r.status, 401, '未登录应 401');
   r = await fetch(base + '/api/yting/album?albumId=16256411037870');
   assert.equal(r.status, 401, '未登录应 401');
   r = await fetch(base + '/api/yting/status', { headers: ah(admin) });
-  assert.equal(r.status, 200, '关闭时 status 始终可读');
+  assert.equal(r.status, 200, 'status 始终可读');
   let st = await r.json();
-  assert.equal(st.enabled, false);
+  assert.equal(st.enabled, true, '云听默认开启');
   assert.equal(st.source, 'yting');
 
-  /* 2. 默认关闭：其余路由 403 disabled */
+  /* 2. 关闭开关（直接写 settings 表，serve 进程读同一 db）：其余路由 403 disabled、status 仍可读 */
+  const db2 = DB.open(dbFile);
+  DB.setSetting(db2, 'online:yting:enabled', '0');
+  db2.close();
+  st = await (await fetch(base + '/api/yting/status', { headers: ah(admin) })).json();
+  assert.equal(st.enabled, false);
   r = await fetch(base + '/api/yting/album?albumId=16256411037870', { headers: ah(admin) });
   assert.equal(r.status, 403);
   assert.equal(r.headers.get('x-yting-code'), 'disabled');
@@ -124,10 +129,10 @@ test('/api/yting：默认关闭时仅 status 可读；开启后参数校验、�
   assert.equal(r.status, 403);
   assert.equal(r.headers.get('x-yting-code'), 'disabled');
 
-  /* 3. 开启开关（直接写 settings 表，serve 进程读同一 db） */
-  const db2 = DB.open(dbFile);
-  DB.setSetting(db2, 'online:yting:enabled', '1');
-  db2.close();
+  /* 3. 重新开启开关 */
+  const db3 = DB.open(dbFile);
+  DB.setSetting(db3, 'online:yting:enabled', '1');
+  db3.close();
   st = await (await fetch(base + '/api/yting/status', { headers: ah(admin) })).json();
   assert.equal(st.enabled, true);
 

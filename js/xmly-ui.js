@@ -278,6 +278,43 @@
     if (!X || typeof X.ytingStatus !== 'function' || S.ytStatusLoaded) return;
     loadYtStatus(false).then(function () { repaintIfYt(true); }, function () { repaintIfYt(true); });
   }
+  /* 喜马拉雅来源被管理员关闭：status.enabled === false。在线子页整页显示关闭态，不发起业务请求 */
+  function xmlyOff() {
+    return !!(S.status && S.status.enabled === false);
+  }
+  /* 直链进入在线子页时补拉一次 status：关闭态要能落到整页提示（不是接口错误页） */
+  function ensureXmlyStatus() {
+    if (!X || typeof X.status !== 'function' || S.status || S.statusLoading || S.statusErr) return;
+    getStatus(false).then(function () { repaint(true); }, function () {});
+  }
+  /* 在线数据加载器统一等 status 就绪再发请求（关闭态不能先打业务接口再吃 403） */
+  function waitXmlyStatus() {
+    if (!X || typeof X.status !== 'function' || S.status) return false;
+    ensureXmlyStatus();
+    return true;
+  }
+  /* 设置页保存「有声书来源」开关后调用：清掉已加载的在线数据，强制重读两个来源开关并重绘当前页 */
+  function refreshSourceStatus() {
+    resetXmlyData();
+    S.status = null; S.statusErr = ''; S.statusLoading = false;
+    S.ytStatusLoaded = false; S.ytStatusLoading = false; S.ytEnabled = false;
+    ytStatusP = null;
+    ytStatusSeq++;
+    let p;
+    if (X && typeof X.status === 'function') {
+      p = getStatus(true);
+    } else if (X && typeof X.ytingStatus === 'function') {
+      S.status = { enabled: true, loggedIn: false };
+      p = loadYtStatus(true);
+    } else {
+      p = Promise.resolve(null);
+    }
+    const fin = function () {
+      try { if (FM.ui && (FM.ui.renderMain || FM.ui.route)) repaint(true); } catch (e) {}
+      return { xmly: !xmlyOff(), yting: !!S.ytEnabled };
+    };
+    return Promise.resolve(p).then(fin, fin);
+  }
 
   /* ── 云听（第二来源）数据加载 ── */
   let ytFeatSeq = 0;
@@ -489,6 +526,7 @@
   /* ── 数据加载 ── */
   function ensureHome() {
     if (!X || S.home || S.homeLoading || S.homeErr) return;
+    if (xmlyOff()) return;
     S.homeLoading = true; S.homeErr = '';
     const seq = ++homeSeq;
     const pageId = S.homePageId || 0;
@@ -496,7 +534,10 @@
     getStatus().then(function (st) {
       if (seq !== homeSeq) return;
       if (!st) { S.homeLoading = false; S.homeErr = S.statusErr || '网络异常，请稍后重试'; repaint(true); return; }
+      ensureYtStatus();
       if (st.enabled === false) { S.homeLoading = false; repaint(true); return; }
+      ensureCats();
+      ensureContinue();
       return X.home({ pageId: pageId, tabId: tabId }).then(function (r) {
         if (seq !== homeSeq) return;
         const res = r || { channels: [], tabs: [], sections: [] };
@@ -524,12 +565,10 @@
         repaint(true);
       });
     });
-    ensureCats();
-    ensureContinue();
-    ensureYtStatus();
   }
   function ensureCats() {
-    if (!X || S.cats || S.catsLoading || S.catsErr) return;
+    if (!X || xmlyOff() || S.cats || S.catsLoading || S.catsErr) return;
+    if (waitXmlyStatus()) return;
     S.catsLoading = true; S.catsErr = '';
     X.categories().then(function (r) {
       S.cats = Array.isArray(r) ? r : [];
@@ -551,7 +590,8 @@
     return (g.channels || []).filter(function (c) { return String(c.metaId) === String(S.catMeta); })[0] || null;
   }
   function ensureContinue() {
-    if (!X || S.continueLoading) return;
+    if (!X || xmlyOff() || S.continueLoading) return;
+    if (waitXmlyStatus()) return;
     const now = Date.now();
     if (S.continueAt && now - S.continueAt < 30000) return;
     const seq = histSeq;
@@ -583,7 +623,7 @@
   }
   /* 听更新：聚合已订阅专辑的最新章节（个人数据，不缓存） */
   function loadUpdates(force) {
-    if (!X || typeof X.updates !== 'function') return Promise.resolve(null);
+    if (!X || xmlyOff() || typeof X.updates !== 'function') return Promise.resolve(null);
     if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
     if (S.me.histBusy || S.me.updatesLoading) return Promise.resolve(null);
     if (S.me.updates && !force) return Promise.resolve(S.me.updates);
@@ -717,7 +757,7 @@
     return '未查询';
   }
   function loadQuota() {
-    if (!X || typeof X.quota !== 'function') return Promise.resolve(null);
+    if (!X || xmlyOff() || typeof X.quota !== 'function') return Promise.resolve(null);
     if (S.quotaLoading) return Promise.resolve(null);
     if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
     const seq = ++quotaSeq;
@@ -770,7 +810,8 @@
     });
   }
   function loadCatalogue(append, refresh) {
-    if (!X || (S.catLoading && !refresh)) return;
+    if (!X || xmlyOff() || (S.catLoading && !refresh)) return;
+    if (waitXmlyStatus()) return;
     if (!S.catId) { ensureCats(); return; }
     if (append && !S.catHasMore) return;
     const page = append ? S.catPage + 1 : 1;
@@ -800,7 +841,8 @@
   }
   /* 刷新按钮：分组/子分类列表与当前列表一起绕过缓存重取，避免只刷新专辑而分类仍停在旧缓存 */
   function refreshCats() {
-    if (!X) return;
+    if (!X || xmlyOff()) return;
+    if (waitXmlyStatus()) return;
     const seq = ++catSeq;
     S.catLoading = true; S.catErr = '';
     X.categories({ refresh: true }).then(function (r) {
@@ -869,7 +911,8 @@
     return true;
   }
   function loadRanking(refresh) {
-    if (!X) return;
+    if (!X || xmlyOff()) return;
+    if (waitXmlyStatus()) return;
     const exp = rankExpect();
     const seq = ++rankSeq;
     S.rankLoading = true; S.rankErr = '';
@@ -938,7 +981,8 @@
     if (box) box.innerHTML = hotBoxHtml();
   }
   function loadHot() {
-    if (!X || S.hot || S.hotLoading || S.hotErr) return;
+    if (!X || xmlyOff() || S.hot || S.hotLoading || S.hotErr) return;
+    if (waitXmlyStatus()) return;
     const seq = ++S.hotSeq;
     S.hotLoading = true; S.hotErr = '';
     paintHotBox();
@@ -974,7 +1018,8 @@
     return out;
   }
   function doSearch(page, append) {
-    if (!X) return;
+    if (!X || xmlyOff()) return;
+    if (waitXmlyStatus()) return;
     const q = String(S.searchQ || '').trim();
     if (!q) return;
     const kind = S.searchKind || 'all';
@@ -1004,6 +1049,8 @@
   function ensureAlbum(id, yt) {
     if (!X || !id) return;
     const isYt = !!yt;
+    if (!isYt && xmlyOff()) return;
+    if (!isYt && waitXmlyStatus()) return;
     if (S.albumId !== id || !!S.albumYt !== isYt) {
       S.albumId = id; S.albumYt = isYt; S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false;
       S.albumTrackErr = ''; S.albumHasMore = false; S.albumTotal = 0; S.albumPage = 1;
@@ -1122,7 +1169,7 @@
     });
   }
   function loadMe(force) {
-    if (!X || !S.status || !S.status.loggedIn) return;
+    if (!X || xmlyOff() || !S.status || !S.status.loggedIn) return;
     if (S.me.loading) return;
     if (S.me.loaded && !force) return;
     S.me.loading = true; S.me.err = '';
@@ -1803,6 +1850,9 @@
     if (!S.ytStatusLoaded && X && typeof X.ytingStatus === 'function' && !S.ytStatusLoading) {
       setImmediateSafe(function () { ensureYtStatus(); });
     }
+    if (mode !== 'yting' && !S.status && X && typeof X.status === 'function' && !S.statusLoading && !S.statusErr) {
+      setImmediateSafe(function () { ensureXmlyStatus(); });
+    }
     const page = pageOf(sub || []);
     const isYt = mode === 'yting';
     const tabs = isYt ? [['', '精选'], ['cat', '分类']] : [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
@@ -1822,13 +1872,14 @@
     const note = isYt
       ? (S.ytEnabled ? '免费内容 · 来自云听' : '云听内容已关闭')
       : (mode === 'online'
-        ? (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅')
+        ? (xmlyOff() ? '喜马拉雅内容已关闭' : '免费内容 · 来自喜马拉雅')
         : '本地文件 · 收藏与下载');
     const wrapOpen = '<div class="xa-view xa-view-embed">';
     return wrapOpen + '<div class="xa-head">' +
       /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 云听 / 本地有声书 */
       '<nav class="xa-scope" aria-label="有声书频道">' +
-        '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅</button>' +
+        ((!xmlyOff() || mode === 'online')
+          ? '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅</button>' : '') +
         ((S.ytEnabled || isYt)
           ? '<button type="button" class="' + (isYt ? 'on' : '') + '" data-xa="lv1" data-to="yting">云听</button>' : '') +
         '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地有声书</button>' +
@@ -2076,12 +2127,7 @@
 
   /* ── 首页（精选） ── */
   function viewHome() {
-    if (S.status && S.status.enabled === false) {
-      return channelHead('online') +
-        emptyHtml('headphones', '在线有声书已关闭', '管理员可在设置中重新开启；本地资源库不受影响。',
-          '<button type="button" class="xa-btn sec" data-xa="lv1" data-to="local">去本地资源库</button>' +
-          '<button type="button" class="xa-btn pri" data-xa="retry-status">重新检查</button>');
-    }
+    if (xmlyOff()) return xmlyDisabledHtml();
     if (S.statusErr && !S.status) {
       return channelHead('online') + errStateHtml(S.statusErr, 'retry-status');
     }
@@ -2144,6 +2190,7 @@
       }).join('') + '</div>';
   }
   function viewCat(sub) {
+    if (xmlyOff()) return xmlyDisabledHtml();
     if (!S.cats && S.catsLoading) return channelHead('online', sub) + loadingHtml('正在加载分类…');
     if (!S.cats && S.catsErr) return channelHead('online', sub) + errStateHtml(S.catsErr, 'retry-cats');
     const cats = S.cats || [];
@@ -2197,6 +2244,7 @@
     '</button>';
   }
   function viewRank(sub) {
+    if (xmlyOff()) return xmlyDisabledHtml();
     const cats = Array.isArray(S.rankCats) ? S.rankCats : [];
     const exp = rankExpect();
     const curCat = exp.cat;
@@ -2342,6 +2390,7 @@
       '<div class="xa-slist">' + list.map(searchAnchorRow).join('') + '</div>' + searchMoreBtn() + '</section>';
   }
   function viewSearch(sub) {
+    if (xmlyOff()) return xmlyDisabledHtml();
     const head = searchHeadHtml();
     if (!S.searchQ) {
       loadHot();
@@ -2371,10 +2420,20 @@
       '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="online">继续用喜马拉雅</button>');
   }
   function ytDisabledHtml() {
+    const xmlyOn = !xmlyOff();
     return channelHead('yting') + emptyHtml('headphones', '云听内容已关闭',
-      '管理员可在设置中开启云听来源；喜马拉雅与本地有声书不受影响。',
+      '管理员可在「设置 → 有声书来源」中开启云听；' + (xmlyOn ? '喜马拉雅与本地有声书不受影响。' : '本地有声书不受影响。'),
       '<button type="button" class="xa-btn sec" data-xa="lv1" data-to="local">去本地资源库</button>' +
-      '<button type="button" class="xa-btn pri" data-xa="lv1" data-to="online">继续用喜马拉雅</button>');
+      (xmlyOn ? '<button type="button" class="xa-btn pri" data-xa="lv1" data-to="online">继续用喜马拉雅</button>' : ''));
+  }
+  /* 喜马拉雅来源关闭态：与云听关闭态同一套版式，按云听开关给出口 */
+  function xmlyDisabledHtml() {
+    const ytOn = !!S.ytEnabled;
+    return channelHead('online') + emptyHtml('headphones', '喜马拉雅内容已关闭',
+      '管理员可在「设置 → 有声书来源」中重新开启；' + (ytOn ? '云听与本地有声书不受影响。' : '本地有声书不受影响。'),
+      '<button type="button" class="xa-btn sec" data-xa="lv1" data-to="local">去本地资源库</button>' +
+      (ytOn ? '<button type="button" class="xa-btn pri" data-xa="lv1" data-to="yting">继续用云听</button>' : '') +
+      '<button type="button" class="xa-btn pri" data-xa="retry-status">重新检查</button>');
   }
   function ytSrcHtml() {
     return '<div class="yt-src"><span>内容来自云听，版权归原权利人所有</span>' +
@@ -2657,9 +2716,15 @@
     const yt = !!S.albumYt;
     if (yt && S.ytStatusLoaded && !S.ytEnabled) {
       return subHead('云听专辑', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '云听内容已关闭',
-        '管理员可在设置中开启云听来源；本地有声书与喜马拉雅不受影响。',
+        '管理员可在「设置 → 有声书来源」中开启云听；本地有声书与喜马拉雅不受影响。',
         '<button type="button" class="xa-btn pri sm" data-xa="yt-retry-album">重试</button>' +
         '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>');
+    }
+    if (!yt && xmlyOff()) {
+      return subHead('专辑详情', '', null) + emptyHtml('headphones', '喜马拉雅内容已关闭',
+        '管理员可在「设置 → 有声书来源」中重新开启；本地有声书不受影响。',
+        '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>' +
+        '<button type="button" class="xa-btn pri sm" data-xa="retry-status">重新检查</button>');
     }
     const menuBtn = yt
       ? '<button type="button" class="xa-ico" data-xa="yt-album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>'
@@ -3024,7 +3089,8 @@
       : { items: 'albums', total: 'albumTotal', page: 'albumPage', hasMore: 'albumHasMore', loading: 'albumLoading', err: 'albumErr', loaded: 'albumLoaded', seq: 'albumSeq' };
   }
   function ensureAnchor(id) {
-    if (!X || !id) return;
+    if (!X || !id || xmlyOff()) return;
+    if (waitXmlyStatus()) return;
     if (!S.anchor || S.anchor.uid !== id) S.anchor = newAnchorState(id, S.anchor);
     const st = S.anchor;
     if (!st.profile && !st.profileLoading && !st.profileErr) loadAnchorProfile(false);
@@ -3138,7 +3204,8 @@
   }
   function ensureAnchorFollow(force) {
     const st = S.anchor;
-    if (!st || !st.uid || !X) return;
+    if (!st || !st.uid || !X || xmlyOff()) return;
+    if (waitXmlyStatus()) return;
     const targetUid = st.uid;
     getStatus().then(function (status) {
       if (S.anchor !== st || st.uid !== targetUid) return;
@@ -3385,6 +3452,12 @@
   }
   function viewAnchor(id) {
     const head = subHead('主播', '<button type="button" class="xa-ico xa-an-ref" data-xa="anchor-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '</button>');
+    if (xmlyOff()) {
+      return head + emptyHtml('headphones', '喜马拉雅内容已关闭',
+        '管理员可在「设置 → 有声书来源」中重新开启；本地有声书不受影响。',
+        '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>' +
+        '<button type="button" class="xa-btn pri sm" data-xa="retry-status">重新检查</button>');
+    }
     const st = S.anchor;
     if (!st || st.uid !== id) return head + loadingHtml('正在加载主播…');
     let body;
@@ -3401,6 +3474,7 @@
 
   /* ── 我的 ── */
   function viewMe(sub) {
+    if (xmlyOff()) return xmlyDisabledHtml();
     const st = S.status;
     const logged = !!(st && st.loggedIn);
     ensureContinue();
@@ -3768,7 +3842,12 @@
       if (act === 'back') { hashTo('#/audiobook/online'); return; }
       if (act === 'open-search') { hashTo(page.charAt(0) === 'y' ? '#/audiobook/online/yting/search' : '#/audiobook/online/search'); return; }
       if (act === 'open-login') { if (!canLogin()) { toast('只有管理员可以登录喜马拉雅'); return; } openLoginModal(); return; }
-      if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
+      if (act === 'retry-status') {
+        /* 重新检查：清掉错误态并强制重读两个来源开关（管理员可能在别处改过） */
+        S.statusErr = '';
+        refreshSourceStatus();
+        return;
+      }
       if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.homeRank = null; S.homeRankLoading = false; repaint(true); return; }
       if (act === 'retry-cats') { S.cats = null; S.catsErr = ''; S.catsLoading = false; repaint(true); return; }
       if (act === 'retry-cat') { S.catErr = ''; loadCatalogue(false, true); return; }
@@ -4350,15 +4429,22 @@
         const hadStatus = !!S.status;
         html = viewMe(sub);
         getStatus().then(function (st) {
-          if (!hadStatus && st) { repaint(true); return; }
-          if (st && st.loggedIn && !S.me.loaded && !S.me.loading) loadMe(false);
-          if (st && st.loggedIn) ensureContinue();
+          if (!st) return;
+          if (!hadStatus) { repaint(true); return; }
+          if (st.enabled === false) return;
+          if (st.loggedIn && !S.me.loaded && !S.me.loading) loadMe(false);
+          if (st.loggedIn) ensureContinue();
         });
       } else if (page === 'downloads') {
         html = viewDownloads(sub);
       } else {
         html = viewHome();
         ensureHome();
+      }
+      /* 在线子页（非云听）：直链进入时先探来源开关，关闭态整页提示而不是接口错误页 */
+      if (page !== 'yhome' && page !== 'ycat' && page !== 'yseries' && page !== 'ysearch' && page !== 'yalbum' &&
+          page !== 'downloads' && !xmlyOff()) {
+        ensureXmlyStatus();
       }
     } catch (e) {
       html = emptyHtml('refresh', '页面渲染失败', (e && e.message) || '请重试',
@@ -4431,8 +4517,12 @@
     downloadTracks: downloadTracks,
     resetData: resetXmlyData,
     downloadsChanged: downloadsChanged,
+    refreshSources: refreshSourceStatus,
     _internals: {
       S: S, getStatus: getStatus, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
+      xmlyOff: xmlyOff, xmlyDisabledHtml: xmlyDisabledHtml, ytDisabledHtml: ytDisabledHtml,
+      refreshSourceStatus: refreshSourceStatus, ensureXmlyStatus: ensureXmlyStatus,
+      viewHome: viewHome, viewSearch: viewSearch, viewAlbum: viewAlbum, viewAnchor: viewAnchor,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK,
       continueItems: continueItems, historyDayLabel: historyDayLabel, historyGroups: historyGroups,
