@@ -2911,11 +2911,25 @@ async function handleRequest(req, res) {
           asc: ascRaw == null || ascRaw === '' ? undefined : !(ascRaw === '0' || ascRaw === 'false')
         }, xopts));
       }
+      if (sub === 'albumComments') return json(res, await XMLY.albumComments(xstore, { albumId: qp('albumId'), page: qp('page', 1), pageSize: qp('pageSize', 10) }, xopts));
       if (sub === 'track') return json(res, await XMLY.track(xstore, { trackId: qp('trackId') || qp('id') }, xopts));
       if (sub === 'url') return json(res, await XMLY.url(xstore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, xopts));
       if (sub === 'related') return json(res, await XMLY.related(xstore, { albumId: qp('albumId') }, xopts));
       if (sub === 'profile') return json(res, await XMLY.profile(xstore, xopts));
       if (sub === 'subscriptions') return json(res, await XMLY.subscriptions(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 30) }, xopts));
+      if (sub === 'anchor/profile') return json(res, await XMLY.anchorProfile(xstore, { uid: qp('uid') || qp('id') }, xopts));
+      if (sub === 'anchor/albums') {
+        return json(res, await XMLY.anchorAlbums(xstore, {
+          uid: qp('uid') || qp('id'), page: qp('page', 1), pageSize: qp('pageSize', 10), order: qp('order', 'default')
+        }, xopts));
+      }
+      if (sub === 'anchor/tracks') {
+        return json(res, await XMLY.anchorTracks(xstore, {
+          uid: qp('uid') || qp('id'), page: qp('page', 1), pageSize: qp('pageSize', 20), order: qp('order', 'default')
+        }, xopts));
+      }
+      if (sub === 'anchor/follow-state') return json(res, await XMLY.anchorFollowState(xstore, { uid: qp('uid') || qp('id') }, xopts));
+      if (sub === 'updates') return json(res, await XMLY.updates(xstore, { limit: qp('limit', 30) }, xopts));
       if (sub === 'likes') return json(res, await XMLY.likes(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 30) }, xopts));
       if (sub === 'history') return json(res, await XMLY.history(xstore, { page: qp('page', 1), pageSize: qp('pageSize', 20) }, xopts));
       if (sub === 'progress') {
@@ -2966,6 +2980,7 @@ async function handleRequest(req, res) {
           return json(res, await XMLY.claim(xstore, xopts));
         }
         if (sub === 'subscribe') return json(res, await XMLY.subscribe(xstore, { albumId: body.albumId, on: body.on }, xopts));
+        if (sub === 'anchor/follow') return json(res, await XMLY.anchorFollow(xstore, { uid: body.uid || body.id, on: body.on }, xopts));
         if (sub === 'like') return json(res, await XMLY.like(xstore, { trackId: body.trackId, albumId: body.albumId, on: body.on }, xopts));
         if (sub === 'history/sync') return json(res, await XMLY.historySync(xstore, body, xopts));
         return send(res, 404, 'not found', textH);

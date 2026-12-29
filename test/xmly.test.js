@@ -857,6 +857,74 @@ test('个人数据：订阅列表/订阅（791 视为已订阅）/收藏/点赞/
   assert.equal(prof.fans, 12);
 });
 
+test('updates：订阅专辑最新章节聚合，未读优先、去重、单专辑失败容错与 limit', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '555', token: 'tok5', deviceId: 'dev-5' }, { now: () => 1, secret: 's' });
+  const trackCalls = [];
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/fsubscribe-web/subscribe/comprehensive/rank/') >= 0) {
+      return jsonRes({ ret: 0, data: { hasMore: false, albumResults: [
+        { albumId: 61, albumTitle: '未读书', nickname: '主播A', albumCoverPath: 'storages/a.jpg', unreadNum: 2, lastUpdateAt: 1700000000000 },
+        { albumId: 62, albumTitle: '未读二', nickname: '主播B', albumCoverPath: 'storages/b.jpg', unreadNum: 1, lastUpdateAt: 1699900000 },
+        { albumId: 63, albumTitle: '已读', nickname: '主播C', albumCoverPath: 'storages/c.jpg', unreadNum: 0, lastUpdateAt: 1700000900000 }
+      ] } });
+    }
+    if (url.indexOf('/mobile/v1/album/track/v2') >= 0) {
+      const u = new URL(url);
+      const aid = u.searchParams.get('albumId');
+      trackCalls.push({ albumId: aid, pageSize: u.searchParams.get('pageSize'), isAsc: u.searchParams.get('isAsc') });
+      if (aid === '61') {
+        return jsonRes({ ret: 0, data: { totalCount: 10, list: [
+          { trackId: 9101, title: '新1', duration: 120, createdAt: 1700000500000, orderNo: 10 },
+          { trackId: 9101, title: '新1 重复', duration: 120, createdAt: 1700000500000, orderNo: 10 },
+          { trackId: 9102, title: '旧1', duration: 100, createdAt: 1699000000000, orderNo: 9 }
+        ] } });
+      }
+      if (aid === '62') {
+        return jsonRes({ ret: 0, data: { totalCount: 1, list: [
+          { trackId: 9201, title: '新2', duration: 60, createdAt: 1700000700000, orderNo: 1 }
+        ] } });
+      }
+      return jsonRes({ ret: 500, msg: 'album error' });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 's', now: NOW };
+  const r = await X.updates(store, { limit: 30 }, o);
+  assert.deepEqual(r.items.map((x) => x.trackId), ['9201', '9101', '9102'], '按章节时间倒序，重复 trackId 去重，失败专辑被跳过');
+  const first = r.items[1];
+  assert.equal(first.albumTitle, '未读书');
+  assert.equal(first.albumId, '61');
+  assert.equal(first.artist, '主播A');
+  assert.equal(first.duration, 120);
+  assert.equal(first.unreadCount, 2);
+  assert.ok(first.cover.indexOf('storages/a.jpg') >= 0);
+  assert.ok(first.createdAt > 0);
+  const call61 = trackCalls.filter((c) => c.albumId === '61')[0];
+  assert.equal(call61.pageSize, '3');
+  assert.equal(call61.isAsc, 'false');
+
+  const limited = await X.updates(store, { limit: 2 }, o);
+  assert.deepEqual(limited.items.map((x) => x.trackId), ['9201', '9101'], 'limit 截断');
+  const badLimit = await X.updates(store, { limit: 999 }, o);
+  assert.equal(badLimit.items.length, 3, 'limit 过大按上限夹紧，不改变结果条数');
+
+  /* 所有专辑拉取都失败时明确报错，而不是返回空列表让前端误判「没有更新」 */
+  const allFail = makeFetch((url) => {
+    if (url.indexOf('/fsubscribe-web/subscribe/comprehensive/rank/') >= 0) {
+      return jsonRes({ ret: 0, data: { hasMore: false, albumResults: [
+        { albumId: 61, albumTitle: '未读书', nickname: '主播A', albumCoverPath: 'storages/a.jpg', unreadNum: 2, lastUpdateAt: 1700000000000 }
+      ] } });
+    }
+    if (url.indexOf('/mobile/v1/album/track/v2') >= 0) return jsonRes({ ret: 500, msg: 'album error' });
+    throw new Error('unexpected ' + url);
+  });
+  await assert.rejects(X.updates(store, {}, { fetchImpl: allFail, secret: 's', now: NOW }), (e) => e.code === 'network');
+
+  await assert.rejects(X.updates(store, {}, { fetchImpl, now: NOW }), (e) => e.code === 'login_required');
+});
+
 test('history：分页拉取、去重取新、剔除删除/无效行；historySync 签名与确认', async () => {
   X._internals.resetState();
   const store = memStore();
@@ -1099,5 +1167,289 @@ test('资料解析：homePage 嵌套结构与 avatar_url 等字段都能取到�
   prof = await X.profile(store, o);
   assert.equal(prof.nickname, '顶层账号');
   assert.equal(prof.avatar, 'https://imagev2.xmcdn.com/c.jpg');
+  X._internals.resetState();
+});
+
+test('anchorProfile：uid 校验、字段归一化（评级取 anchorGrade、地区去重、头像补全）', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/revision/user/basic') >= 0) {
+      return jsonRes({ ret: 200, data: {
+        uid: 6364041, nickName: '简七读财', cover: '//imagev2.xmcdn.com/a.jpg',
+        background: 'http://imagev2.xmcdn.com/bg.jpg', description: '  理财科普  ',
+        personalDescription: '平台签约主播', logoType: 1, anchorGrade: 12, mvpGrade: 3,
+        province: '上海', city: '徐汇区', fansCount: 258221, followingCount: 25, albumsCount: 14, tracksCount: 1576
+      } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const p = await X.anchorProfile(store, { uid: 6364041 }, { fetchImpl, now: NOW });
+  assert.equal(p.uid, '6364041');
+  assert.equal(p.nickname, '简七读财');
+  assert.equal(p.level, 12, '评级取 anchorGrade 而非 mvpGrade');
+  assert.equal(p.verified, true);
+  assert.equal(p.verification, '平台签约主播');
+  assert.equal(p.intro, '理财科普');
+  assert.equal(p.location, '上海 · 徐汇区');
+  assert.equal(p.avatar, 'https://imagev2.xmcdn.com/a.jpg');
+  assert.equal(p.background, 'https://imagev2.xmcdn.com/bg.jpg');
+  assert.equal(p.fans, 258221);
+  assert.equal(p.albums, 14);
+  assert.equal(p.tracks, 1576);
+
+  /* 省市区重名只保留一次 */
+  const f2 = makeFetch(() => jsonRes({ ret: 200, data: { uid: 2, nickName: 'A', province: '北京', city: '北京' } }));
+  const p2 = await X.anchorProfile(memStore(), { uid: '2' }, { fetchImpl: f2, now: NOW });
+  assert.equal(p2.location, '北京');
+
+  /* uid 对不上 / 缺昵称 → invalid_anchor */
+  const f3 = makeFetch(() => jsonRes({ ret: 200, data: { uid: 999, nickName: 'X' } }));
+  await assert.rejects(X.anchorProfile(memStore(), { uid: '3' }, { fetchImpl: f3, now: NOW }), (e) => e.code === 'invalid_anchor');
+  const f4 = makeFetch(() => jsonRes({ ret: 200, data: { uid: 4, nickName: '  ' } }));
+  await assert.rejects(X.anchorProfile(memStore(), { uid: '4' }, { fetchImpl: f4, now: NOW }), (e) => e.code === 'invalid_anchor');
+  await assert.rejects(X.anchorProfile(memStore(), { uid: '0' }, { fetchImpl: f2, now: NOW }), (e) => e.status === 400);
+});
+
+test('anchorAlbums：默认分页走 pc 端、最多播放全量排序、最新按创建时间排序', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const albums = [
+    { id: 11, title: '旧专辑', playCount: 100, anchorUid: 7, subTitle: '简介一' },
+    { id: 12, title: '新专辑', playCount: 900, anchorUid: 7, subTitle: '简介二' },
+    { id: 13, title: '中专辑', playCount: 500, anchorUid: 7, subTitle: '' }
+  ];
+  const dates = { 11: '2018-01-01', 12: '2021-06-01', 13: '2020-01-01' };
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/simple-revision-for-pc/user/pub') >= 0) {
+      return jsonRes({ ret: 200, data: { uid: 7, page: 1, pageSize: 10, totalCount: 3,
+        albumList: albums.map((a) => ({ id: a.id, title: a.title, playCount: a.playCount, anchorUid: a.anchorUid, subTitle: a.subTitle })) } });
+    }
+    if (url.indexOf('/revision/user/pub') >= 0) {
+      const u = new URL(url);
+      const page = Number(u.searchParams.get('page'));
+      if (page !== 1) return jsonRes({ ret: 200, data: { uid: 7, page: page, pageSize: 100, totalCount: 3, albumList: [] } });
+      return jsonRes({ ret: 200, data: { uid: 7, page: 1, pageSize: 100, totalCount: 3,
+        albumList: albums.map((a) => ({ id: a.id, title: a.title, playCount: a.playCount, anchorUid: a.anchorUid, subTitle: a.subTitle })) } });
+    }
+    if (url.indexOf('/revision/album/v1/simple') >= 0) {
+      const u = new URL(url);
+      const id = u.searchParams.get('albumId');
+      return jsonRes({ ret: 200, data: { albumId: Number(id), albumPageMainInfo: { anchorUid: 7, createDate: dates[id] } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, now: NOW };
+
+  const def = await X.anchorAlbums(store, { uid: '7' }, o);
+  assert.equal(def.page, 1);
+  assert.equal(def.pageSize, 10);
+  assert.equal(def.total, 3);
+  assert.equal(def.hasMore, false);
+  assert.deepEqual(def.items.map((x) => x.id), ['11', '12', '13']);
+  assert.equal(def.items[0].subTitle, '简介一');
+
+  const pop = await X.anchorAlbums(store, { uid: '7', order: 'popular' }, o);
+  assert.deepEqual(pop.items.map((x) => x.id), ['12', '13', '11']);
+
+  const latest = await X.anchorAlbums(store, { uid: '7', order: 'latest' }, o);
+  assert.deepEqual(latest.items.map((x) => x.id), ['12', '13', '11']);
+  assert.ok(latest.items[0].createdAt > latest.items[1].createdAt);
+
+  const oldest = await X.anchorAlbums(store, { uid: '7', order: 'oldest' }, o);
+  assert.deepEqual(oldest.items.map((x) => x.id), ['11', '13', '12']);
+});
+
+test('anchorTracks：默认分页解析、专辑名回填、字段非法拒绝', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const rows = [
+    { id: 9001, trackInfo: { id: 9001, anchorId: 7, title: '第 1 期', albumId: 11, albumTitle: '', duration: 514, createdTime: 1734322050000 }, statCountInfo: { playCount: 960 } },
+    { id: 9002, trackInfo: { id: 9002, anchorId: 7, title: '第 2 期', albumId: 12, albumTitle: '自带专辑', duration: 60, createdTime: 1734322060000 }, statCountInfo: { playCount: 10 } }
+  ];
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/queryAnchorTracksByPage') >= 0) {
+      return jsonRes({ ret: 0, data: { page: 1, pageSize: 20, totalCount: 2, trackDetailInfos: rows } });
+    }
+    if (url.indexOf('/revision/user/pub') >= 0) {
+      return jsonRes({ ret: 200, data: { uid: 7, page: 1, pageSize: 100, totalCount: 1,
+        albumList: [{ id: 11, title: '简七投资周报｜提高经济敏感度', anchorUid: 7 }] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r = await X.anchorTracks(store, { uid: '7' }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 2);
+  assert.equal(r.items.length, 2);
+  assert.equal(r.items[0].trackId, '9001');
+  assert.equal(r.items[0].duration, 514);
+  assert.equal(r.items[0].playCount, 960);
+  assert.equal(r.items[0].albumTitle, '简七投资周报｜提高经济敏感度', '空专辑名从专辑列表回填');
+  assert.equal(r.items[1].albumTitle, '自带专辑');
+
+  /* 缺 createdTime → invalid_anchor */
+  const bad = makeFetch((url) => {
+    if (url.indexOf('/queryAnchorTracksByPage') >= 0) {
+      return jsonRes({ ret: 0, data: { page: 1, pageSize: 20, totalCount: 1, trackDetailInfos: [
+        { id: 9003, trackInfo: { id: 9003, anchorId: 9, title: 'X', albumId: 1, createdTime: 0 }, statCountInfo: {} }
+      ] } });
+    }
+    if (url.indexOf('/revision/user/pub') >= 0) return jsonRes({ ret: 200, data: { uid: 9, page: 1, pageSize: 100, totalCount: 0, albumList: [] } });
+    throw new Error('unexpected ' + url);
+  });
+  await assert.rejects(X.anchorTracks(memStore(), { uid: '9' }, { fetchImpl: bad, now: NOW }), (e) => e.code === 'invalid_anchor');
+});
+
+test('anchorFollowState / anchorFollow：自身判定、关注状态解析、写请求表单与签名', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '555', token: 'tok5', deviceId: 'dev-5' }, { now: () => 1, secret: 's' });
+  const fetchImpl = makeFetch((url, init) => {
+    if (url.indexOf('/mobile-user/v3/artist/homepage/') >= 0) {
+      const u = new URL(url);
+      const toUid = u.searchParams.get('toUid');
+      return jsonRes({ ret: 0, data: { cards: [
+        { cardType: 'OtherModule', body: [] },
+        { cardType: 'ArtistPageAnchorInfoModule', body: [
+          { id: Number(toUid), anchorExt: { anchorUid: Number(toUid) }, interact: { isFollowed: toUid === '7' } }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/fans/follow') >= 0) return jsonRes({ ret: 0, data: {} });
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 's', now: NOW };
+
+  const st = await X.anchorFollowState(store, { uid: '7' }, o);
+  assert.equal(st.following, true);
+  assert.equal(st.self, false);
+  const st2 = await X.anchorFollowState(store, { uid: '8' }, o);
+  assert.equal(st2.following, false);
+  const self = await X.anchorFollowState(store, { uid: '555' }, o);
+  assert.equal(self.self, true);
+
+  const on = await X.anchorFollow(store, { uid: '7', on: true }, o);
+  assert.equal(on.following, true);
+  const post = fetchImpl.calls.filter((c) => c.url.indexOf('/fans/follow') >= 0)[0];
+  assert.equal(post.method, 'POST');
+  assert.ok(String(post.body).indexOf('toUid=7') >= 0);
+  assert.ok(String(post.body).indexOf('isFollow=true') >= 0);
+  assert.ok(String(post.body).indexOf('subBizType=1') >= 0);
+  const off = await X.anchorFollow(store, { uid: '7', on: false }, o);
+  assert.equal(off.following, false);
+
+  /* 关注自己 → invalid_anchor */
+  await assert.rejects(X.anchorFollow(store, { uid: '555', on: true }, o), (e) => e.code === 'invalid_anchor');
+
+  /* 未登录 → login_required */
+  X._internals.resetState();
+  await assert.rejects(X.anchorFollowState(memStore(), { uid: '7' }, { fetchImpl, secret: 's', now: NOW }), (e) => e.code === 'login_required');
+});
+
+test('albumComments：评论分页解析头像/评分/点赞/时间，缓存与参数校验', async () => {
+  X._internals.resetState();
+  assert.equal(X._internals.isAllowed('welfare', 'GET', '/m-revision/common/album/queryAlbumCommentsByPage'), true);
+  assert.equal(X._internals.isAllowed('welfare', 'POST', '/m-revision/common/album/queryAlbumCommentsByPage'), false);
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/m-revision/common/album/queryAlbumCommentsByPage') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 72363127, page: 1, pageSize: 2, totalCount: 3143, comments: [
+        { id: 11, uid: 5, nickname: ' 听友甲 ', smallHeader: 'storages/a.jpg', content: ' 讲得很清楚 ', albumScore: 10, likes: 23, createdAt: 1700000000000 },
+        { id: 11, nickname: '重复', content: 'x' },
+        { id: 12, uid: 6, nickname: '', smallHeader: '', content: '整体不错', albumScore: 8, likes: 0, createdAt: 1700000000 },
+        { id: 13, nickname: '空内容', content: '   ', albumScore: 10 }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r = await X.albumComments(store, { albumId: '72363127', page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(r.total, 3143);
+  assert.equal(r.totalCount, 3143);
+  assert.equal(r.hasMore, true);
+  assert.equal(r.comments.length, 2);
+  assert.equal(r.comments[0].id, '11');
+  assert.equal(r.comments[0].nickname, '听友甲');
+  assert.equal(r.comments[0].avatar, 'https://imagev2.xmcdn.com/storages/a.jpg');
+  assert.equal(r.comments[0].content, '讲得很清楚');
+  assert.equal(r.comments[0].score, 10);
+  assert.equal(r.comments[0].likes, 23);
+  assert.equal(r.comments[0].createdAt, 1700000000000);
+  assert.equal(r.comments[1].nickname, '听友');
+  assert.equal(r.comments[1].createdAt, 1700000000000);
+  assert.equal(r.avgScore, 9);
+  assert.equal(r.scoreCount, 2);
+  const q = new URL(fetchImpl.calls[0].url).searchParams;
+  assert.equal(q.get('albumId'), '72363127');
+  assert.equal(q.get('page'), '1');
+  assert.equal(q.get('pageSize'), '2');
+  assert.equal(fetchImpl.calls[0].url.indexOf('https://m.ximalaya.com/'), 0);
+  const again = await X.albumComments(store, { albumId: '72363127', page: 1, pageSize: 2 }, { fetchImpl, now: NOW });
+  assert.equal(again.comments.length, 2);
+  assert.equal(fetchImpl.calls.length, 1, '命中缓存不重复请求');
+  await assert.rejects(X.albumComments(store, { albumId: 'abc' }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_id');
+  await assert.rejects(X.albumComments(store, { albumId: '72363127', page: -1 }, { fetchImpl, now: NOW }), (e) => e.code === 'invalid_page');
+  X._internals.resetState();
+});
+
+test('album：info 缺订阅数/播放量/标签/连载状态与主播简介时由 rec/detail 补全', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 300, title: '专辑三', nickname: '主播三', coverLarge: 'https://imagev2.xmcdn.com/c3.jpg', tracks: 12, uid: 88 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: {
+        album: { albumId: 300, subscribeCount: 375000, playTimes: 420000000, isFinished: 1, tags: ['财经', ' 投资 ', ''], uid: 88, nickname: '主播三' },
+        user: { uid: 88, nickname: '主播三', ptitle: '财经频道月度优质主播', personDescribe: '长简介', isVerified: 1, followers: 123456 }
+      } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al = await X.album(store, { albumId: '300' }, { fetchImpl, now: NOW });
+  assert.equal(al.subscribeCount, 375000);
+  assert.equal(al.playCount, 420000000);
+  assert.equal(al.finished, false);
+  assert.deepEqual(al.tags, ['财经', '投资']);
+  assert.equal(al.anchor.bio, '财经频道月度优质主播');
+  assert.equal(al.anchor.intro, '长简介');
+  assert.equal(al.anchor.verified, true);
+  assert.equal(al.anchor.followers, 123456);
+
+  X._internals.resetState();
+  const fetchImpl2 = makeFetch((url) => {
+    if (url.indexOf('/mobile/v1/album/info') >= 0) {
+      return jsonRes({ ret: 0, data: { albumId: 301, title: '专辑四', nickname: '主播四', tracks: 2, playTimes: 99, isFinished: 2, tags: ['历史'], subscribeCount: 7 } });
+    }
+    if (url.indexOf('/fmobile-album/album/rec/detail/') >= 0) {
+      return jsonRes({ ret: 0, data: { album: { albumId: 301 }, detail: {} } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const al2 = await X.album(store, { albumId: '301' }, { fetchImpl: fetchImpl2, now: NOW });
+  assert.equal(al2.playCount, 99);
+  assert.equal(al2.finished, true);
+  assert.deepEqual(al2.tags, ['历史']);
+  assert.equal(al2.subscribeCount, 7);
+  X._internals.resetState();
+});
+
+test('related：兼容 anchorOtherAlbums.albums.list 嵌套结构（真实接口形态）', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/querySimilarAlbumList/') >= 0) {
+      return jsonRes({ ret: 0, data: {
+        anchorOtherAlbums: { albums: { list: [
+          { albumId: 131520607, albumTitle: '主播另一本', nickname: '主播', coverLarge: 'https://imagev2.xmcdn.com/a.jpg', tracks: 12, playCount: 34 }
+        ], totalCount: 1 }, isShowMoreButton: true }
+      } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const rel = await X.related(store, { albumId: '72363127' }, { fetchImpl, now: NOW });
+  assert.equal(rel.recommendations.length, 0);
+  assert.equal(rel.anchorAlbums.length, 1);
+  assert.equal(rel.anchorAlbums[0].id, '131520607');
+  assert.equal(rel.anchorAlbums[0].title, '主播另一本');
   X._internals.resetState();
 });

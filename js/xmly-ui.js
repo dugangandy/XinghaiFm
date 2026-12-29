@@ -43,6 +43,20 @@
     const d = new Date(ms);
     return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
   }
+  function fmtMonthDay(ts) {
+    const ms = Number(ts) > 1e12 ? Number(ts) : Number(ts) * 1000;
+    if (!ms || ms < 0) return '';
+    const d = new Date(ms);
+    return ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function fmtScoreLabel(score) {
+    const v = Number(score) || 0;
+    if (v >= 9) return '好评如潮';
+    if (v >= 8) return '口碑不错';
+    if (v >= 7) return '值得一听';
+    return '评分';
+  }
+  function fmtCompact(n) { return fmtCount(n).replace(/\s+/g, ''); }
   function plainText(s) {
     return String(s == null ? '' : s).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')
       .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').trim();
@@ -61,6 +75,21 @@
     if (FM.ui && FM.ui.renderMain) FM.ui.renderMain({ quiet: true });
     else if (FM.ui && FM.ui.route) FM.ui.route();
     if (keepScroll && refs && refs.view) refs.view.scrollTop = sc;
+  }
+  function meSearchFocused() {
+    try {
+      const ae = document.activeElement;
+      return !!(ae && ae.matches && ae.matches('[data-xa-me-input]'));
+    } catch (e) { return false; }
+  }
+  /* 我的页软刷新：搜索框聚焦时只重画页签面板，避免整页重绘导致输入丢焦点 / IME 中断 */
+  function repaintMeSoft() {
+    if (S.lastPage !== 'me') return;
+    if (!meSearchFocused()) { repaint(true); return; }
+    const refs = FM.ui && FM.ui.refs;
+    const root = refs && refs.view;
+    const panel = root && root.querySelector ? root.querySelector('[data-xa-me-panel]') : null;
+    if (panel) panel.innerHTML = mePanelHtml(S.me.tab || 'upd');
   }
   function errMsg(e) {
     const code = (e && e.code) || '';
@@ -102,13 +131,19 @@
     searchQ: '', searchKind: 'all', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false, searchSeq: 0,
     albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
     albumTracks: [], albumTotal: 0, albumHasMore: false, albumAsc: true, albumLoading: false, albumTrackErr: '', albumPage: 1, albumDescOpen: false, albumOpen: 0,
+    albumTab: 'list', albumComments: null, albumCommentsErr: '', albumCommentsLoading: false, albumCommentsHasMore: false,
+    albumCommentsPage: 1, albumCommentsTotal: 0, albumCommentsAvg: 0, albumCommentsSeq: 0,
+    anchorFollowed: null, anchorSelf: false, albumFollowBusy: false,
     related: null, relatedErr: '', relatedLoading: false,
-    me: { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: 'subs',
-      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false },
-    cloudHistory: null,
+    me: { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null,
+      updates: null, updatesLoading: false, updatesErr: '', tab: 'upd',
+      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false,
+      histQ: '', histBusy: false, likeBusy: false },
+    cloudHistory: null, cloudMore: false, cloudPage: 1,
     quota: null, quotaLoading: false, quotaErr: '', claiming: false, claimUncertain: false,
     continueAt: 0, continueLoading: false,
     multi: null,
+    anchor: null,
     dls: null,
     lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false, gt: null, gtReady: false, gtLoading: false },
     subscribed: {}
@@ -118,12 +153,15 @@
   let rankSeq = 0;
   let quotaSeq = 0;
   let catSeq = 0;
+  let updSeq = 0;
   let statusSeq = 0;
+  let likesSeq = 0;
   let avatarTriedFor = '';
   function resetXmlyData() {
     homeSeq++;
     rankSeq++;
     catSeq++;
+    likesSeq++;
     S.home = null; S.homeErr = ''; S.homeLoading = false; S.homePageId = 0; S.homeTabId = 0; S.homeExpanded = {};
     S.homeRank = null; S.homeRankLoading = false;
     S.cats = null; S.catsErr = ''; S.catsLoading = false;
@@ -134,9 +172,16 @@
     S.searchKind = 'all'; S.searchPage = 1; S.searchHasMore = false; S.searchSeq++; S.hotSeq++;
     S.hot = null; S.hotErr = ''; S.hotLoading = false;
     S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
-    S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null, tab: S.me.tab || 'subs',
-      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false };
-    S.cloudHistory = null; S.continueAt = 0; S.subscribed = {};
+    S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false;
+    S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++;
+    S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
+    S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null,
+      updates: null, updatesLoading: false, updatesErr: '', tab: S.me.tab || 'upd',
+      subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false,
+      histQ: '', histBusy: false, likeBusy: false };
+    updSeq++;
+    S.anchor = null;
+    S.cloudHistory = null; S.cloudMore = false; S.cloudPage = 1; S.continueAt = 0; S.subscribed = {};
     quotaSeq++;
     S.quota = null; S.quotaLoading = false; S.quotaErr = ''; S.claiming = false; S.claimUncertain = false;
     avatarTriedFor = '';
@@ -250,14 +295,134 @@
       if (S.status && S.status.loggedIn) {
         return X.history({ page: 1, pageSize: 20 }).then(function (r) {
           S.cloudHistory = (r && r.items) || [];
-        }, function () { if (!S.cloudHistory) S.cloudHistory = []; });
+          S.cloudMore = !!(r && r.hasMore);
+          S.cloudPage = 1;
+        }, function () { if (!S.cloudHistory) { S.cloudHistory = []; S.cloudMore = false; } });
       }
     }).then(function () {
       S.continueLoading = false; S.continueAt = Date.now();
-      if (S.lastPage === 'home' || S.lastPage === 'me') repaint(true);
+      if (S.lastPage === 'me') repaintMeSoft();
+      else if (S.lastPage === 'home') repaint(true);
     }, function () {
       S.continueLoading = false;
-      if (S.lastPage === 'home' || S.lastPage === 'me') repaint(true);
+      if (S.lastPage === 'me') repaintMeSoft();
+      else if (S.lastPage === 'home') repaint(true);
+    });
+  }
+  /* 听更新：聚合已订阅专辑的最新章节（个人数据，不缓存） */
+  function loadUpdates(force) {
+    if (!X || typeof X.updates !== 'function') return Promise.resolve(null);
+    if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
+    if (S.me.histBusy || S.me.updatesLoading) return Promise.resolve(null);
+    if (S.me.updates && !force) return Promise.resolve(S.me.updates);
+    const seq = ++updSeq;
+    S.me.updatesLoading = true; S.me.updatesErr = '';
+    return X.updates({ limit: 24 }).then(function (r) {
+      if (seq !== updSeq) return null;
+      S.me.updates = (r && r.items) || [];
+      S.me.updatesLoading = false;
+      if (S.lastPage === 'me') repaintMeSoft();
+      return S.me.updates;
+    }, function (e) {
+      if (seq !== updSeq) return null;
+      S.me.updatesLoading = false;
+      S.me.updatesErr = errMsg(e);
+      if (!S.me.updates) S.me.updates = [];
+      if (S.lastPage === 'me') repaintMeSoft();
+      return null;
+    });
+  }
+  /* 我的页刷新：重拉本地进度 + 听更新 + 订阅第 1 页 + 云端历史第 1 页 + 收藏第 1 页 */
+  function refreshHistory() {
+    if (!X || S.me.histBusy) return Promise.resolve(null);
+    S.me.histBusy = true;
+    if (S.lastPage === 'me') repaint(true);
+    const finish = function () {
+      S.me.histBusy = false; S.continueAt = Date.now();
+      if (S.lastPage === 'me') repaint(true);
+    };
+    const logged = !!(S.status && S.status.loggedIn);
+    const tasks = [X.loadProgress ? X.loadProgress() : null];
+    if (logged) {
+      const lseq = ++likesSeq;
+      tasks.push(
+        X.history({ page: 1, pageSize: 20 }).then(function (r) {
+          S.cloudHistory = (r && r.items) || [];
+          S.cloudMore = !!(r && r.hasMore);
+          S.cloudPage = 1;
+          S.me.history = S.cloudHistory; S.me.historyMore = S.cloudMore; S.me.historyPage = 1;
+        }, function (e) { toast(errMsg(e), 'warn'); }),
+        X.updates ? (function () {
+          const seq = ++updSeq;
+          S.me.updatesLoading = false;
+          return X.updates({ limit: 24 }).then(function (r) {
+            if (seq !== updSeq) return;
+            S.me.updates = (r && r.items) || [];
+            S.me.updatesErr = '';
+          }, function (e) {
+            if (seq !== updSeq) return;
+            S.me.updatesErr = errMsg(e);
+            toast('刷新失败：' + errMsg(e), 'warn');
+          });
+        })() : null,
+        X.subscriptions ? X.subscriptions({ page: 1, pageSize: 30 }).then(function (r) {
+          S.me.subs = (r && r.items) || []; S.me.subsMore = !!(r && r.hasMore); S.me.subsPage = 1;
+          (S.me.subs || []).forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
+        }, function (e) { toast(errMsg(e), 'warn'); }) : null,
+        X.likes ? X.likes({ page: 1, pageSize: 30 }).then(function (r) {
+          if (lseq !== likesSeq) return;
+          S.me.likes = (r && r.items) || []; S.me.likesMore = !!(r && r.hasMore); S.me.likesPage = 1;
+        }, function (e) { toast(errMsg(e), 'warn'); }) : null
+      );
+    }
+    return Promise.all(tasks).then(finish, finish);
+  }
+  /* 历史页加载更多：续拉云端历史下一页并与已加载记录合并去重 */
+  function loadMoreHistory() {
+    if (!X || S.me.moreLoading) return;
+    if (!(S.status && S.status.loggedIn)) return;
+    const p = (Number(S.cloudPage) || 1) + 1;
+    S.me.moreLoading = true;
+    if (S.lastPage === 'me') repaint(true);
+    X.history({ page: p, pageSize: 20 }).then(function (r) {
+      const seen = {};
+      (S.cloudHistory || []).forEach(function (x) { if (x) seen[String(x.trackId)] = true; });
+      const add = ((r && r.items) || []).filter(function (x) { return x && !seen[String(x.trackId)]; });
+      S.cloudHistory = (S.cloudHistory || []).concat(add);
+      S.cloudMore = !!(r && r.hasMore);
+      S.cloudPage = p;
+      S.me.moreLoading = false;
+      if (S.lastPage === 'me') repaint(true);
+    }, function (e) {
+      S.me.moreLoading = false;
+      toast(errMsg(e), 'warn');
+      if (S.lastPage === 'me') repaint(true);
+    });
+  }
+  /* 收藏页刷新：重拉收藏第 1 页 */
+  function refreshLikes() {
+    if (!X || S.me.likeBusy) return Promise.resolve(null);
+    if (!(S.status && S.status.loggedIn)) return Promise.resolve(null);
+    const seq = ++likesSeq;
+    S.me.likeBusy = true;
+    repaintMeSoft();
+    return X.likes({ page: 1, pageSize: 30 }).then(function (r) {
+      if (seq !== likesSeq) return null;
+      S.me.likes = (r && r.items) || [];
+      S.me.likesMore = !!(r && r.hasMore);
+      S.me.likesPage = 1;
+      S.me.loaded = true;
+      S.me.err = '';
+      S.me.likeBusy = false;
+      toast('已刷新收藏');
+      repaintMeSoft();
+      return S.me.likes;
+    }, function (e) {
+      if (seq !== likesSeq) return null;
+      S.me.likeBusy = false;
+      toast('刷新失败：' + errMsg(e), 'warn');
+      repaintMeSoft();
+      return null;
     });
   }
   function fmtQuota(sec) {
@@ -562,6 +727,9 @@
       S.albumId = id; S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false;
       S.albumTrackErr = ''; S.albumHasMore = false; S.albumTotal = 0; S.albumPage = 1;
       S.albumDescOpen = false; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumOpen = 0;
+      S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false;
+      S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++;
+      S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
       if (S.multi) S.multi = null;
     }
     if (!S.progressShown) {
@@ -574,6 +742,17 @@
         S.album = a || { id: id };
         S.albumInfoLoading = false; S.albumErr = '';
         repaint(true);
+        /* 关注态：已登录且有主播 uid 时查一下（失败忽略，按钮仍可点击切换） */
+        const an = S.album && S.album.anchor;
+        const anUid = an && an.uid ? String(an.uid) : '';
+        if (anUid && S.status && S.status.loggedIn) {
+          X.anchorFollowState(anUid).then(function (r) {
+            if (S.albumId !== id) return;
+            S.anchorSelf = !!(r && r.self);
+            S.anchorFollowed = !!(r && r.following);
+            if (S.lastPage === 'album') repaint(true);
+          }, function () {});
+        }
         /* 订阅态：已登录时看订阅列表是否包含本专辑（失败忽略） */
         if (S.status && S.status.loggedIn && !Object.keys(S.subscribed).length) {
           X.subscriptions({ page: 1, pageSize: 50 }).then(function (r) {
@@ -597,6 +776,33 @@
         S.relatedLoading = false; S.relatedErr = errMsg(e);
       });
     }
+    if (!S.albumComments && !S.albumCommentsLoading && !S.albumCommentsErr) loadAlbumComments(false);
+  }
+  function loadAlbumComments(append) {
+    if (!X || !S.albumId || S.albumCommentsLoading) return;
+    if (append && (!S.albumCommentsHasMore || (S.albumComments && S.albumComments.length >= 100))) return;
+    const seq = S.albumCommentsSeq;
+    const page = append ? S.albumCommentsPage + 1 : 1;
+    S.albumCommentsLoading = true; S.albumCommentsErr = '';
+    if (S.lastPage === 'album') repaint(true);
+    X.albumComments(S.albumId, { page: page, pageSize: 10 }).then(function (r) {
+      if (seq !== S.albumCommentsSeq) return;
+      const list = (r && r.comments) || [];
+      S.albumComments = append ? (S.albumComments || []).concat(list) : list;
+      S.albumCommentsPage = page;
+      const total = Number(r && (r.total != null ? r.total : r.totalCount)) || 0;
+      S.albumCommentsTotal = total;
+      S.albumCommentsAvg = (r && r.avgScore) || 0;
+      S.albumCommentsHasMore = !!(r && r.hasMore) && S.albumComments.length < 100;
+      S.albumCommentsLoading = false; S.albumCommentsErr = '';
+      if (S.lastPage === 'album') repaint(true);
+    }, function (e) {
+      if (seq !== S.albumCommentsSeq) return;
+      S.albumCommentsLoading = false;
+      if (append && S.albumComments) { S.albumCommentsErr = ''; toast(errMsg(e), 'warn'); }
+      else S.albumCommentsErr = errMsg(e);
+      if (S.lastPage === 'album') repaint(true);
+    });
   }
   function loadAlbumTracks(append) {
     if (!X || !S.albumId || S.albumLoading) return;
@@ -621,6 +827,7 @@
     if (S.me.loading) return;
     if (S.me.loaded && !force) return;
     S.me.loading = true; S.me.err = '';
+    const lseq = likesSeq;
     X.profile().then(function (p) {
       S.me.profile = p || {};
       /* 资料页拿到的头像/昵称同步给头部与「我的」 */
@@ -640,6 +847,7 @@
           S.me.subs.forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
         }, function (e) { if (!S.me.subs) S.me.subs = []; if (!S.me.err) S.me.err = errMsg(e); }),
         X.likes({ page: 1, pageSize: 30 }).then(function (r) {
+          if (lseq !== likesSeq) return;
           S.me.likes = (r && r.items) || []; S.me.likesMore = !!(r && r.hasMore);
         }, function (e) { if (!S.me.likes) S.me.likes = []; if (!S.me.err) S.me.err = errMsg(e); }),
         X.history({ page: 1, pageSize: 20 }).then(function (r) {
@@ -648,7 +856,7 @@
       ]);
     }).then(function () {
       S.me.loading = false; S.me.loaded = true;
-      if (S.lastPage === 'me') repaint(true);
+      if (S.lastPage === 'me') repaintMeSoft();
     });
   }
   function loadMeMore(kind) {
@@ -665,7 +873,9 @@
       });
     } else if (kind === 'likes') {
       const p = S.me.likesPage + 1;
+      const lseq = likesSeq;
       fn = X.likes({ page: p, pageSize: 30 }).then(function (r) {
+        if (lseq !== likesSeq) return;
         S.me.likes = (S.me.likes || []).concat((r && r.items) || []);
         S.me.likesPage = p; S.me.likesMore = !!(r && r.hasMore);
       });
@@ -696,7 +906,7 @@
     P.setQueue(list, i, { autoplay: true });
     syncPlaying();
     if (isPhone() && FM.ui.openSheet) { try { FM.ui.openSheet(); } catch (e) {} }
-    setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'me') repaint(true); }, 600);
+    setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'me' || S.lastPage === 'anchor') repaint(true); }, 600);
   }
   function openTrackMenu(t, list, fallbackAlbumId) {
     if (!t) return;
@@ -764,6 +974,7 @@
      返回 true 表示这一下被浮层消化了；没有浮层返回 false，交给 ui.js 继续做页面返回 */
   function closeTopLayer() {
     if (S.multi) { S.multi = null; repaint(true); return true; }
+    if (document.getElementById('xaPopRoot')) { removeEl('xaPopRoot'); return true; }
     const order = ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot'];
     for (let i = 0; i < order.length; i++) {
       const el = document.getElementById(order[i]);
@@ -775,7 +986,7 @@
     return false;
   }
   function closeLayers() {
-    ['xaLoginRoot', 'xaConfirmRoot', 'xaSheetRoot', 'xaDrawerRoot'].forEach(function (id) {
+    ['xaLoginRoot', 'xaConfirmRoot', 'xaSheetRoot', 'xaDrawerRoot', 'xaPopRoot'].forEach(function (id) {
       const el = document.getElementById(id);
       if (el && el.parentNode) el.parentNode.removeChild(el);
     });
@@ -788,8 +999,10 @@
   function removeEl(id) {
     const el = document.getElementById(id);
     if (el && el.parentNode) el.parentNode.removeChild(el);
-    if (id === 'xaLoginRoot') destroyGeetest();
-    if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
+    if (id === 'xaLoginRoot') {
+      destroyGeetest();
+      if (S.login.ticker) { clearInterval(S.login.ticker); S.login.ticker = 0; }
+    }
   }
   function toast(msg, type) {
     if (FM.ui && FM.ui.toast) FM.ui.toast(msg, type);
@@ -839,6 +1052,78 @@
       const it = (items || [])[Number(v)];
       if (it && it.onClick) { try { it.onClick(); } catch (err) { toast((err && err.message) || '操作失败', 'warn'); } }
     });
+  }
+
+  /* 行内「更多」悬浮菜单：右侧纯文字卡片，点空白处收起（挂在 .xa-view 内，跟随主题令牌） */
+  function openPopMenu(anchor, items) {
+    removeEl('xaPopRoot');
+    if (!anchor || !items || !items.length) return;
+    const viewEl = anchor.closest('.xa-view') || document.body;
+    const root = document.createElement('div');
+    root.id = 'xaPopRoot';
+    root.className = 'xa-pop-mask';
+    root.innerHTML = '<div class="xa-pop-menu" role="menu" aria-label="更多操作">' + items.map(function (it, i) {
+      return '<button type="button" role="menuitem" data-xa-pop="' + i + '"' + (it.disabled ? ' class="is-off" aria-disabled="true"' : '') + '>' + esc(it.label) + '</button>';
+    }).join('') + '</div>';
+    viewEl.appendChild(root);
+    const menu = root.querySelector('.xa-pop-menu');
+    const row = anchor.closest('.xa-lrow, .xa-hitem, .xa-uprow') || anchor;
+    const vr = viewEl.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const w = 156;
+    const h = items.length * 44 + 8;
+    const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+    const minW = Math.min(vr.width || vw, vw);
+    let left = minW - w - 8;
+    if (left < 8) left = 8;
+    let top = rr.top - vr.top + 48;
+    if (rr.top + 48 + h > vh - 8 && rr.top - h > 8) top = rr.top - vr.top - h + 8;
+    if (top < 8) top = 8;
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+    root.addEventListener('click', function (e) {
+      const b = e.target.closest('[data-xa-pop]');
+      if (!b || !root.contains(b)) { removeEl('xaPopRoot'); return; }
+      if (b.classList.contains('is-off')) return;
+      const it = items[Number(b.getAttribute('data-xa-pop'))];
+      removeEl('xaPopRoot');
+      if (it && it.onClick) { try { it.onClick(); } catch (err) { toast((err && err.message) || '操作失败', 'warn'); } }
+    });
+    root.addEventListener('contextmenu', function (e) { e.preventDefault(); removeEl('xaPopRoot'); });
+    return root;
+  }
+  function toggleLikeTrack(t, tid, albumId, on, source) {
+    if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享收藏'); return; }
+    X.like(tid, albumId, on).then(function () {
+      if (on) {
+        toast('已收藏');
+      } else {
+        if (source === 'likes' && Array.isArray(S.me.likes)) {
+          S.me.likes = S.me.likes.filter(function (x) { return normId(x.trackId) !== tid; });
+        }
+        toast('已取消收藏');
+      }
+      S.me.loaded = false;
+      repaint(true);
+    }, function (e) { toast(errMsg(e), 'warn'); });
+  }
+  /* 收藏 / 历史行尾菜单：播放 / 加入播放队列 / 下一集播放 / 下载 / 查看专辑 / 取消收藏（或收藏） */
+  function openTrackPopMenu(anchor, t, list, fallbackAlbumId, source) {
+    if (!t) return;
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const arr = Array.isArray(list) && list.length ? list : [t];
+    let idx = arr.findIndex(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; });
+    if (idx < 0) idx = 0;
+    const albumId = normId(t.albumId || fallbackAlbumId || '');
+    const liked = source === 'likes' || (Array.isArray(S.me.likes) && S.me.likes.some(function (x) { return normId(x.trackId) === tid; }));
+    openPopMenu(anchor, [
+      { label: '播放', onClick: function () { playItems(arr, idx); } },
+      { label: '加入播放队列', onClick: function () { P.addToQueue([X.buildTrack(t)]); toast('已加入播放队列'); } },
+      { label: '下一集播放', onClick: function () { P.playNext([X.buildTrack(t)]); toast('已设为下一集播放'); } },
+      { label: '下载', onClick: function () { downloadTracks([t]); } },
+      { label: '查看专辑', disabled: !albumId, onClick: function () { if (!albumId) return; hashTo('#/audiobook/online/album/' + encodeURIComponent(albumId)); } },
+      { label: liked ? '取消收藏' : '收藏', onClick: function () { toggleLikeTrack(t, tid, albumId, !liked, source); } }
+    ]);
   }
 
   /* ── 登录弹窗（短信 + 极验 v4，兜底导入凭据） ── */
@@ -1330,6 +1615,118 @@
       '<span class="xa-pbtn sm" aria-hidden="true">' + icon('play') + '</span></button>';
   }
 
+  /* ── 收听历史（我的-历史）：按自然日分组 + 本地搜索过滤 ── */
+  function historyDayStart(d) {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+  function historyDayLabel(ms) {
+    if (!ms) return '更早';
+    const d = new Date(ms), now = new Date();
+    const diff = Math.round((historyDayStart(now) - historyDayStart(d)) / 86400000);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '昨天';
+    return (d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+  function historyGroups(items, timeKey) {
+    const field = timeKey || 'updatedAt';
+    const out = [], map = {};
+    (items || []).forEach(function (it) {
+      const ms = Number(it[field]) || 0;
+      let key = 'older';
+      if (ms) {
+        const d = new Date(ms);
+        key = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+      }
+      let g = map[key];
+      if (!g) { g = { key: key, label: historyDayLabel(ms), items: [] }; map[key] = g; out.push(g); }
+      g.items.push(it);
+    });
+    return out;
+  }
+  function historyFiltered() {
+    const all = continueItems();
+    const q = String(S.me.histQ || '').trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(function (it) {
+      return [it.title, it.albumTitle, it.artist].join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function historyItemHtml(it) {
+    const dur = Number(it.duration) || 0;
+    let pos = Number(it.position) || 0;
+    if (pos < 0) pos = 0;
+    if (it.done && dur > 0) pos = dur;
+    if (dur > 0 && pos > dur) pos = dur;
+    const pct = dur > 0 ? Math.max(0, Math.min(100, Math.round(pos * 100 / dur))) : 0;
+    const sub = it.albumTitle || it.artist || '';
+    const prog = dur > 0 ? ('已听 ' + fmtDur(pos) + ' / ' + fmtDur(dur))
+      : (pos > 0 ? '已听 ' + fmtDur(pos) : (it.done ? '已听完' : ''));
+    return '<div class="xa-hitem" data-xa-tid="' + esc(it.trackId) + '">' +
+      '<button type="button" class="xa-hmain" data-xa="play-history" data-tid="' + esc(it.trackId) + '">' +
+        coverHtml(it, 's56', { title: it.title }) +
+        '<span class="xa-hinfo">' +
+          '<span class="xa-ht">' + esc(it.title || '未命名') + '</span>' +
+          (sub ? '<span class="xa-hs">' + esc(sub) + '</span>' : '') +
+          (prog ? '<span class="xa-hp">' + esc(prog) + '</span>' : '') +
+          (dur > 0 ? '<span class="xa-hbar"><i style="width:' + pct + '%"></i></span>' : '') +
+        '</span>' +
+      '</button>' +
+      '<button type="button" class="xa-hmore" data-xa="hist-menu" data-tid="' + esc(it.trackId) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>' +
+    '</div>';
+  }
+  function historyListHtml() {
+    const q = String(S.me.histQ || '').trim();
+    const items = historyFiltered();
+    if (!items.length) {
+      if (S.me.loading || !S.me.loaded || S.continueLoading) return loadingHtml('正在加载收听记录…');
+      if (q) return emptyHtml('search', '没有找到相关记录', '换个关键词试试，支持按标题与专辑名搜索。');
+      return emptyHtml('clock', '还没有收听记录', '播放过的章节会出现在这里（本地与云端合并）。');
+    }
+    let html = historyGroups(items).map(function (g) {
+      return '<section class="xa-hgroup"><h3 class="xa-hgh">' + esc(g.label) + '</h3>' +
+        g.items.map(historyItemHtml).join('') + '</section>';
+    }).join('');
+    if (!q && S.cloudMore) html += moreBtnHtml('me-more-history', S.cloudMore, S.me.moreLoading);
+    return html;
+  }
+
+  /* ── 收藏（我的-收藏）：本地搜索过滤 + 三行信息行 + 悬浮更多菜单 ── */
+  function likesFiltered() {
+    const all = Array.isArray(S.me.likes) ? S.me.likes : [];
+    const q = String(S.me.histQ || '').trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(function (t) {
+      return [t.title, t.albumTitle, t.artist].join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function likesRowHtml(t) {
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const dur = Number(t.duration) || 0;
+    return '<div class="xa-lrow" data-xa-tid="' + esc(tid) + '">' +
+      '<button type="button" class="xa-lmain" data-xa="play-track" data-id="' + esc(tid) + '" data-album="' + esc(t.albumId || '') + '">' +
+        coverHtml(t, 's56', { title: t.title || '' }) +
+        '<span class="xa-linfo">' +
+          '<span class="xa-lt">' + esc(t.title || '未命名') + '</span>' +
+          (t.artist ? '<span class="xa-ls">' + esc(t.artist) + '</span>' : '') +
+          (dur > 0 ? '<span class="xa-lm">' + esc(fmtDur(dur)) + '</span>' : '') +
+        '</span>' +
+      '</button>' +
+      '<button type="button" class="xa-lmore" data-xa="like-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>' +
+    '</div>';
+  }
+  function likesListHtml() {
+    const q = String(S.me.histQ || '').trim();
+    const items = likesFiltered();
+    if (!items.length) {
+      if (S.me.loading || !S.me.loaded) return loadingHtml('正在加载收藏…');
+      if (q) return emptyHtml('search', '没有找到相关收藏', '换个关键词试试，支持按标题、专辑与主播搜索。');
+      return emptyHtml('heart', '还没有收藏的声音', '播放时点更多可以收藏喜欢的声音（需登录）。');
+    }
+    let html = '<div class="xa-llist">' + items.map(likesRowHtml).join('') + '</div>';
+    if (!q) html += moreBtnHtml('me-more-likes', S.me.likesMore, S.me.moreLoading);
+    return html;
+  }
+
   /* 首页频道 pageTab 二级页签（参考 XMPlus：频道页有多个子页签时显示） */
   function homeTabsHtml(tabs, activeId) {
     if (!Array.isArray(tabs) || tabs.length < 2) return '';
@@ -1544,7 +1941,7 @@
       u.tracksCount ? u.tracksCount + ' 声音' : '',
       u.followersCount ? fmtCount(u.followersCount) + ' 粉丝' : ''
     ].filter(Boolean).join(' · ');
-    return '<button type="button" class="xa-sanchor" data-xa="search-word" data-q="' + esc(u.nickname || '') + '">' +
+    return '<button type="button" class="xa-sanchor" data-xa="anchor" data-id="' + esc(u.uid || '') + '">' +
       coverHtml(u, 's48 round', { title: u.nickname || '主播', cover: u.avatar || '' }) +
       '<span class="xa-sanchor-info">' +
         '<span class="xa-sanchor-name"><b>' + esc(u.nickname || '主播') + '</b>' +
@@ -1628,91 +2025,197 @@
 
   /* ── 专辑详情 ── */
   function viewAlbum(sub, id) {
-    const head = subHead('专辑详情', '<button type="button" class="xa-ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>');
-    if (S.albumErr && !S.album) return head + errStateHtml(S.albumErr, 'retry-album');
-    if (!S.album) return head + loadingHtml('正在加载专辑…');
     const a = S.album;
-    const logged = !!(S.status && S.status.loggedIn);
+    const menuBtn = '<button type="button" class="xa-ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>';
+    if (S.albumErr && !a) return subHead('专辑详情', menuBtn) + errStateHtml(S.albumErr, 'retry-album');
+    if (!a) return subHead('专辑详情', menuBtn) + loadingHtml('正在加载专辑…');
+    const head = subHead(a.title || '专辑详情', menuBtn);
     const subscribed = !!S.subscribed[String(a.id || id)];
     const desc = plainText(a.intro || a.richIntro || '');
-    const tags = (a.tags || []).slice(0, 4);
+    const anchor = (a.anchor && typeof a.anchor === 'object') ? a.anchor : null;
+    const anchorUid = anchorIdOf((anchor && anchor.uid) || a.uid);
+    const anchorName = (anchor && anchor.nickname) || a.artist || '';
+    const anchorBio = anchor ? String(anchor.bio || anchor.intro || '').trim() : '';
+    const anchorAva = anchor && anchor.avatar ? String(anchor.avatar) : '';
+    const followed = S.anchorFollowed != null ? !!S.anchorFollowed : !!(anchor && anchor.followed);
+    const showFollow = !!anchorUid && !S.anchorSelf;
+    const total = Number(a.total || S.albumTotal || S.albumTracks.length) || 0;
+
+    const anchorNameHtml = anchorUid
+      ? '<button type="button" class="xa-anchor-name" data-xa="anchor" data-id="' + esc(anchorUid) + '">' + esc(anchorName || '喜马拉雅主播') + '</button>'
+      : '<span class="xa-anchor-n">' + esc(anchorName || '喜马拉雅主播') + '</span>';
+    const avaHtml = anchorUid || anchorAva
+      ? '<span class="xa-anchor-ava">' +
+          (anchorAva
+            ? '<img loading="lazy" decoding="async" src="' + esc(anchorAva) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '">'
+            : esc((anchorName || '主').slice(0, 1))) +
+        '</span>'
+      : '';
+    const followBtn = showFollow
+      ? '<button type="button" class="xa-follow' + (followed ? ' on' : '') + '" data-xa="album-anchor-follow" data-on="' + (followed ? '0' : '1') + '"' + (S.albumFollowBusy ? ' disabled' : '') + '>' +
+          icon(followed ? 'check' : 'plus') + '<span>' + (followed ? '已关注' : '关注') + '</span></button>'
+      : '';
+    const tags = (a.tags || []).slice(0, 3);
+    const tagsHtml = '<div class="xa-atags">' +
+      tags.map(function (t) { return '<span class="xa-tag">' + esc(t) + '</span>'; }).join('') +
+      (a.isPaid ? '<span class="xa-tag accent">付费内容</span>' : '<span class="xa-tag accent">免费内容</span>') +
+      (subscribed ? '<span class="xa-tag">已订阅</span>' : '') +
+    '</div>';
+    const introHtml = desc
+      ? '<div class="xa-intro' + (S.albumDescOpen ? ' open' : '') + '">' +
+          '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">简介：' + esc(desc) + '</div>' +
+          (desc.length > 60
+            ? '<button type="button" class="xa-intro-more" data-xa="album-desc">' + icon(S.albumDescOpen ? 'up' : 'menu') + (S.albumDescOpen ? '收起' : '查看完整简介') + '</button>'
+            : '') +
+        '</div>'
+      : '';
+    const dacts = '<div class="xa-dactions">' +
+      '<button type="button" class="xa-dbtn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+      '<button type="button" class="xa-dbtn sub' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
+      '<button type="button" class="xa-dbtn sec" data-xa="album-download-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '下载</button>' +
+      '<button type="button" class="xa-dbtn sec' + (S.multi ? ' on' : '') + '" data-xa="album-multi">' + icon('list') + '多选</button>' +
+      '<button type="button" class="xa-dbtn ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>' +
+    '</div>';
+    const crumb = '<div class="xa-crumb"><button type="button" data-xa="back">有声书</button><span>/</span><b>专辑详情</b></div>';
     const hero =
-      '<div class="xa-crumb"><button type="button" data-xa="back">有声书</button><span>/</span><b>专辑详情</b></div>' +
-      '<div class="xa-ahero">' + coverHtml(a, 'd184', { title: a.title || '' }) +
-        '<div class="xa-ainfo">' +
-          '<div class="xa-ahead">' +
-            '<div class="xa-atitle">' + esc(a.title || '未命名专辑') + '</div>' +
-            '<div class="xa-asub">' + esc([a.artist ? '主播 ' + a.artist : '', a.finished ? '已完结' : ''].filter(Boolean).join(' · ') || '喜马拉雅有声书') + '</div>' +
-            '<div class="xa-astat">' + esc([(a.total || S.albumTotal || 0) + ' 集', a.playCount ? fmtCount(a.playCount) + ' 次播放' : '', a.score ? '评分 ' + a.score : ''].filter(Boolean).join(' · ')) + '</div>' +
-          '</div>' +
-          '<div class="xa-abody">' +
-            '<div class="xa-atags">' + tags.map(function (t) { return '<span class="xa-tag">' + esc(t) + '</span>'; }).join('') +
-              (a.isPaid ? '<span class="xa-tag">付费内容</span>' : '<span class="xa-tag accent">免费内容</span>') +
-              (subscribed ? '<span class="xa-tag ok">已订阅</span>' : '') + '</div>' +
-            (desc
-              ? '<div class="xa-adesc-wrap' + (S.albumDescOpen ? ' open' : '') + '">' +
-                  '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">' + esc(desc) + '</div>' +
-                  (desc.length > 60
-                    ? '<button type="button" class="xa-expand" data-xa="album-desc">' + (S.albumDescOpen ? '收起' : '展开') + '</button>'
-                    : '') +
-                '</div>'
-              : '') +
-            '<div class="xa-aacts">' +
-              '<button type="button" class="xa-btn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
-              '<button type="button" class="xa-btn sec' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + (subscribed ? '已订阅' : '订阅') + '</button>' +
-              '<button type="button" class="xa-btn icon" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
-              '<button type="button" class="xa-btn icon' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
-            '</div>' +
-          '</div>' +
+      '<div class="xa-ahero">' + coverHtml(a, 'a112', { title: a.title || '' }) +
+        '<div class="xa-ahead">' +
+          '<div class="xa-atitle">' + esc(a.title || '未命名专辑') + '</div>' +
+          '<div class="xa-anchor">' + avaHtml + anchorNameHtml + followBtn + '</div>' +
+          (anchorBio ? '<div class="xa-anchor-b">' + esc(anchorBio) + '</div>' : '') +
         '</div>' +
       '</div>';
-    const ascLabel = S.albumAsc ? '正序' : '倒序';
-    const colHead = '<div class="xa-col-h"><b>章节 ' + fmtCount(a.total || S.albumTotal || S.albumTracks.length) + '</b>' +
-      '<button type="button" class="xa-more" style="margin-left:auto" data-xa="album-asc">' + ascLabel + icon('down') + '</button></div>';
-    let tracksHtml;
-    if (!S.albumTracks.length && S.albumLoading) tracksHtml = loadingHtml('正在加载章节…');
-    else if (S.albumTrackErr && !S.albumTracks.length) tracksHtml = errStateHtml(S.albumTrackErr, 'retry-tracks');
-    else if (!S.albumTracks.length) tracksHtml = emptyHtml('list', '暂无章节', '这张专辑暂时没有可播放的声音。');
-    else {
-      const cur = P.current;
-      const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
-      tracksHtml = S.albumTracks.map(function (t, i) {
-        const tid = normId(t.trackId != null ? t.trackId : t.id);
-        const on = curTid && curTid === tid;
-        const idxNo = S.albumAsc ? (i + 1) : Math.max(1, (Number(S.albumTotal) || S.albumTracks.length) - i);
-        const p = (X.progressOf && X.progressOf(tid)) || null;
-        const pct = (p && p.d > 0 && p.p > 0) ? Math.min(100, Math.round(p.p * 100 / p.d)) : 0;
-        const done = !!(p && p.done);
-        const subBits = [fmtDur(t.duration), t.isPaid ? '付费' : '免费'];
-        if (done) subBits.push('已听完'); else if (pct > 0) subBits.push('已听 ' + pct + '%');
-        if (S.multi && S.multi.picked[tid]) subBits.push('已选');
-        const multiOn = !!(S.multi && S.multi.picked[tid]);
-        return '<div class="xa-ch' + (on ? ' on' : '') + '" data-xa-tid="' + esc(tid) + '" data-xa-idx="' + idxNo + '" data-xa="album-track" data-id="' + esc(tid) + '">' +
-          (S.multi
-            ? '<span class="xa-ch-multi' + (multiOn ? ' on' : '') + '">' + icon('check') + '</span>'
-            : '<span class="xa-ch-idx">' + (on ? '<span class="xa-eqbars"><i></i><i></i><i></i></span>' : idxNo) + '</span>') +
-          '<span class="xa-ch-info"><span class="xa-ch-t">' + esc(t.title || ('第 ' + idxNo + ' 集')) + '</span>' +
-            '<span class="xa-ch-s">' + esc(subBits.join(' · ')) + '</span></span>' +
-          '<span class="xa-ch-r">' +
-            (done ? '<span class="ok" title="已听完">' + icon('check') + '</span>' : '') +
-            (S.multi ? '' : '<button type="button" class="xa-iconbtn" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>') +
-          '</span>' +
+    const details = '<div class="xa-aintro">' + tagsHtml + introHtml + dacts + '</div>';
+
+    const score = Number(a.score) > 0 ? Number(a.score) : (S.albumCommentsAvg || 0);
+    const scoreText = score > 0 ? (Math.round(score * 10) / 10 + '').replace(/\.0$/, '') : '暂无';
+    const scoreSub = score > 0 ? fmtScoreLabel(score) : '评分';
+    const statsHtml = '<div class="xa-astats">' +
+      '<div class="xa-astat"><b>' + esc(scoreText) + '</b><span>' + esc(scoreSub) + '</span></div>' +
+      '<div class="xa-astat"><b>' + esc(a.subscribeCount ? fmtCompact(a.subscribeCount) : '0') + '</b><span>订阅</span></div>' +
+      '<div class="xa-astat"><b>' + esc(a.playCount ? fmtCompact(a.playCount) : '0') + '</b><span>播放量</span></div>' +
+      '<div class="xa-astat"><b>' + esc(fmtCompact(total) + '集') + '</b><span>' + esc(a.finished ? '已完结' : '连载中') + '</span></div>' +
+    '</div>';
+
+    const tab = S.albumTab || 'list';
+    const tabsHtml = '<div class="xa-atabs" role="tablist">' +
+      '<button type="button" role="tab" class="' + (tab === 'list' ? 'on' : '') + '" data-xa="album-tab" data-id="list">节目列表</button>' +
+      '<button type="button" role="tab" class="' + (tab === 'similar' ? 'on' : '') + '" data-xa="album-tab" data-id="similar">找相似</button>' +
+      '<button type="button" role="tab" class="' + (tab === 'comments' ? 'on' : '') + '" data-xa="album-tab" data-id="comments">评价' +
+        (S.albumCommentsTotal ? '<span class="xa-atab-c">' + esc(fmtCompact(S.albumCommentsTotal)) + '</span>' : '') +
+      '</button>' +
+    '</div>';
+
+    let panelHtml = '';
+    if (tab === 'similar') {
+      const rel = S.related;
+      if (!rel && S.relatedErr) panelHtml = errStateHtml(S.relatedErr, 'retry-related');
+      else if (!rel) panelHtml = loadingHtml('正在加载相似专辑…');
+      else {
+        const recs = rel.recommendations || [];
+        const others = rel.anchorAlbums || [];
+        if (!recs.length && !others.length) panelHtml = emptyHtml('headphones', '暂无相似专辑', '暂时没有找到相关内容。');
+        else {
+          panelHtml = '<div class="xa-simlist">' +
+            (recs.length ? '<div class="xa-sech"><b class="xa-h">收听本专辑的人也在听</b></div><div class="xa-list">' +
+              recs.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
+            (others.length ? '<div class="xa-sech' + (recs.length ? ' xa-simsub' : '') + '"><b class="xa-h">主播其他专辑</b></div><div class="xa-list">' +
+              others.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
+          '</div>';
+        }
+      }
+    } else if (tab === 'comments') {
+      const list = S.albumComments;
+      if (!list && S.albumCommentsErr) panelHtml = errStateHtml(S.albumCommentsErr, 'retry-comments');
+      else if (!list) panelHtml = loadingHtml('正在加载评价…');
+      else if (!list.length) panelHtml = emptyHtml('star', '暂无评价', '这张专辑还没有用户评价。');
+      else {
+        const avgVal = Number(S.albumCommentsAvg) || 0;
+        const avgText = avgVal > 0 ? (Math.round(avgVal * 10) / 10 + '').replace(/\.0$/, '') : '';
+        const sumHtml = '<div class="xa-cm-sum">' +
+          (avgText ? '<b>' + esc(avgText) + '</b><span>分</span>' : '') +
+          '<span class="xa-cm-total">共 ' + esc(fmtCompact(S.albumCommentsTotal || list.length)) + ' 条评价</span>' +
         '</div>';
-      }).join('') +
-      (S.albumHasMore
-        ? '<button type="button" class="xa-btn sec" data-xa="album-more" style="width:100%;margin-top:12px"' + (S.albumLoading ? ' disabled' : '') + '>' + (S.albumLoading ? '加载中…' : '加载更多章节') + '</button>'
-        : '');
-    }
-    let relHtml = '';
-    const rel = S.related;
-    if (rel && ((rel.recommendations && rel.recommendations.length) || (rel.anchorAlbums && rel.anchorAlbums.length))) {
-      const recs = (rel.recommendations || []).slice(0, 4);
-      const anchor = (rel.anchorAlbums || []).slice(0, 4);
-      relHtml = '<div class="xa-sidebox">' +
-        (recs.length ? '<div class="xa-sech"><b class="xa-h">相关推荐</b></div><div class="xa-list">' + recs.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
-        (anchor.length ? '<div class="xa-sech" style="margin-top:12px"><b class="xa-h">主播其他专辑</b></div><div class="xa-list">' + anchor.map(function (x) { return albumRowHtml(x); }).join('') + '</div>' : '') +
+        const rows = list.map(function (c) {
+          const ava = c.avatar
+            ? '<img loading="lazy" decoding="async" src="' + esc(c.avatar) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '">'
+            : esc(String(c.nickname || '听').slice(0, 1));
+          const scoreTxt = Number(c.score) > 0 ? (Math.round(Number(c.score) * 10) / 10 + '').replace(/\.0$/, '') : '';
+          return '<div class="xa-cm">' +
+            '<div class="xa-cm-top">' +
+              '<span class="xa-cm-ava">' + ava + '</span>' +
+              '<span class="xa-cm-n">' + esc(c.nickname || '听友') + '</span>' +
+              (scoreTxt ? '<span class="xa-cm-score">' + icon('star-fill') + esc(scoreTxt) + '</span>' : '') +
+              (c.createdAt ? '<span class="xa-cm-d">' + esc(fmtDate(c.createdAt > 1e12 ? c.createdAt / 1000 : c.createdAt)) + '</span>' : '') +
+            '</div>' +
+            '<div class="xa-cm-c">' + esc(c.content || '') + '</div>' +
+            (Number(c.likes) > 0 ? '<div class="xa-cm-f">' + icon('heart') + '<span>' + esc(fmtCompact(c.likes)) + '</span></div>' : '') +
+          '</div>';
+        }).join('');
+        const more = S.albumCommentsHasMore
+          ? '<button type="button" class="xa-btn sec xa-cm-more" data-xa="album-comments-more"' + (S.albumCommentsLoading ? ' disabled' : '') + '>' +
+              (S.albumCommentsLoading ? '加载中…' : '加载更多评价') + '</button>'
+          : '';
+        panelHtml = '<div class="xa-cmpanel">' + sumHtml + '<div class="xa-cmlist">' + rows + '</div>' + more + '</div>';
+      }
+    } else {
+      const ascLabel = S.albumAsc ? '从旧到新' : '从新到旧';
+      const toolsHtml = '<div class="xa-atools">' +
+        '<button type="button" class="xa-cnt-ico" data-xa="album-asc" aria-label="切换排序">' + icon('sort') + '<span>' + ascLabel + '</span></button>' +
+        '<span class="xa-r">' +
+          '<button type="button" class="xa-iconbtn xa-tool-m" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
+          '<button type="button" class="xa-iconbtn xa-tool-m' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
+          '<span class="xa-total">共 ' + esc(fmtCompact(total)) + ' 集</span>' +
+        '</span>' +
       '</div>';
+      let tracksHtml;
+      if (!S.albumTracks.length && S.albumLoading) tracksHtml = loadingHtml('正在加载章节…');
+      else if (S.albumTrackErr && !S.albumTracks.length) tracksHtml = errStateHtml(S.albumTrackErr, 'retry-tracks');
+      else if (!S.albumTracks.length) tracksHtml = emptyHtml('list', '暂无章节', '这张专辑暂时没有可播放的声音。');
+      else {
+        const cur = P.current;
+        const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
+        tracksHtml = S.albumTracks.map(function (t, i) {
+          const tid = normId(t.trackId != null ? t.trackId : t.id);
+          const on = curTid && curTid === tid;
+          const idxNo = S.albumAsc ? (i + 1) : Math.max(1, (Number(S.albumTotal) || S.albumTracks.length) - i);
+          const p = (X.progressOf && X.progressOf(tid)) || null;
+          const pct = (p && p.d > 0 && p.p > 0) ? Math.min(100, Math.round(p.p * 100 / p.d)) : 0;
+          const done = !!(p && p.done);
+          const date = fmtMonthDay(t.createdAt);
+          const multiOn = !!(S.multi && S.multi.picked[tid]);
+          const sep = '<span class="dot">·</span>';
+          const subBits = [];
+          if (t.duration) subBits.push('<span>' + fmtDur(t.duration) + '</span>');
+          if (date) subBits.push('<span>' + esc(date) + '</span>');
+          if (t.playCount) subBits.push('<span class="xa-ch-play">' + icon('play') + esc(fmtCompact(t.playCount)) + '</span>');
+          subBits.push('<span>' + (t.isPaid ? '付费' : '免费') + '</span>');
+          if (done) subBits.push('<span class="xa-ch-prog">已听完</span>');
+          else if (pct > 0) subBits.push('<span class="xa-ch-prog">已听 ' + pct + '%</span>');
+          return '<div class="xa-ch' + (on ? ' on' : '') + '" data-xa-tid="' + esc(tid) + '" data-xa-idx="' + idxNo + '" data-xa="album-track" data-id="' + esc(tid) + '">' +
+            (S.multi
+              ? '<span class="xa-ch-multi' + (multiOn ? ' on' : '') + '">' + icon('check') + '</span>'
+              : '<span class="xa-ch-idx">' + (on ? '<span class="xa-eqbars"><i></i><i></i><i></i></span>' : idxNo) + '</span>') +
+            '<span class="xa-ch-info"><span class="xa-ch-t">' + esc(t.title || ('第 ' + idxNo + ' 集')) + '</span>' +
+              '<span class="xa-ch-s">' + subBits.join(sep) + '</span></span>' +
+            '<span class="xa-ch-r">' +
+              (done ? '<span class="ok" title="已听完">' + icon('check') + '</span>' : '') +
+              (S.multi ? '' : '<button type="button" class="xa-iconbtn" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>') +
+            '</span>' +
+          '</div>';
+        }).join('') +
+        (S.albumHasMore
+          ? '<button type="button" class="xa-btn sec" data-xa="album-more" style="width:100%;margin-top:12px"' + (S.albumLoading ? ' disabled' : '') + '>' + (S.albumLoading ? '加载中…' : '加载更多章节') + '</button>'
+          : '');
+      }
+      panelHtml = toolsHtml + tracksHtml;
     }
+
+    const actbar = '<div class="xa-actbar">' +
+      '<button type="button" class="xa-subbtn' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
+      '<button type="button" class="xa-playbtn" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+    '</div>';
+
     let multiHtml = '';
     if (S.multi) {
       const all = S.albumTracks.map(function (t) { return normId(t.trackId != null ? t.trackId : t.id); });
@@ -1729,8 +2232,495 @@
           '<button type="button" class="xa-btn pri" data-xa="multi-close">完成</button>' +
         '</div></div></div>';
     }
-    return head + hero +
-      '<div class="xa-dcols"><div>' + colHead + tracksHtml + '</div>' + relHtml + '</div>' + multiHtml;
+    return head + '<div class="xa-album">' + crumb + hero + statsHtml + details + tabsHtml + '<div class="xa-panel">' + panelHtml + '</div></div>' + actbar + multiHtml;
+  }
+
+  /* ── 我的：统一搜索词（四个页签共用）+ 听更新 / 订阅 / 历史 / 收藏面板 ── */
+  function meMatchText(parts) {
+    const q = String(S.me.histQ || '').trim().toLowerCase();
+    if (!q) return true;
+    return parts.filter(Boolean).join(' ').toLowerCase().indexOf(q) >= 0;
+  }
+  function subsFiltered() {
+    const all = Array.isArray(S.me.subs) ? S.me.subs : [];
+    return all.filter(function (it) {
+      const al = (it && it.album) || {};
+      return meMatchText([al.title, al.artist, it && it.latestTitle]);
+    });
+  }
+  function subsStripHtml() {
+    const all = subsFiltered().filter(function (it) { return it && it.album && it.album.id; });
+    if (!all.length) return '';
+    return '<div class="xa-strip" aria-label="订阅专辑">' + all.slice(0, 15).map(function (it) {
+      const al = it.album;
+      const n = Number(it.unreadCount) || 0;
+      return '<button type="button" class="xa-salb" data-xa="album" data-id="' + esc(al.id) + '" aria-label="' + esc(al.title || '') + '">' +
+        '<span class="xa-scov">' + coverHtml(al, '', { title: al.title || '' }) +
+          (n > 0 ? '<em class="xa-badge">' + esc(n > 99 ? '99+' : String(n)) + '</em>' : '') +
+        '</span>' +
+        '<span class="xa-name">' + esc(al.title || '') + '</span>' +
+      '</button>';
+    }).join('') + '</div>';
+  }
+  function updatesFiltered() {
+    const all = Array.isArray(S.me.updates) ? S.me.updates : [];
+    return all.filter(function (it) {
+      return meMatchText([it.title, it.albumTitle, it.artist]);
+    });
+  }
+  function updItemHtml(it) {
+    const tid = normId(it.trackId || it.id);
+    const dur = Number(it.duration) || 0;
+    const sub = [it.albumTitle, it.artist].filter(Boolean).join(' · ');
+    return '<div class="xa-uprow" data-xa-tid="' + esc(tid) + '">' +
+      '<button type="button" class="xa-upmain" data-xa="play-update" data-tid="' + esc(tid) + '">' +
+        coverHtml(it, 's56', { title: it.title || it.albumTitle || '' }) +
+        '<span class="xa-upinfo">' +
+          '<span class="xa-upt">' + esc(it.title || '未命名') + '</span>' +
+          (sub ? '<span class="xa-ups">' + esc(sub) + '</span>' : '') +
+          (dur > 0 ? '<span class="xa-upd">' + esc(fmtDur(dur)) + '</span>' : '') +
+        '</span>' +
+      '</button>' +
+      '<button type="button" class="xa-upmore" data-xa="upd-menu" data-tid="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>' +
+    '</div>';
+  }
+  function updatesListHtml() {
+    const q = String(S.me.histQ || '').trim();
+    const items = updatesFiltered();
+    if (!items.length) {
+      if (S.me.updatesLoading || S.me.loading || !S.me.loaded) return loadingHtml('正在加载听更新…');
+      if (S.me.updatesErr) return errStateHtml(S.me.updatesErr, 'me-refresh');
+      if (q) return emptyHtml('search', '没有找到相关更新', '换个关键词试试，支持按标题、专辑名与主播搜索。');
+      return emptyHtml('headphones', '暂时没有更新', '订阅的专辑有新章节时会出现在这里。');
+    }
+    return historyGroups(items, 'createdAt').map(function (g) {
+      return '<section class="xa-upgroup"><h3 class="xa-upday">' + esc(g.label) + '</h3>' +
+        '<div class="xa-uplist">' + g.items.map(updItemHtml).join('') + '</div></section>';
+    }).join('');
+  }
+  function subsListHtml() {
+    const q = String(S.me.histQ || '').trim();
+    const all = S.me.subs;
+    if (!all && (S.me.loading || !S.me.loaded)) return loadingHtml('正在加载订阅…');
+    if (!all || !all.length) return emptyHtml('star', '还没有订阅', '去频道里找一本喜欢的有声书订阅吧。');
+    const items = subsFiltered();
+    if (!items.length) return emptyHtml('search', '没有找到相关订阅', '换个关键词试试，支持按专辑名与主播搜索。');
+    let html = '<div class="xa-list">' + items.map(function (it) {
+      const al = it.album || {};
+      return '<button type="button" class="xa-row click" data-xa="album" data-id="' + esc(al.id || '') + '">' +
+        coverHtml(al, 's48', { title: al.title || '' }) +
+        '<span class="xa-row-info"><span class="xa-row-t">' + esc(al.title || '') + '</span>' +
+          '<span class="xa-row-s">' + esc([al.artist, it.latestTitle ? '最新：' + it.latestTitle : '', it.unreadCount ? it.unreadCount + ' 集未听' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+        '<span class="xa-row-r">' + icon('chevron') + '</span></button>';
+    }).join('') + '</div>';
+    if (!q) html += moreBtnHtml('me-more-subs', S.me.subsMore, S.me.moreLoading);
+    return html;
+  }
+  function mePanelHtml(tab) {
+    if (tab === 'subs') return subsListHtml();
+    if (tab === 'history') return historyListHtml();
+    if (tab === 'likes') return likesListHtml();
+    return subsStripHtml() + updatesListHtml();
+  }
+
+  /* ── 主播详情 ── */
+  const ANCHOR_ORDERS = [['default', '默认'], ['latest', '最新'], ['oldest', '最早'], ['popular', '最多播放']];
+  function anchorIdOf(v) {
+    const s = normId(v);
+    return /^[1-9][0-9]{0,18}$/.test(s) ? s : '';
+  }
+  function anchorShortAlbum(title) {
+    const s = String(title || '').trim();
+    if (!s) return '';
+    return s.split(/[｜|]/)[0].trim() || s;
+  }
+  function newAnchorState(uid, prev) {
+    const p = prev || {};
+    const orders = p.orders || {};
+    const keep = function (v) { return ANCHOR_ORDERS.some(function (o) { return o[0] === v; }) ? v : 'default'; };
+    return {
+      uid: uid,
+      profile: null, profileErr: '', profileLoading: false, profileSeq: 0,
+      follow: 'unknown', followErr: '', followLoading: false, followBusy: false, followSeq: 0,
+      expanded: false,
+      tab: p.tab === 'track' ? 'track' : 'album',
+      orders: { album: keep(orders.album), track: keep(orders.track) },
+      albums: [], albumTotal: 0, albumPage: 1, albumHasMore: false, albumLoading: false, albumErr: '', albumLoaded: false, albumSeq: 0,
+      tracks: [], trackTotal: 0, trackPage: 1, trackHasMore: false, trackLoading: false, trackErr: '', trackLoaded: false, trackSeq: 0
+    };
+  }
+  function repaintAnchor() {
+    if (S.lastPage === 'anchor') repaint(true);
+  }
+  function anchorListKeys(kind) {
+    return kind === 'track'
+      ? { items: 'tracks', total: 'trackTotal', page: 'trackPage', hasMore: 'trackHasMore', loading: 'trackLoading', err: 'trackErr', loaded: 'trackLoaded', seq: 'trackSeq' }
+      : { items: 'albums', total: 'albumTotal', page: 'albumPage', hasMore: 'albumHasMore', loading: 'albumLoading', err: 'albumErr', loaded: 'albumLoaded', seq: 'albumSeq' };
+  }
+  function ensureAnchor(id) {
+    if (!X || !id) return;
+    if (!S.anchor || S.anchor.uid !== id) S.anchor = newAnchorState(id, S.anchor);
+    const st = S.anchor;
+    if (!st.profile && !st.profileLoading && !st.profileErr) loadAnchorProfile(false);
+    ensureAnchorList('album');
+    if (st.tab === 'track') ensureAnchorList('track');
+    ensureAnchorFollow(false);
+  }
+  function loadAnchorProfile(force) {
+    const st = S.anchor;
+    if (!X || !st || !st.uid) return;
+    if (!force && (st.profileLoading || st.profile || st.profileErr)) return;
+    const seq = ++st.profileSeq;
+    st.profileLoading = true;
+    st.profileErr = '';
+    const opts = force ? { refresh: true } : {};
+    X.anchorProfile(st.uid, opts).then(function (r) {
+      if (S.anchor !== st || seq !== st.profileSeq) return;
+      st.profile = r || null;
+      st.profileLoading = false;
+      st.profileErr = '';
+      repaintAnchor();
+    }, function (e) {
+      if (S.anchor !== st || seq !== st.profileSeq) return;
+      st.profileLoading = false;
+      if (st.profile) {
+        if (force) toast(errMsg(e), 'warn');
+      } else {
+        st.profileErr = errMsg(e);
+      }
+      repaintAnchor();
+    });
+  }
+  function ensureAnchorList(kind) {
+    const st = S.anchor;
+    if (!st || !st.uid) return;
+    const k = anchorListKeys(kind === 'track' ? 'track' : 'album');
+    if (st[k.loaded] || st[k.loading] || st[k.err]) return;
+    anchorLoad(kind === 'track' ? 'track' : 'album', false, {});
+  }
+  function anchorLoad(kind, append, opts) {
+    const st = S.anchor;
+    if (!X || !st || !st.uid) return;
+    const o = opts || {};
+    const isTrack = kind === 'track';
+    const k = anchorListKeys(isTrack ? 'track' : 'album');
+    if (st[k.loading] && !o.force) return;
+    if (append && !st[k.hasMore]) return;
+    const page = append ? ((Number(st[k.page]) || 1) + 1) : 1;
+    const order = (st.orders && st.orders[isTrack ? 'track' : 'album']) || 'default';
+    const seq = ++st[k.seq];
+    st[k.loading] = true;
+    st[k.err] = '';
+    if (!append && !o.keep) {
+      st[k.items] = [];
+      st[k.total] = 0;
+      st[k.page] = 1;
+      st[k.hasMore] = false;
+      st[k.loaded] = false;
+    }
+    const params = { page: page, pageSize: isTrack ? 20 : 10, order: order };
+    if (o.refresh) params.refresh = true;
+    const req = isTrack ? X.anchorTracks(st.uid, params) : X.anchorAlbums(st.uid, params);
+    req.then(function (r) {
+      if (S.anchor !== st || seq !== st[k.seq]) return;
+      const list = (r && r.items) || [];
+      st[k.items] = append ? st[k.items].concat(list) : list;
+      st[k.page] = page;
+      st[k.total] = (r && r.total != null) ? (Number(r.total) || 0) : st[k.items].length;
+      st[k.hasMore] = !!(r && r.hasMore);
+      st[k.loading] = false;
+      st[k.err] = '';
+      st[k.loaded] = true;
+      repaintAnchor();
+    }, function (e) {
+      if (S.anchor !== st || seq !== st[k.seq]) return;
+      st[k.loading] = false;
+      if (append || o.keep) toast(errMsg(e), 'warn');
+      else {
+        st[k.err] = errMsg(e);
+        st[k.loaded] = false;
+      }
+      repaintAnchor();
+    });
+  }
+  function anchorSetOrder(kind, order) {
+    const st = S.anchor;
+    if (!st) return;
+    const key = kind === 'track' ? 'track' : 'album';
+    if (!ANCHOR_ORDERS.some(function (o) { return o[0] === order; }) || st.orders[key] === order) return;
+    st.orders[key] = order;
+    const k = anchorListKeys(key);
+    st[k.seq]++;
+    st[k.loading] = false;
+    st[k.err] = '';
+    st[k.items] = [];
+    st[k.total] = 0;
+    st[k.page] = 1;
+    st[k.hasMore] = false;
+    st[k.loaded] = false;
+    anchorLoad(key, false, {});
+    repaintAnchor();
+  }
+  function anchorSetTab(tab) {
+    const st = S.anchor;
+    if (!st) return;
+    const next = tab === 'track' ? 'track' : 'album';
+    if (st.tab === next) return;
+    st.tab = next;
+    ensureAnchorList(next);
+    repaintAnchor();
+  }
+  function ensureAnchorFollow(force) {
+    const st = S.anchor;
+    if (!st || !st.uid || !X) return;
+    const targetUid = st.uid;
+    getStatus().then(function (status) {
+      if (S.anchor !== st || st.uid !== targetUid) return;
+      if (!status) {
+        if (!force && st.follow === 'unknown') {
+          st.follow = 'error';
+          st.followErr = S.statusErr || '网络异常，请稍后重试';
+          repaintAnchor();
+        }
+        return;
+      }
+      if (!status.loggedIn) {
+        if (st.follow !== 'logged_out') {
+          st.follow = 'logged_out';
+          st.followErr = '';
+          repaintAnchor();
+        }
+        return;
+      }
+      if (String(status.uid || '') === targetUid) {
+        if (st.follow !== 'self') {
+          st.follow = 'self';
+          st.followErr = '';
+          repaintAnchor();
+        }
+        return;
+      }
+      if (st.followLoading) return;
+      if (!force && (st.follow === 'following' || st.follow === 'not_following' || st.follow === 'error' || st.follow === 'loading')) return;
+      const prev = st.follow;
+      const seq = ++st.followSeq;
+      st.follow = 'loading';
+      st.followLoading = true;
+      st.followErr = '';
+      X.anchorFollowState(targetUid).then(function (r) {
+        if (S.anchor !== st || seq !== st.followSeq) return;
+        st.followLoading = false;
+        st.follow = (r && r.self) ? 'self' : ((r && r.following) ? 'following' : 'not_following');
+        st.followErr = '';
+        repaintAnchor();
+      }, function (e) {
+        if (S.anchor !== st || seq !== st.followSeq) return;
+        st.followLoading = false;
+        const code = (e && e.code) || '';
+        if (code === 'login_required' || code === 'login_expired') {
+          st.follow = 'logged_out';
+          st.followErr = '';
+        } else if (prev === 'following' || prev === 'not_following') {
+          st.follow = prev;
+          toast(errMsg(e), 'warn');
+        } else {
+          st.follow = 'error';
+          st.followErr = errMsg(e);
+        }
+        repaintAnchor();
+      });
+    });
+  }
+  function toggleAnchorFollow() {
+    const st = S.anchor;
+    if (!st || !st.uid) return;
+    const logged = !!(S.status && S.status.loggedIn);
+    if (!logged || st.follow === 'logged_out') {
+      if (canLogin()) openLoginModal();
+      else toast('由管理员统一登录后关注');
+      return;
+    }
+    if (st.follow === 'self' || st.followBusy || st.followLoading) return;
+    const on = st.follow !== 'following';
+    const wasFollowing = st.follow === 'following';
+    const uid = st.uid;
+    st.followBusy = true;
+    repaintAnchor();
+    X.anchorFollow(uid, on).then(function () {
+      if (S.anchor !== st || st.uid !== uid) return;
+      st.followBusy = false;
+      st.follow = on ? 'following' : 'not_following';
+      st.followErr = '';
+      if (st.profile && typeof st.profile.fans === 'number') {
+        if (on && !wasFollowing) st.profile.fans = Math.max(0, st.profile.fans + 1);
+        else if (!on && wasFollowing) st.profile.fans = Math.max(0, st.profile.fans - 1);
+      }
+      toast(on ? ('已关注' + (st.profile && st.profile.nickname ? ' ' + st.profile.nickname : '')) : '已取消关注');
+      repaintAnchor();
+    }, function (e) {
+      if (S.anchor !== st || st.uid !== uid) return;
+      st.followBusy = false;
+      const code = (e && e.code) || '';
+      if (code === 'login_required' || code === 'login_expired') st.follow = 'logged_out';
+      toast(errMsg(e), 'warn');
+      repaintAnchor();
+    });
+  }
+  function anchorRefresh() {
+    const st = S.anchor;
+    if (!st || !st.uid) return;
+    loadAnchorProfile(true);
+    anchorLoad(st.tab === 'track' ? 'track' : 'album', false, { force: true, refresh: true, keep: true });
+    ensureAnchorFollow(true);
+    toast('正在刷新主播资料');
+  }
+  function anchorFollowBtnHtml(st) {
+    if (st.follow === 'self') return '';
+    let cls = 'xa-an-follow';
+    let label = '关注';
+    let ico = 'plus';
+    let disabled = false;
+    let pressed = false;
+    if (st.follow === 'following') { cls += ' on'; label = '已关注'; ico = 'check'; pressed = true; }
+    else if (st.follow === 'logged_out') { cls += ' login'; label = '登录后关注'; ico = 'key'; }
+    else if (st.follow === 'loading' || st.follow === 'unknown' || st.followLoading || st.followBusy) {
+      disabled = true;
+      if (st.follow === 'loading' || st.follow === 'unknown') cls += ' pending';
+    }
+    return '<button type="button" class="' + cls + '" data-xa="anchor-follow" aria-pressed="' + (pressed ? 'true' : 'false') + '"' +
+      (disabled ? ' disabled aria-disabled="true"' : '') + '>' + icon(ico) + '<span>' + esc(label) + '</span></button>';
+  }
+  function anchorProfileHtml(st) {
+    const p = st.profile || {};
+    const lines = [];
+    if (p.verification) lines.push((p.verified ? '认证信息：' : '') + p.verification);
+    if (p.intro) lines.push(p.intro);
+    if (st.expanded && p.location) lines.push(p.location);
+    const bio = lines.map(esc).join('<br>');
+    const hasBio = !!(p.verification || p.intro || p.location);
+    const avatar = p.avatar || XA_AVATAR_FALLBACK;
+    return '<section class="xa-an-profile" aria-label="主播资料">' +
+      '<div class="xa-an-prof-top">' +
+        '<span class="xa-an-ava"><img src="' + esc(avatar) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '"></span>' +
+        '<div class="xa-an-pmain">' +
+          '<div class="xa-an-pname">' + esc(p.nickname || '主播') + '</div>' +
+          '<div class="xa-an-badges">' +
+            (p.verified ? '<span class="xa-an-verified" title="已认证" aria-label="已认证">' + icon('check-circle') + '</span>' : '') +
+            (p.level ? '<span class="xa-an-lv">Lv' + esc(String(p.level)) + '</span>' : '') +
+          '</div>' +
+          anchorFollowBtnHtml(st) +
+        '</div>' +
+      '</div>' +
+      '<div class="xa-an-stats">' +
+        '<span class="xa-an-stat"><b>' + esc(fmtCount(p.following)) + '</b><em>关注</em></span>' +
+        '<span class="xa-an-stat"><b>' + esc(fmtCount(p.fans)) + '</b><em>粉丝</em></span>' +
+      '</div>' +
+      (hasBio
+        ? '<div class="xa-an-bio-wrap">' +
+            (bio ? '<div class="xa-an-bio' + (st.expanded ? '' : ' clamp') + '">' + bio + '</div>' : '') +
+            '<button type="button" class="xa-an-expand" data-xa="anchor-expand" aria-expanded="' + (st.expanded ? 'true' : 'false') + '">' +
+              (st.expanded ? '收起简介' : '展开简介') + icon('down') +
+            '</button>' +
+          '</div>'
+        : '') +
+      '<div class="xa-an-divider"></div>' +
+    '</section>';
+  }
+  function anchorTabsHtml(st) {
+    const p = st.profile || {};
+    const tabs = [
+      { key: 'album', label: '专辑', count: p.albums != null ? p.albums : (st.albumLoaded ? st.albumTotal : null) },
+      { key: 'track', label: '声音', count: p.tracks != null ? p.tracks : (st.trackLoaded ? st.trackTotal : null) }
+    ];
+    const order = (st.orders && st.orders[st.tab]) || 'default';
+    return '<div class="xa-an-tabs-wrap">' +
+      '<div class="xa-an-tabs" role="tablist" aria-label="主播作品">' +
+        tabs.map(function (t) {
+          const on = st.tab === t.key;
+          return '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="xa-an-tab' + (on ? ' on' : '') + '" data-xa="anchor-tab" data-tab="' + t.key + '">' +
+            esc(t.label) + (t.count != null ? ' <span class="cnt">(' + esc(String(t.count)) + ')</span>' : '') + '</button>';
+        }).join('') +
+      '</div>' +
+      '<div class="xa-an-orders" role="group" aria-label="排序">' +
+        ANCHOR_ORDERS.map(function (o) {
+          const on = order === o[0];
+          return '<button type="button" class="xa-an-order' + (on ? ' on' : '') + '" data-xa="anchor-order" data-order="' + o[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o[1]) + '</button>';
+        }).join('') +
+      '</div>' +
+    '</div>';
+  }
+  function anchorAlbumRowHtml(a) {
+    const id = String(a.id || '');
+    const desc = a.subTitle || a.intro || '暂无简介';
+    return '<button type="button" class="xa-an-alb" data-xa="album" data-id="' + esc(id) + '">' +
+      '<span class="xa-an-albcov" aria-hidden="true"><span class="xa-an-disc"></span>' + coverHtml(a, 'xa-an-acov', { title: a.title || '' }) + '</span>' +
+      '<span class="xa-an-albinfo">' +
+        '<span class="xa-an-albt">' + esc(a.title || '未命名专辑') + '</span>' +
+        '<span class="xa-an-albd">' + esc(desc) + '</span>' +
+        '<span class="xa-an-albm">' + icon('play') + '<span>' + esc(fmtCount(a.playCount || 0)) + '</span></span>' +
+      '</span>' +
+    '</button>';
+  }
+  function anchorTrackRowHtml(t) {
+    const tid = normId(t.trackId != null ? t.trackId : t.id);
+    const albumId = String(t.albumId || '');
+    const sub = [anchorShortAlbum(t.albumTitle), fmtDur(t.duration), fmtCount(t.playCount || 0) + ' 次播放'].filter(Boolean).join(' · ');
+    const cur = P.current;
+    const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
+    const on = !!(curTid && curTid === tid);
+    const playing = !!(on && P.playing);
+    return '<div class="xa-an-trk' + (on ? ' on' : '') + '" data-xa="anchor-track" data-id="' + esc(tid) + '" data-album="' + esc(albumId) + '" data-xa-tid="' + esc(tid) + '" role="button" tabindex="0">' +
+      coverHtml(t, 'xa-an-tcov', { title: t.title || '' }) +
+      '<span class="xa-an-tinfo">' +
+        '<span class="xa-an-tt">' + esc(t.title || '未命名声音') + '</span>' +
+        '<span class="xa-an-ts">' + esc(sub) + '</span>' +
+      '</span>' +
+      '<span class="xa-an-tacts">' +
+        '<button type="button" class="xa-an-tbtn xa-an-play xa-row-play" data-xa="anchor-play" data-id="' + esc(tid) + '" aria-label="' + (playing ? '暂停' : '播放') + '" title="' + (playing ? '暂停' : '播放') + '">' + icon(playing ? 'pause' : 'play') + '</button>' +
+        '<button type="button" class="xa-an-tbtn" data-xa="anchor-download" data-id="' + esc(tid) + '" aria-label="下载" title="下载">' + icon('download') + '</button>' +
+      '</span>' +
+    '</div>';
+  }
+  function anchorListHtml(st) {
+    const isAlbum = st.tab !== 'track';
+    const k = anchorListKeys(isAlbum ? 'album' : 'track');
+    const items = st[k.items] || [];
+    const loading = !!st[k.loading];
+    const err = st[k.err] || '';
+    if (!items.length && loading) return loadingHtml(isAlbum ? '正在加载专辑…' : '正在加载声音…');
+    if (!items.length && err) {
+      return emptyHtml('refresh', '加载失败', err,
+        '<button type="button" class="xa-btn pri sm" data-xa="anchor-retry-list" data-kind="' + (isAlbum ? 'album' : 'track') + '">' + icon('refresh') + '重试</button>');
+    }
+    if (!items.length) {
+      return emptyHtml(isAlbum ? 'headphones' : 'list', isAlbum ? '暂无专辑' : '暂无声音',
+        isAlbum ? '这位主播还没有发布专辑。' : '这位主播还没有发布声音。');
+    }
+    let body = '<div class="xa-an-list" role="list">' + items.map(function (it) {
+      return isAlbum ? anchorAlbumRowHtml(it) : anchorTrackRowHtml(it);
+    }).join('') + '</div>';
+    if (st[k.hasMore]) {
+      body += '<button type="button" class="xa-an-more" data-xa="anchor-more"' + (loading ? ' disabled' : '') + '>' +
+        (loading ? '加载中…' : ('加载更多' + (isAlbum ? '专辑' : '声音') + icon('down'))) + '</button>';
+    } else {
+      body += '<div class="xa-an-end">' + (isAlbum ? '已显示全部 ' + items.length + ' 张专辑' : '已显示全部 ' + items.length + ' 条声音') + '</div>';
+    }
+    return body;
+  }
+  function viewAnchor(id) {
+    const head = subHead('主播', '<button type="button" class="xa-ico xa-an-ref" data-xa="anchor-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '</button>');
+    const st = S.anchor;
+    if (!st || st.uid !== id) return head + loadingHtml('正在加载主播…');
+    let body;
+    if (!st.profile && st.profileErr) {
+      body = emptyHtml('refresh', '主播资料加载失败', st.profileErr,
+        '<button type="button" class="xa-btn pri sm" data-xa="anchor-retry-profile">' + icon('refresh') + '重试</button>');
+    } else if (!st.profile) {
+      body = loadingHtml('正在加载主播资料…');
+    } else {
+      body = anchorProfileHtml(st) + anchorTabsHtml(st) + anchorListHtml(st);
+    }
+    return head + body;
   }
 
   /* ── 我的 ── */
@@ -1754,19 +2744,17 @@
       if (!S.me.loaded && !S.me.loading) loadMe(false);
       if (S.status.loggedIn) ensureContinue();
       if (!S.quota && !S.quotaLoading && !S.quotaErr) loadQuota();
+      const tab = S.me.tab || 'upd';
+      if (tab === 'upd' && !S.me.updates && !S.me.updatesLoading && !S.me.histBusy) loadUpdates(false);
       const prof = S.me.profile || {};
       const nick = prof.nickname || st.nickname || '听书人';
       const uid = prof.uid || st.uid || '';
       const avatar = prof.avatar || st.avatar || '';
-      const cont = continueItems();
-      const subsN = (S.me.subs || []).length;
-      const likesN = (S.me.likes || []).length;
       body = '<div class="xa-acc"><div class="xa-acc-top">' +
         '<span class="xa-ava lg">' + (avatar ? '<img src="' + esc(avatar) + '" alt="">' : esc(nick.slice(0, 1) || '听')) + '</span>' +
-        '<div><div class="xa-acc-name">' + esc(nick) + '</div><div class="xa-acc-uid">UID ' + esc(uid || '—') + '</div></div>' +
+        '<div class="xa-acc-meta"><div class="xa-acc-name">' + esc(nick) + '</div><div class="xa-acc-uid">UID ' + esc(uid || '—') + ' · 站点共享账号</div></div>' +
         (st.vip || prof.vip ? '<span class="xa-tag accent">VIP</span>' : '<span class="xa-tag">已登录</span>') +
       '</div>' +
-      '<div class="xa-acc-note">站点共享账号 · 管理员统一登录，全站共用。</div>' +
       '<div class="xa-quota">' +
         '<span class="xa-quota-t">可用听时：<b>' + esc(quotaText()) + '</b></span>' +
         '<span class="xa-quota-acts">' +
@@ -1775,55 +2763,22 @@
         '</span>' +
       '</div>' +
       (S.quotaErr ? '<div class="xa-msg" style="margin-top:6px">' + esc(S.quotaErr) + '</div>' : '') +
-      '<div class="xa-stats">' +
-        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="history"><b>' + cont.length + '</b><span>最近收听</span></button>' +
-        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="subs"><b>' + subsN + '</b><span>我的订阅</span></button>' +
-        '<button type="button" class="xa-stat" data-xa="me-tab" data-id="likes"><b>' + likesN + '</b><span>我的收藏</span></button>' +
-      '</div></div>';
+      '</div>';
       if (S.me.err) body += '<div class="xa-msg">' + esc(S.me.err) + '</div>';
-      const tab = S.me.tab || 'subs';
-      const tabs = [['subs', '我的订阅'], ['likes', '我的收藏'], ['history', '最近收听']];
-      body += '<div class="xa-utabs" style="margin-top:12px">' + tabs.map(function (t) {
+      const q = String(S.me.histQ || '');
+      body += '<div class="xa-hsearch' + (q.trim() ? ' has-q' : '') + '" data-xa-me-search>' +
+        '<div class="xa-hsbar">' +
+          '<span class="xa-hsico">' + icon('search') + '</span>' +
+          '<input type="search" class="xa-hsin" data-xa-me-input placeholder="搜索收听内容" value="' + esc(q) + '" aria-label="搜索收听内容" autocomplete="off" enterkeyhint="search">' +
+          '<button type="button" class="xa-hsclear" data-xa="me-clear" aria-label="清空搜索" title="清空搜索">' + icon('close') + '</button>' +
+        '</div>' +
+          '<button type="button" class="xa-href' + (S.me.histBusy ? ' spin' : '') + '" data-xa="me-refresh" aria-label="刷新" title="刷新"' + (S.me.histBusy ? ' disabled' : '') + '>' + icon('refresh') + '</button>' +
+      '</div>';
+      const tabs = [['upd', '听更新'], ['subs', '订阅'], ['history', '历史'], ['likes', '收藏']];
+      body += '<nav class="xa-metabs">' + tabs.map(function (t) {
         return '<button type="button" class="' + (tab === t[0] ? 'on' : '') + '" data-xa="me-tab" data-id="' + t[0] + '">' + t[1] + '</button>';
-      }).join('') + '</div>';
-      if (tab === 'subs') {
-        const items = S.me.subs;
-        if (!items && (S.me.loading || !S.me.loaded)) body += loadingHtml('正在加载订阅…');
-        else if (!items || !items.length) body += emptyHtml('star', '还没有订阅', '去频道里找一本喜欢的有声书订阅吧。');
-        else {
-          body += '<div class="xa-list">' + items.map(function (it) {
-            const al = it.album || {};
-            return '<button type="button" class="xa-row click" data-xa="album" data-id="' + esc(al.id || '') + '">' +
-              coverHtml(al, 's48', { title: al.title || '' }) +
-              '<span class="xa-row-info"><span class="xa-row-t">' + esc(al.title || '') + '</span>' +
-                '<span class="xa-row-s">' + esc([al.artist, it.latestTitle ? '最新：' + it.latestTitle : '', it.unreadCount ? it.unreadCount + ' 集未听' : ''].filter(Boolean).join(' · ')) + '</span></span>' +
-              '<span class="xa-row-r">' + icon('chevron') + '</span></button>';
-          }).join('') + '</div>' + moreBtnHtml('me-more-subs', S.me.subsMore, S.me.moreLoading);
-        }
-      } else if (tab === 'likes') {
-        const items = S.me.likes;
-        if (!items && (S.me.loading || !S.me.loaded)) body += loadingHtml('正在加载收藏…');
-        else if (!items || !items.length) body += emptyHtml('heart', '还没有收藏的声音', '播放时点更多可以收藏喜欢的声音（需登录）。');
-        else {
-          body += '<div class="xa-list">' + items.map(function (t) { return trackRowHtml(t); }).join('') + '</div>' +
-            moreBtnHtml('me-more-likes', S.me.likesMore, S.me.moreLoading);
-        }
-      } else {
-        const items = cont;
-        if (!items.length) body += emptyHtml('clock', '还没有收听记录', '播放过的章节会出现在这里（本地与云端合并）。');
-        else {
-          body += '<div class="xa-list">' + items.map(function (it) {
-            const pct = it.duration > 0 ? Math.max(0, Math.min(100, Math.round(it.position * 100 / it.duration))) : 0;
-            const bit = [it.albumTitle, it.duration ? fmtDur(it.duration) : '', it.done ? '已听完' : (pct > 0 ? '已听 ' + pct + '%' : ''), it.updatedAt ? fmtDate(it.updatedAt / 1000) : ''].filter(Boolean).join(' · ');
-            return '<div class="xa-row" data-xa-tid="' + esc(it.trackId) + '">' +
-              '<button type="button" class="xa-row click xa-row-main" data-xa="play-history" data-tid="' + esc(it.trackId) + '" style="flex:1;border:0;padding:0;background:none;text-align:left;display:flex;align-items:center;gap:12px;min-width:0">' +
-                coverHtml(it, 's48', { title: it.title }) +
-                '<span class="xa-row-info"><span class="xa-row-t">' + esc(it.title) + '</span><span class="xa-row-s">' + esc(bit) + '</span></span></button>' +
-              '<span class="xa-row-r"><button type="button" class="xa-pbtn sm xa-row-play" data-xa="play-history" data-tid="' + esc(it.trackId) + '" aria-label="播放">' + icon('play') + '</button></span>' +
-            '</div>';
-          }).join('') + '</div>';
-        }
-      }
+      }).join('') + '</nav>';
+      body += '<div class="xa-me-panel" data-xa-me-panel>' + mePanelHtml(tab) + '</div>';
       body += '<div class="xa-linkrow" style="margin-top:8px">' + icon('download') + '<b>下载管理</b><em>' + dlsCount() + '</em>' +
         '<button type="button" class="xa-iconbtn" data-xa="goto" data-to="downloads" aria-label="进入下载管理">' + icon('chevron') + '</button></div>';
       body += '<div class="xa-linkrow">' + icon('folder') + '<b>本地资源库</b><em>查看本地有声书</em>' +
@@ -1913,7 +2868,7 @@
       if (S.lastPage === 'downloads') repaint(true);
     }
     if (okN) toast((failN ? '已开始下载 ' + okN + ' 集，' + failN + ' 集失败' : '已开始下载 ' + okN + ' 集') + '，可在下载管理查看');
-    if (S.lastPage === 'album' || S.lastPage === 'me') repaint(true);
+    if (S.lastPage === 'album' || S.lastPage === 'me' || S.lastPage === 'anchor') repaint(true);
   }
   function nativeDls() {
     try {
@@ -1977,6 +2932,7 @@
     if (p === 'rank') return 'rank';
     if (p === 'search') return 'search';
     if (p === 'album') return 'album';
+    if (p === 'anchor') return 'anchor';
     if (p === 'me') return 'me';
     if (p === 'downloads') return 'downloads';
     return 'home';
@@ -2027,6 +2983,8 @@
       if (act === 'retry-hot') { S.hot = null; S.hotErr = ''; S.hotLoading = false; loadHot(); repaint(true); return; }
       if (act === 'retry-album') { S.albumErr = ''; S.albumInfoLoading = false; S.album = null; repaint(true); return; }
       if (act === 'retry-tracks') { S.albumTrackErr = ''; S.albumLoading = false; repaint(true); return; }
+      if (act === 'retry-related') { S.related = null; S.relatedErr = ''; S.relatedLoading = false; repaint(true); return; }
+      if (act === 'retry-comments') { S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; repaint(true); return; }
       if (act === 'home-expand') {
         const key = el.getAttribute('data-key') || '';
         S.homeExpanded[key] = !S.homeExpanded[key];
@@ -2127,12 +3085,104 @@
         doSearch(S.searchPage + 1, true);
         return;
       }
+      if (act === 'anchor') {
+        if (!id) return;
+        hashTo('#/audiobook/online/anchor/' + encodeURIComponent(id));
+        return;
+      }
+      if (act === 'anchor-follow') { toggleAnchorFollow(); return; }
+      if (act === 'anchor-tab') { anchorSetTab(el.getAttribute('data-tab')); return; }
+      if (act === 'anchor-order') {
+        if (!S.anchor) return;
+        anchorSetOrder(S.anchor.tab, el.getAttribute('data-order'));
+        return;
+      }
+      if (act === 'anchor-expand') {
+        if (!S.anchor) return;
+        S.anchor.expanded = !S.anchor.expanded;
+        repaintAnchor();
+        return;
+      }
+      if (act === 'anchor-more') {
+        if (!S.anchor) return;
+        anchorLoad(S.anchor.tab, true, {});
+        return;
+      }
+      if (act === 'anchor-refresh') { anchorRefresh(); return; }
+      if (act === 'anchor-retry-profile') {
+        if (!S.anchor) return;
+        S.anchor.profileErr = '';
+        loadAnchorProfile(true);
+        return;
+      }
+      if (act === 'anchor-retry-list') {
+        if (!S.anchor) return;
+        const kind = el.getAttribute('data-kind') === 'track' ? 'track' : 'album';
+        const k = anchorListKeys(kind);
+        S.anchor[k.err] = '';
+        S.anchor[k.loaded] = false;
+        anchorLoad(kind, false, { force: true });
+        return;
+      }
+      if (act === 'anchor-play') {
+        const st = S.anchor;
+        if (!st || !Array.isArray(st.tracks) || !st.tracks.length) return;
+        const idx = st.tracks.findIndex(function (t) { return normId(t.trackId != null ? t.trackId : t.id) === id; });
+        if (idx < 0) return;
+        playItems(st.tracks, idx);
+        return;
+      }
+      if (act === 'anchor-download') {
+        const st = S.anchor;
+        if (!st || !Array.isArray(st.tracks)) return;
+        const t = st.tracks.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === id; })[0];
+        if (t) downloadTracks([t]);
+        return;
+      }
+      if (act === 'anchor-track') {
+        const albumId = el.getAttribute('data-album') || '';
+        if (albumId) hashTo('#/audiobook/online/album/' + encodeURIComponent(albumId));
+        return;
+      }
       if (act === 'album') {
         if (!id) return;
         hashTo('#/audiobook/online/album/' + encodeURIComponent(id));
         return;
       }
       if (act === 'album-desc') { S.albumDescOpen = !S.albumDescOpen; repaint(true); return; }
+      if (act === 'album-tab') {
+        const t = id || 'list';
+        if (t !== 'list' && t !== 'similar' && t !== 'comments') return;
+        if (S.albumTab !== t) { S.albumTab = t; repaint(true); }
+        return;
+      }
+      if (act === 'album-comments-more') { loadAlbumComments(true); return; }
+      if (act === 'album-anchor-follow') {
+        if (S.albumFollowBusy) return;
+        if (!S.status || !S.status.loggedIn) {
+          if (canLogin()) openLoginModal();
+          else toast('由管理员统一登录后共享关注');
+          return;
+        }
+        const an = S.album && S.album.anchor;
+        const uid = anchorIdOf((an && an.uid) || (S.album && S.album.uid));
+        if (!uid) { toast('缺少主播信息', 'warn'); return; }
+        const wantOn = el.getAttribute('data-on') === '1';
+        S.albumFollowBusy = true;
+        repaint(true);
+        X.anchorFollow(uid, wantOn).then(function () {
+          S.albumFollowBusy = false;
+          S.anchorFollowed = wantOn;
+          S.anchorSelf = false;
+          toast(wantOn ? '已关注' : '已取消关注');
+          repaint(true);
+        }, function (e) {
+          S.albumFollowBusy = false;
+          toast(errMsg(e), 'warn');
+          repaint(true);
+        });
+        return;
+      }
       if (act === 'album-asc') {
         S.albumAsc = !S.albumAsc; S.albumTracks = []; S.albumHasMore = false; S.albumPage = 1; S.albumTrackErr = ''; S.albumLoading = false;
         repaint(true); return;
@@ -2140,7 +3190,7 @@
       if (act === 'album-more') { loadAlbumTracks(true); return; }
       if (act === 'album-menu') {
         openSheetMenu('专辑', [
-          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.relatedLoading = false; repaint(true); } },
+          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++; S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false; repaint(true); } },
           { label: '下载全部章节', icon: 'download', onClick: function () { if (S.albumTracks.length) downloadTracks(S.albumTracks); else toast('章节还没加载好', 'warn'); } },
           { label: '多选章节', icon: 'list', onClick: function () { S.multi = { picked: {} }; repaint(true); } }
         ]);
@@ -2227,7 +3277,13 @@
         if (cur && cur.xmly && String(cur.trackId) === tid && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
         /* 当前结果里能凑一组队列就整组播 */
         const R = S.searchRes || {};
-        const pool = (R.tracks || []).length ? R.tracks : ((S.me.likes || []).length ? S.me.likes : []);
+        let pool;
+        if (page === 'me') {
+          const tab = S.me.tab || 'upd';
+          if (tab === 'history') pool = historyFiltered();
+          else if (tab === 'upd') pool = updatesFiltered();
+          else pool = likesFiltered();
+        } else pool = (R.tracks || []).length ? R.tracks : ((S.me.likes || []).length ? S.me.likes : []);
         let hit = pool.filter(function (t) { return normId(t.trackId != null ? t.trackId : t.id) === tid; })[0];
         if (!hit) hit = { trackId: tid, albumId: albumId };
         const idx = pool.indexOf(hit);
@@ -2243,7 +3299,52 @@
         playItems([it], 0);
         return;
       }
-      if (act === 'me-tab') { S.me.tab = id || 'subs'; repaint(true); return; }
+      if (act === 'play-update') {
+        const tid = normId(el.getAttribute('data-tid') || id);
+        const list = updatesFiltered();
+        const idx = list.findIndex(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; });
+        if (idx < 0) return;
+        const cur = P.current;
+        if (cur && cur.xmly && String(cur.trackId) === tid && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
+        playItems(list, idx);
+        return;
+      }
+      if (act === 'upd-menu') {
+        const tid = normId(el.getAttribute('data-tid') || id);
+        const list = updatesFiltered();
+        const hit = list.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; })[0];
+        if (!hit) return;
+        openTrackPopMenu(el, hit, list, hit.albumId || '', 'updates');
+        return;
+      }
+      if (act === 'me-tab') { S.me.tab = id || 'upd'; repaint(true); return; }
+      if (act === 'hist-clear' || act === 'me-clear') {
+        S.me.histQ = '';
+        repaint(true);
+        setImmediateSafe(function () {
+          const inp = document.querySelector('.xa-hsin');
+          if (inp) { try { inp.focus(); } catch (e) {} }
+        });
+        return;
+      }
+      if (act === 'hist-refresh' || act === 'me-refresh') { refreshHistory(); return; }
+      if (act === 'hist-menu') {
+        const tid = normId(el.getAttribute('data-tid') || id);
+        const list = historyFiltered();
+        const hit = list.filter(function (x) { return String(x.trackId) === tid; })[0];
+        if (!hit) return;
+        openTrackPopMenu(el, hit, list, hit.albumId || '', 'history');
+        return;
+      }
+      if (act === 'like-menu') {
+        const tid = normId(el.getAttribute('data-id') || el.getAttribute('data-tid') || id);
+        const list = likesFiltered();
+        const hit = list.filter(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; })[0];
+        if (!hit) return;
+        openTrackPopMenu(el, hit, list, hit.albumId || '', 'likes');
+        return;
+      }
+      if (act === 'me-more-history') { loadMoreHistory(); return; }
       if (act === 'quota') { loadQuota(); repaint(true); return; }
       if (act === 'claim') {
         if (S.claimUncertain) {
@@ -2287,6 +3388,20 @@
         });
         return;
       }
+    });
+
+    wrap.addEventListener('input', function (e) {
+      const inp = e.target && e.target.closest ? e.target.closest('[data-xa-me-input],[data-xa-hist-input]') : null;
+      if (!inp) return;
+      S.me.histQ = String(inp.value || '');
+      const bar = inp.closest('.xa-hsearch') || inp.closest('.xa-lsearch');
+      if (bar) bar.classList.toggle('has-q', !!S.me.histQ.trim());
+      const panel = wrap.querySelector('[data-xa-me-panel]');
+      if (panel) { panel.innerHTML = mePanelHtml(S.me.tab || 'upd'); return; }
+      const list = wrap.querySelector('[data-xa-hist-list]');
+      if (list) { list.innerHTML = historyListHtml(); return; }
+      const lbox = wrap.querySelector('[data-xa-like-list]');
+      if (lbox) lbox.innerHTML = likesListHtml();
     });
 
     wrap.addEventListener('submit', function (e) {
@@ -2356,6 +3471,10 @@
         const aid = sub[1] ? String(sub[1]) : '';
         if (!aid) { html = subHead('专辑详情') + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
         else { html = viewAlbum(sub, aid); ensureAlbum(aid); }
+      } else if (page === 'anchor') {
+        const auid = anchorIdOf(sub[1]);
+        if (!auid) { html = subHead('主播') + emptyHtml('users', '缺少主播编号', '返回上一页重新进入。'); }
+        else { html = viewAnchor(auid); ensureAnchor(auid); }
       } else if (page === 'me') {
         const hadStatus = !!S.status;
         html = viewMe(sub);
@@ -2408,7 +3527,7 @@
     });
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      const order = ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot'];
+      const order = ['xaPopRoot', 'xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot'];
       for (let i = 0; i < order.length; i++) {
         const el = document.getElementById(order[i]);
         if (el) { removeEl(order[i]); if (order[i] === 'xaLoginRoot') S.login.modal = null; return; }
@@ -2441,7 +3560,19 @@
       S: S, getStatus: getStatus, fmtDur: fmtDur, fmtCount: fmtCount, fmtDate: fmtDate, plainText: plainText,
       fmtQuota: fmtQuota, quotaText: quotaText, loadQuota: loadQuota, claimQuota: claimQuota,
       avatarSrcOf: avatarSrcOf, avatarFallback: XA_AVATAR_FALLBACK,
-      continueItems: continueItems, pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
+      continueItems: continueItems, historyDayLabel: historyDayLabel, historyGroups: historyGroups,
+      historyFiltered: historyFiltered, historyItemHtml: historyItemHtml, historyListHtml: historyListHtml,
+      refreshHistory: refreshHistory, loadMoreHistory: loadMoreHistory, viewMe: viewMe,
+      loadUpdates: loadUpdates, updatesFiltered: updatesFiltered, updItemHtml: updItemHtml,
+      updatesListHtml: updatesListHtml, subsStripHtml: subsStripHtml, subsFiltered: subsFiltered,
+      mePanelHtml: mePanelHtml,
+      likesFiltered: likesFiltered, likesRowHtml: likesRowHtml, likesListHtml: likesListHtml, refreshLikes: refreshLikes,
+      openPopMenu: openPopMenu, openTrackPopMenu: openTrackPopMenu,
+      pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
+      anchorIdOf: anchorIdOf, anchorShortAlbum: anchorShortAlbum, newAnchorState: newAnchorState,
+      anchorListKeys: anchorListKeys, anchorFollowBtnHtml: anchorFollowBtnHtml,
+      anchorTabsHtml: anchorTabsHtml, anchorAlbumRowHtml: anchorAlbumRowHtml,
+      anchorTrackRowHtml: anchorTrackRowHtml, ANCHOR_ORDERS: ANCHOR_ORDERS,
       loadRanking: loadRanking, ensureRankPage: ensureRankPage, viewRank: viewRank,
       rankDefaults: rankDefaults, rankExpect: rankExpect, rankHasCurrent: rankHasCurrent,
       viewCat: viewCat, loadCatalogue: loadCatalogue, refreshCats: refreshCats, showTabbarFromHash: function (hash) {

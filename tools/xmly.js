@@ -159,6 +159,8 @@ const RX = {
   subRank: /^\/fsubscribe-web\/subscribe\/comprehensive\/rank\/[0-9]+$/,
   playpage: /^\/fmobile-track\/fmobile\/track\/playpage\/[1-9][0-9]{0,18}\/ts-[0-9]+$/,
   anchorTracks: /^\/m-revision\/common\/anchor\/queryAnchorTracksByPage$/,
+  albumComments: /^\/m-revision\/common\/album\/queryAlbumCommentsByPage$/,
+  artistHomepage: /^\/mobile-user\/v3\/artist\/homepage\/ts-[0-9]+$/,
   reward: /^\/lite-earn\/ting\/welfare\/rewardDuration\/ts-[0-9]+$/
 };
 const MOBILE_GET = new Set([
@@ -169,10 +171,11 @@ const MOBILE_POST = new Set([
   '/fmobile-track/fmobile/track/v2/baseInfo', '/lite-mobile/audi/func/v1/config',
   '/lite-mobile/audi/func/v1/report', '/favourite-business/favorite/track',
   '/lite-mobile/like/v1/like', '/lite-mobile/like/v1/dislike',
-  '/subscribe/album/subscribe/delete', '/subscribe/album-subscribe/and/ask-anchor-info'
+  '/subscribe/album/subscribe/delete', '/subscribe/album-subscribe/and/ask-anchor-info',
+  '/fans/follow'
 ]);
 const SEARCH_GET = new Set([
-  '/revision/search', '/revision/track/simple', '/revision/user/basic',
+  '/revision/search', '/revision/track/simple', '/revision/user/basic', '/revision/user/pub',
   '/revision/album/v1/simple', '/revision/category/v2/allCategory',
   '/revision/category/v2/albums', '/revision/rank/v3/cluster', '/revision/rank/v3/element'
 ]);
@@ -189,7 +192,7 @@ function isAllowed(originKey, method, path) {
   if (originKey === 'mobile') {
     if (method === 'GET') return MOBILE_GET.has(path) || RX.track.test(path) || RX.homePage.test(path) ||
       RX.albumRec.test(path) || RX.similar.test(path) || RX.subPages.test(path) || RX.subRank.test(path) ||
-      RX.playpage.test(path);
+      RX.playpage.test(path) || RX.artistHomepage.test(path);
     if (method === 'POST') return MOBILE_POST.has(path);
     return false;
   }
@@ -199,7 +202,7 @@ function isAllowed(originKey, method, path) {
   if (originKey === 'pc') return method === 'GET' && PC_GET.has(path);
   if (originKey === 'hotWords') return (method === 'GET' && path === '/hotWordBillboard/list/2.0') ||
     (method === 'POST' && path === '/front-vertical');
-  if (originKey === 'welfare') return (method === 'GET' && path === '/m-revision/common/anchor/queryAnchorTracksByPage') ||
+  if (originKey === 'welfare') return (method === 'GET' && (path === '/m-revision/common/anchor/queryAnchorTracksByPage' || RX.albumComments.test(path))) ||
     (method === 'POST' && RX.reward.test(path));
   return false;
 }
@@ -835,7 +838,7 @@ function coverOf(row) {
   if (!row || typeof row !== 'object') return '';
   const keys = ['coverLarge', 'coverMiddle', 'coverSmall', 'cover_path', 'album_cover_path', 'cover_url',
     'albumCoverPath', 'albumImage', 'albumCover', 'cover', 'avatarPath', 'avatar_url', 'smallPic', 'avatarUrl',
-    'avatar', 'headUrl', 'smallLogo', 'mobileMiddleLogo', 'mobileSmallLogo', 'mobileLargeLogo'];
+    'avatar', 'headUrl', 'smallHeader', 'smallLogo', 'mobileMiddleLogo', 'mobileSmallLogo', 'mobileLargeLogo'];
   for (let i = 0; i < keys.length; i++) {
     const v = row[keys[i]];
     if (typeof v !== 'string' || !v || v.length > 16384 || /[\x00-\x20]/.test(v)) continue;
@@ -865,7 +868,7 @@ function albumOf(row) {
     intro: text(r.intro || r.albumIntro || r.description || r.detail),
     cover: coverOf(r),
     total: nonNeg(r.tracks != null ? r.tracks : (r.totalCount != null ? r.totalCount : (r.albumTrackCount != null ? r.albumTrackCount : r.trackCount))),
-    playCount: nonNeg(r.playCount != null ? r.playCount : (r.albumPlayCount != null ? r.albumPlayCount : r.play)),
+    playCount: nonNeg(r.playCount != null ? r.playCount : (r.albumPlayCount != null ? r.albumPlayCount : (r.playTimes != null ? r.playTimes : r.play))),
     subscribeCount: nonNeg(r.subscribeCount),
     score: score,
     isPaid: flag(r.isPaid != null ? r.isPaid : r.is_paid),
@@ -1414,14 +1417,33 @@ async function album(store, params, opts) {
       const intro = (data.detail && typeof data.detail === 'object') ? data.detail : {};
       const base = (data.album && typeof data.album === 'object') ? data.album : {};
       richIntro = text(intro.introRich || base.introRich || intro.richIntro);
-      /* 接口把主播放在 data.user（旧版/部分专辑才给 data.anchor）；头像也可能只在 album.avatarPath。
-         两个都没有时兜底用 album 上的 uid / nickname / avatarPath 拼一个，播放页主播行才有名字和头像 */
+      /* 详情接口把主播放在 data.user（旧版/部分专辑才给 data.anchor）；头像也可能只在 album.avatarPath。
+         两个都没有时兜底用 album 上的 uid / nickname / avatarPath 拼一个，播放页/专辑页主播行才有名字和头像 */
       const an = (data.anchor && typeof data.anchor === 'object') ? data.anchor
         : ((data.user && typeof data.user === 'object') ? data.user : null);
-      if (an) anchor = { uid: posId(an.uid != null ? an.uid : base.uid), nickname: text(an.nickname || an.name || base.nickname), avatar: coverOf(an) || coverOf(base), intro: text(an.personalDescription || an.personDescribe || an.intro) };
-      else if (base.uid || base.avatarPath || base.nickname) anchor = { uid: posId(base.uid), nickname: text(base.nickname), avatar: coverOf(base), intro: '' };
+      if (an) {
+        const anUid = posId(an.uid);
+        anchor = {
+        uid: anUid || posId(base.uid),
+        nickname: text(an.nickname || an.name || base.nickname),
+        avatar: coverOf(an) || coverOf(base),
+        intro: text(an.personalDescription || an.personDescribe || an.intro),
+        bio: text(an.ptitle || an.personDescribe || an.personalSignature || an.personalDescription || an.intro),
+        verified: flag(an.isVerified),
+        followers: nonNeg(an.followers)
+      };
+      else if (base.uid || base.avatarPath || base.nickname) anchor = { uid: posId(base.uid), nickname: text(base.nickname), avatar: coverOf(base), intro: '', bio: '', verified: false, followers: 0 };
       if (!info.cover) info.cover = coverOf(base);
       if (!info.artist) info.artist = text(base.nickname);
+      /* info 接口（/mobile/v1/album/info）字段比 rec/detail 少：订阅数、播放量、标签、连载状态、简介富文本以 rec/detail 补 */
+      if (!info.subscribeCount) info.subscribeCount = nonNeg(base.subscribeCount != null ? base.subscribeCount : base.subPlayCount);
+      if (!info.playCount) info.playCount = nonNeg(base.playTimes != null ? base.playTimes : base.playCount);
+      if (!info.total) info.total = nonNeg(base.tracks != null ? base.tracks : (base.totalCount != null ? base.totalCount : base.trackCount));
+      if (!info.finished && (base.isFinished === 2 || base.isFinished === true || base.finished === true)) info.finished = true;
+      if (base.isPaid != null && !info.isPaid) info.isPaid = flag(base.isPaid);
+      const baseTags = Array.isArray(base.tags) ? base.tags : (typeof base.tags === 'string' ? base.tags.split(/[,，\s]+/) : []);
+      const tagList = baseTags.map(text).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 8);
+      if ((!info.tags || !info.tags.length) && tagList.length) info.tags = tagList;
     } catch (e) { /* 详情失败不影响基础信息 */ }
     info.richIntro = richIntro;
     info.anchor = anchor;
@@ -1441,7 +1463,7 @@ async function albumInfo(store, albumId, env, opts) {
     intro: data.intro != null ? data.intro : data.detail,
     coverLarge: data.coverLarge, coverMiddle: data.coverMiddle, coverSmall: data.coverSmall,
     tracks: data.tracks != null ? data.tracks : data.totalCount,
-    playCount: data.playCount != null ? data.playCount : data.albumPlayCount,
+    playCount: data.playCount != null ? data.playCount : (data.albumPlayCount != null ? data.albumPlayCount : data.playTimes),
     subscribeCount: data.subscribeCount, isPaid: data.isPaid, isFinished: data.isFinished,
     uid: data.uid, categoryId: data.categoryId, score: data.score
   });
@@ -1684,6 +1706,10 @@ async function related(store, params, opts) {
       if (typeof v === 'object') {
         if (Array.isArray(v.list)) return v.list;
         if (Array.isArray(v.albums)) return v.albums;
+        if (v.albums && typeof v.albums === 'object') {
+          if (Array.isArray(v.albums.list)) return v.albums.list;
+          if (Array.isArray(v.albums.albums)) return v.albums.albums;
+        }
       }
       return [];
     }
@@ -1692,6 +1718,59 @@ async function related(store, params, opts) {
     return {
       recommendations: sectionOf(recRows, '收听本专辑的人也在听', false).albums,
       anchorAlbums: sectionOf(anchorRows, '主播其他专辑', false).albums
+    };
+  });
+}
+
+/* 专辑评价（公开只读接口，返回分页评论 + 当前页平均分 0~10） */
+async function albumComments(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const albumId = requireId(p.albumId, '专辑');
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 10 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 50) pageSize = 10;
+  const key = albumId + ':' + page + ':' + pageSize;
+  return cached(env, 'albumComments', key, TTL.album, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'welfare', '/m-revision/common/album/queryAlbumCommentsByPage', {
+      query: { albumId: albumId, page: page, pageSize: pageSize, v: env.now() }, account: false
+    }, o);
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    const rows = Array.isArray(data.comments) ? data.comments : [];
+    const comments = [];
+    const seen = {};
+    let scoreSum = 0;
+    let scoreCount = 0;
+    rows.forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      const cid = posId(row.id != null ? row.id : row.commentId);
+      if (!cid || seen[cid]) return;
+      seen[cid] = 1;
+      const content = text(row.content).trim().slice(0, 1000);
+      if (!content) return;
+      const rawScore = row.albumScore != null ? row.albumScore : row.score;
+      const sn = Number(rawScore);
+      const score = Number.isFinite(sn) && sn > 0 ? Math.min(10, sn) : 0;
+      if (score > 0) { scoreSum += score; scoreCount++; }
+      comments.push({
+        id: cid,
+        uid: posId(row.uid),
+        nickname: text(row.nickname).trim().slice(0, 60) || '听友',
+        avatar: coverOf({ smallHeader: row.smallHeader, smallLogo: row.smallLogo, avatar: row.avatar, cover: row.cover }),
+        content: content,
+        score: score,
+        likes: nonNeg(row.likes != null ? row.likes : row.likeCount),
+        createdAt: tsMs(row.createdAt != null ? row.createdAt : row.created_at)
+      });
+    });
+    const total = nonNeg(data.totalCount != null ? data.totalCount : data.total);
+    return {
+      albumId: albumId, page: page, pageSize: pageSize, total: total, totalCount: total,
+      hasMore: page * pageSize < total, comments: comments,
+      avgScore: scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 10) / 10 : 0,
+      scoreCount: scoreCount
     };
   });
 }
@@ -1757,6 +1836,97 @@ async function subscriptions(store, params, opts) {
     });
   });
   return { items: items, page: page, pageSize: pageSize, hasMore: data.hasMore === true };
+}
+
+/* 时间戳归一化为毫秒：上游有的给秒、有的给毫秒 */
+function tsMs(v) {
+  const n = Number(v) || 0;
+  if (!n || n < 0) return 0;
+  return n >= 1e12 ? n : n * 1000;
+}
+
+/* 听更新：聚合已订阅专辑的最新若干集（个人数据，不缓存；最多取 8 张专辑，未听优先） */
+const UPDATE_ALBUMS_MAX = 8;
+const UPDATE_TRACKS_PER_ALBUM = 3;
+const UPDATE_MAX = UPDATE_ALBUMS_MAX * UPDATE_TRACKS_PER_ALBUM;
+
+/* 取单张专辑最新若干集：isAsc=false 在倒序/正序专辑下都按最新在前返回 */
+async function latestAlbumTracks(store, albumRef, count, o) {
+  const a = albumRef || {};
+  const res = await request(store, 'GET', 'mobile', '/mobile/v1/album/track/v2', {
+    query: { albumId: a.id, pageId: 1, pageSize: count, isAsc: 'false', device: 'android' },
+    account: 'auto'
+  }, o);
+  const data = (res.data && typeof res.data === 'object') ? res.data : res;
+  const rows = Array.isArray(data.list) ? data.list : (Array.isArray(data.tracks) ? data.tracks : []);
+  const ref = { id: a.id, title: a.title || '', artist: a.artist || '', cover: a.cover || '' };
+  const out = [];
+  const seen = {};
+  rows.forEach(function (row) {
+    if (!row || typeof row !== 'object') return;
+    const t = trackOf(row, { album: ref });
+    if (!t.id || seen[t.id]) return;
+    seen[t.id] = 1;
+    out.push(t);
+  });
+  return out;
+}
+
+async function updates(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  requireCreds(store, env);
+  const p = params || {};
+  let limit = UPDATE_MAX;
+  if (p.limit != null && p.limit !== '') {
+    const n = toInt(p.limit);
+    if (n >= 1) limit = Math.min(UPDATE_MAX, n);
+  }
+  const sub = await subscriptions(store, { page: 1, pageSize: 50 }, o);
+  const rows = (sub.items || []).filter(function (it) { return it && it.album && it.album.id; });
+  rows.sort(function (a, b) {
+    const ua = a.unreadCount > 0 ? 1 : 0, ub = b.unreadCount > 0 ? 1 : 0;
+    if (ua !== ub) return ub - ua;
+    return tsMs(b.updatedAt) - tsMs(a.updatedAt);
+  });
+  const targets = rows.slice(0, UPDATE_ALBUMS_MAX);
+  const out = [];
+  const seen = {};
+  let failed = 0;
+  let cursor = 0;
+  async function worker() {
+    while (cursor < targets.length) {
+      const it = targets[cursor++];
+      let list = [];
+      try { list = await latestAlbumTracks(store, it.album, UPDATE_TRACKS_PER_ALBUM, o); } catch (e) { failed++; list = []; }
+      const at = tsMs(it.updatedAt);
+      list.forEach(function (t) {
+        const tid = String(t.trackId || t.id || '');
+        if (!tid || seen[tid]) return;
+        seen[tid] = 1;
+        out.push({
+          trackId: tid,
+          albumId: it.album.id,
+          albumTitle: it.album.title || t.albumTitle || '',
+          title: t.title || it.latestTitle || '',
+          artist: it.album.artist || t.artist || '',
+          duration: nonNeg(t.duration),
+          cover: it.album.cover || t.cover || '',
+          orderNo: nonNeg(t.orderNo),
+          isPaid: !!t.isPaid,
+          createdAt: tsMs(t.createdAt) || at,
+          updatedAt: at,
+          unreadCount: nonNeg(it.unreadCount)
+        });
+      });
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < 4; i++) workers.push(worker());
+  await Promise.all(workers);
+  if (targets.length && failed === targets.length) throw makeErr('network', '听更新暂时不可用，请稍后重试', 502);
+  out.sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  return { items: out.slice(0, limit) };
 }
 
 async function subscribe(store, params, opts) {
@@ -1942,6 +2112,387 @@ async function historySync(store, params, opts) {
   return { ok: true, syncPoint: syncPoint };
 }
 
+/* ── 主播详情（资料 / 关注 / 专辑 / 声音）── */
+const ANCHOR_TRACKS_MAX = 5000;
+const ANCHOR_ALBUM_PAGES_MAX = 20;
+
+function invalidAnchor() {
+  return makeErr('invalid_anchor', '主播资料暂时无法读取，请重试', 502);
+}
+function anchorImageOf(v) {
+  const s = text(v).trim();
+  return s ? coverOf({ cover: s }) : '';
+}
+function anchorOrderOf(v) {
+  const s = String(v == null ? '' : v);
+  return (s === 'latest' || s === 'oldest' || s === 'popular') ? s : 'default';
+}
+function anchorProfileOf(data, id) {
+  const d = (data && typeof data === 'object') ? data : {};
+  if (String(d.uid) !== String(id)) throw invalidAnchor();
+  const nickname = text(d.nickName).trim();
+  if (!nickname) throw invalidAnchor();
+  const loc = [];
+  [text(d.province).trim(), text(d.city).trim()].forEach(function (s) {
+    if (s && loc.indexOf(s) < 0) loc.push(s);
+  });
+  let intro = '';
+  if (d.description != null) intro = text(d.description);
+  else if (d.personalSignature != null) intro = text(d.personalSignature);
+  else if (d.intro != null) intro = text(d.intro);
+  const level = nonNeg(d.anchorGrade);
+  return {
+    uid: String(id),
+    nickname: nickname,
+    avatar: anchorImageOf(d.cover),
+    background: anchorImageOf(d.background),
+    intro: intro.trim(),
+    verification: text(d.personalDescription).trim(),
+    verified: nonNeg(d.logoType) > 0,
+    level: level > 0 ? level : null,
+    location: loc.join(' · '),
+    fans: nonNeg(d.fansCount),
+    following: nonNeg(d.followingCount),
+    albums: nonNeg(d.albumsCount),
+    tracks: nonNeg(d.tracksCount)
+  };
+}
+
+async function anchorProfile(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
+  return cached(env, 'anchorProfile', uid, TTL.album, !!o.skipCache, async function () {
+    const res = await request(store, 'GET', 'search', '/revision/user/basic', {
+      query: { uid: uid }, account: false
+    }, o);
+    const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+    return anchorProfileOf(data, uid);
+  });
+}
+
+async function anchorFollowState(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
+  const creds = requireCreds(store, env);
+  if (String(creds.uid) === uid) return { uid: uid, self: true, following: false };
+  const res = await request(store, 'GET', 'mobile', '/mobile-user/v3/artist/homepage/ts-' + env.now(), {
+    query: { toUid: uid }, account: true
+  }, o);
+  const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+  const cards = Array.isArray(data.cards) ? data.cards : null;
+  if (!cards) throw invalidAnchor();
+  let row = null;
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    if (!card || typeof card !== 'object' || card.cardType !== 'ArtistPageAnchorInfoModule') continue;
+    const body = card.body;
+    if (!Array.isArray(body) || body.length !== 1) throw invalidAnchor();
+    const r = (body[0] && typeof body[0] === 'object') ? body[0] : {};
+    const ext = (r.anchorExt && typeof r.anchorExt === 'object') ? r.anchorExt : {};
+    if (String(r.id) !== uid || String(ext.anchorUid) !== uid) throw invalidAnchor();
+    row = r;
+    break;
+  }
+  if (!row) throw makeErr('follow_status_unavailable', '移动端未返回关注状态，请重试', 502);
+  const interact = (row.interact && typeof row.interact === 'object') ? row.interact : {};
+  if (typeof interact.isFollowed !== 'boolean') {
+    throw makeErr('follow_status_unavailable', '移动端未返回关注状态，请重试', 502);
+  }
+  return { uid: uid, self: false, following: interact.isFollowed };
+}
+
+async function anchorFollow(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
+  const creds = requireCreds(store, env);
+  if (String(creds.uid) === uid) throw makeErr('invalid_anchor', '不能关注自己', 400);
+  const on = p.on !== false && p.on !== 0 && p.on !== '0' && p.on !== 'false';
+  await request(store, 'POST', 'mobile', '/fans/follow', {
+    data: { isFollow: on, subBizType: 1, toUid: uid, bizType: 11 },
+    form: true, signed: true, account: true
+  }, o);
+  return { uid: uid, following: on };
+}
+
+async function fetchAnchorAlbumPage(store, uid, page, pageSize, env, o) {
+  const pc = pageSize === 10;
+  const res = await request(store, 'GET', pc ? 'pc' : 'search', pc ? '/simple-revision-for-pc/user/pub' : '/revision/user/pub', {
+    query: { uid: uid, page: page, pageSize: pageSize, orderType: 2 },
+    account: false
+  }, o);
+  const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+  if (data.uid != null && String(data.uid) !== uid) throw invalidAnchor();
+  const rows = Array.isArray(data.albumList) ? data.albumList : null;
+  if (!rows || rows.length > 100) throw invalidAnchor();
+  const hasPage = data.page != null && data.page !== '';
+  const returnedPage = hasPage ? nonNeg(data.page) : null;
+  if ((pc || hasPage) && returnedPage !== page) {
+    throw makeErr('repeated_page', '列表分页未前进，请刷新后重试', 502);
+  }
+  const hasSize = data.pageSize != null && data.pageSize !== '';
+  const returnedSize = hasSize ? nonNeg(data.pageSize) : null;
+  if (returnedSize != null && (returnedSize > 100 || (returnedSize > 0 && rows.length > returnedSize))) throw invalidAnchor();
+  let total = null;
+  if (data.filterTotalCount != null) total = nonNeg(data.filterTotalCount);
+  else if (data.totalCount != null) total = nonNeg(data.totalCount);
+  if (data.maxCount != null) {
+    const mx = nonNeg(data.maxCount);
+    if (total == null || mx < total) total = mx;
+  }
+  if (pc && (total == null || returnedSize == null)) throw invalidAnchor();
+  const effectiveSize = pc && returnedSize ? returnedSize : pageSize;
+  const items = [];
+  rows.forEach(function (row) {
+    if (!row || typeof row !== 'object') return;
+    const id = posId(row.id != null ? row.id : row.albumId);
+    if (!id) return;
+    const a = albumOf({
+      albumId: id,
+      title: row.title,
+      nickname: row.anchorNickName != null ? row.anchorNickName : row.nickname,
+      description: row.description,
+      cover: row.coverPath || row.cover,
+      trackCount: row.trackCount,
+      playCount: row.playCount,
+      isPaid: row.isPaid,
+      isFinished: row.isFinished,
+      uid: row.anchorUid != null ? row.anchorUid : row.uid
+    });
+    a.subTitle = text(row.subTitle).trim();
+    a.createdAt = 0;
+    items.push(a);
+  });
+  const hasMore = total != null ? page * effectiveSize < total : rows.length >= effectiveSize;
+  return { items: items, total: total == null ? items.length : total, page: page, pageSize: effectiveSize, hasMore: hasMore };
+}
+
+async function anchorAlbumsAll(store, uid, env, o) {
+  return cached(env, 'anchorAlbumsAll', uid, TTL.album, !!o.skipCache, async function () {
+    const items = [];
+    const seen = {};
+    for (let page = 1; page <= ANCHOR_ALBUM_PAGES_MAX; page++) {
+      const r = await fetchAnchorAlbumPage(store, uid, page, 100, env, o);
+      r.items.forEach(function (a) {
+        if (seen[a.id]) return;
+        seen[a.id] = 1;
+        items.push(a);
+      });
+      if (!r.hasMore) return items;
+      if (!r.items.length) throw makeErr('repeated_page', '列表分页未前进，请刷新后重试', 502);
+    }
+    return items;
+  });
+}
+
+async function anchorAlbumDate(store, uid, albumId, env, o) {
+  const key = uid + ':' + albumId;
+  const hit = cacheGet(env.now(), 'anchorAlbumDate', key);
+  if (hit !== null) return hit;
+  const res = await request(store, 'GET', 'search', '/revision/album/v1/simple', {
+    query: { albumId: albumId }, account: false
+  }, o);
+  const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+  if (String(data.albumId) !== String(albumId)) throw invalidAnchor();
+  const main = (data.albumPageMainInfo && typeof data.albumPageMainInfo === 'object') ? data.albumPageMainInfo : {};
+  if (String(main.anchorUid) !== String(uid)) throw invalidAnchor();
+  const v = text(main.createDate).trim();
+  const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(v);
+  if (!m) throw invalidAnchor();
+  const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, day));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== day) throw invalidAnchor();
+  const ms = dt.getTime();
+  cacheSet(env.now(), 'anchorAlbumDate', key, 24 * 60 * 60 * 1000, ms);
+  return ms;
+}
+
+async function fillAnchorAlbumDates(store, uid, list, env, o) {
+  const out = list.map(function (a) { return Object.assign({}, a); });
+  let cursor = 0;
+  let failed = false;
+  async function worker() {
+    while (!failed && cursor < out.length) {
+      const idx = cursor++;
+      const a = out[idx];
+      try {
+        a.createdAt = await anchorAlbumDate(store, uid, a.id, env, o);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    }
+  }
+  const workers = [];
+  for (let i = 0; i < 4; i++) workers.push(worker());
+  await Promise.all(workers);
+  return out;
+}
+
+function sortAnchorList(items, order) {
+  const a = items.map(function (it, i) { return { it: it, i: i }; });
+  let cmp;
+  if (order === 'popular') {
+    cmp = function (x, y) { return (nonNeg(y.it.playCount) - nonNeg(x.it.playCount)) || (x.i - y.i); };
+  } else if (order === 'latest') {
+    cmp = function (x, y) { return ((Number(y.it.createdAt) || 0) - (Number(x.it.createdAt) || 0)) || (x.i - y.i); };
+  } else if (order === 'oldest') {
+    cmp = function (x, y) { return ((Number(x.it.createdAt) || 0) - (Number(y.it.createdAt) || 0)) || (x.i - y.i); };
+  } else {
+    cmp = function (x, y) { return x.i - y.i; };
+  }
+  return a.sort(cmp).map(function (x) { return x.it; });
+}
+
+async function anchorAlbums(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 10 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 100) pageSize = 10;
+  const order = anchorOrderOf(p.order);
+  if (order === 'default') {
+    const key = uid + ':' + page + ':' + pageSize;
+    return cached(env, 'anchorAlbums', key, TTL.album, !!o.skipCache, async function () {
+      const r = await fetchAnchorAlbumPage(store, uid, page, pageSize, env, o);
+      return { uid: uid, order: order, page: page, pageSize: r.pageSize, total: r.total, hasMore: r.hasMore, items: r.items };
+    });
+  }
+  let all = await anchorAlbumsAll(store, uid, env, o);
+  if (order === 'latest' || order === 'oldest') all = await fillAnchorAlbumDates(store, uid, all, env, o);
+  else all = all.map(function (a) { return Object.assign({}, a); });
+  const sorted = sortAnchorList(all, order);
+  const total = sorted.length;
+  const items = sorted.slice((page - 1) * pageSize, page * pageSize);
+  return { uid: uid, order: order, page: page, pageSize: pageSize, total: total, hasMore: page * pageSize < total, items: items };
+}
+
+function anchorTrackRowOf(row, uid) {
+  if (!row || typeof row !== 'object') throw invalidAnchor();
+  const info = (row.trackInfo && typeof row.trackInfo === 'object') ? row.trackInfo : {};
+  const stats = (row.statCountInfo && typeof row.statCountInfo === 'object') ? row.statCountInfo : {};
+  const id = posId(info.id);
+  const created = tsMs(info.createdTime);
+  if (!id || String(row.id) !== id || String(info.anchorId) !== uid ||
+    !created || created > 8640000000000000 || !text(info.title).trim()) throw invalidAnchor();
+  return trackOf({
+    trackId: id,
+    albumId: info.albumId,
+    albumTitle: info.albumTitle,
+    title: info.title,
+    duration: info.duration,
+    cover: info.cover,
+    playCount: stats.playCount,
+    isPaid: info.isPaid,
+    createdAt: created
+  });
+}
+
+async function fetchAnchorTrackPage(store, uid, page, pageSize, env, o) {
+  if (page < 1 || page > MAX_PAGE || pageSize < 1 || pageSize > 100) throw makeErr('invalid_page', '页码无效', 400);
+  const res = await request(store, 'GET', 'welfare', '/m-revision/common/anchor/queryAnchorTracksByPage', {
+    query: { anchorId: uid, page: page, pageSize: pageSize, asc: false },
+    account: false
+  }, o);
+  const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
+  const rows = Array.isArray(data.trackDetailInfos) ? data.trackDetailInfos : null;
+  const hasPage = data.page != null && data.page !== '';
+  const hasSize = data.pageSize != null && data.pageSize !== '';
+  const returnedPage = hasPage ? nonNeg(data.page) : null;
+  const returnedSize = hasSize ? nonNeg(data.pageSize) : null;
+  const hasTotal = data.totalCount != null && data.totalCount !== '';
+  const rawTotal = hasTotal ? nonNeg(data.totalCount) : null;
+  if ((hasPage && returnedPage !== page) || returnedSize == null || returnedSize > pageSize) {
+    throw makeErr('repeated_page', '列表分页未前进，请刷新后重试', 502);
+  }
+  if (!rows || rows.length > pageSize || (returnedSize !== pageSize && returnedSize !== rows.length) || rawTotal == null) {
+    throw invalidAnchor();
+  }
+  const total = Math.min(rawTotal, ANCHOR_TRACKS_MAX);
+  const items = [];
+  const seen = {};
+  rows.forEach(function (row) {
+    const t = anchorTrackRowOf(row, uid);
+    if (seen[t.id]) return;
+    seen[t.id] = 1;
+    items.push(t);
+  });
+  return { items: items, page: page, pageSize: pageSize, total: total, reportedTotal: rawTotal, hasMore: page * pageSize < total };
+}
+
+async function anchorTracksAll(store, uid, env, o) {
+  return cached(env, 'anchorTracksAll', uid, TTL.album, !!o.skipCache, async function () {
+    const items = [];
+    const seen = {};
+    let expectedTotal = null;
+    const maxPages = Math.ceil(ANCHOR_TRACKS_MAX / 100);
+    for (let page = 1; page <= maxPages; page++) {
+      const r = await fetchAnchorTrackPage(store, uid, page, 100, env, o);
+      if (expectedTotal == null) expectedTotal = r.total;
+      else if (r.total !== expectedTotal) throw makeErr('catalogue_changed', '列表已更新，请重新排序', 502);
+      r.items.forEach(function (t) {
+        if (seen[t.id]) throw makeErr('repeated_page', '列表分页重复，请刷新后重试', 502);
+        seen[t.id] = 1;
+        items.push(t);
+      });
+      if (!r.hasMore) return items;
+      if (!r.items.length) throw makeErr('repeated_page', '列表分页未前进，请刷新后重试', 502);
+    }
+    return items;
+  });
+}
+
+async function anchorAlbumTitles(store, uid, env, o) {
+  const map = {};
+  try {
+    const all = await anchorAlbumsAll(store, uid, env, o);
+    all.forEach(function (a) { if (a && a.id) map[String(a.id)] = a.title || ''; });
+  } catch (e) { /* 取不到专辑名不影响声音列表 */ }
+  return map;
+}
+
+async function anchorTracks(store, params, opts) {
+  const o = opts || {};
+  const env = envOf(o);
+  const p = params || {};
+  const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
+  const page = p.page == null || p.page === '' ? 1 : toInt(p.page);
+  let pageSize = p.pageSize == null || p.pageSize === '' ? 20 : toInt(p.pageSize);
+  if (page < 1 || page > MAX_PAGE) throw makeErr('invalid_page', '页码无效', 400);
+  if (pageSize < 1 || pageSize > 100) pageSize = 20;
+  const order = anchorOrderOf(p.order);
+  let pageData;
+  if (order === 'default') {
+    const key = uid + ':' + page + ':' + pageSize;
+    pageData = await cached(env, 'anchorTracks', key, TTL.album, !!o.skipCache, function () {
+      return fetchAnchorTrackPage(store, uid, page, pageSize, env, o);
+    });
+  } else {
+    const all = await anchorTracksAll(store, uid, env, o);
+    const sorted = sortAnchorList(all, order);
+    const total = sorted.length;
+    pageData = {
+      items: sorted.slice((page - 1) * pageSize, page * pageSize),
+      page: page, pageSize: pageSize, total: total, hasMore: page * pageSize < total
+    };
+  }
+  const titles = await anchorAlbumTitles(store, uid, env, o);
+  const items = pageData.items.map(function (t) {
+    const c = Object.assign({}, t);
+    if (!c.albumTitle && titles[String(c.albumId)]) c.albumTitle = titles[String(c.albumId)];
+    return c;
+  });
+  return { uid: uid, order: order, page: page, pageSize: pageData.pageSize, total: pageData.total, hasMore: pageData.hasMore, items: items };
+}
+
 /* 下载信息（供 UI 展示文件名/音质） */
 async function downloadInfo(store, params, opts) {
   const p = params || {};
@@ -1959,8 +2510,9 @@ module.exports = {
   ORIGINS, QUALITIES, KEY_AUTH, KEY_ENABLED,
   status, loginConfig, loginSms, loginVerify, importCred, logout,
   quota, claim,
-  home, categories, catalogue, ranking, search, hotwords, album, albumTracks, track, url, related,
-  profile, subscriptions, subscribe, likes, like, history, historySync, downloadInfo,
+  home, categories, catalogue, ranking, search, hotwords, album, albumTracks, albumComments, track, url, related,
+  profile, subscriptions, subscribe, updates, likes, like, history, historySync, downloadInfo,
+  anchorProfile, anchorFollowState, anchorFollow, anchorAlbums, anchorTracks,
   resolveStreamUrl, isCdnAllowed, isValidMediaUrl,
   _internals: {
     request, attempt, isAllowed, isSignedAllowed, isPublicRead, isReadOnlyRequest,

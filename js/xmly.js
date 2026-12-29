@@ -38,17 +38,24 @@
     hotwords: { ipc: 'hotwords', path: 'hotwords', method: 'GET' },
     album: { ipc: 'album', path: 'album', method: 'GET' },
     albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
+    albumComments: { ipc: 'albumComments', path: 'albumComments', method: 'GET' },
     track: { ipc: 'track', path: 'track', method: 'GET' },
     url: { ipc: 'url', path: 'url', method: 'GET' },
     downloadInfo: { ipc: 'downloadInfo', path: 'download-info', method: 'GET' },
     related: { ipc: 'related', path: 'related', method: 'GET' },
     profile: { ipc: 'profile', path: 'profile', method: 'GET' },
     subscriptions: { ipc: 'subscriptions', path: 'subscriptions', method: 'GET' },
+    updates: { ipc: 'updates', path: 'updates', method: 'GET' },
     subscribe: { ipc: 'subscribe', path: 'subscribe', method: 'POST', body: true },
     likes: { ipc: 'likes', path: 'likes', method: 'GET' },
     like: { ipc: 'like', path: 'like', method: 'POST', body: true },
     history: { ipc: 'history', path: 'history', method: 'GET' },
     historySync: { ipc: 'historySync', path: 'history/sync', method: 'POST', body: true },
+    anchorProfile: { ipc: 'anchorProfile', path: 'anchor/profile', method: 'GET' },
+    anchorAlbums: { ipc: 'anchorAlbums', path: 'anchor/albums', method: 'GET' },
+    anchorTracks: { ipc: 'anchorTracks', path: 'anchor/tracks', method: 'GET' },
+    anchorFollowState: { ipc: 'anchorFollowState', path: 'anchor/follow-state', method: 'GET' },
+    anchorFollow: { ipc: 'anchorFollow', path: 'anchor/follow', method: 'POST', body: true },
     progressGet: { ipc: 'progressGet', path: 'progress', method: 'GET' },
     progressPut: { ipc: 'progressPut', path: 'progress', method: 'POST', body: true }
   };
@@ -66,8 +73,12 @@
     hotwords: { mode: 'fresh', ttl: 10 * MIN, keep: DAY },
     album: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
     albumTracks: { mode: 'swr', ttl: DAY, keep: 7 * DAY },
+    albumComments: { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY },
     track: { mode: 'swr', ttl: DAY, keep: 7 * DAY },
-    related: { mode: 'swr', ttl: DAY, keep: 7 * DAY }
+    related: { mode: 'swr', ttl: DAY, keep: 7 * DAY },
+    anchorProfile: { mode: 'swr', ttl: 10 * MIN, keep: 2 * DAY },
+    anchorAlbums: { mode: 'swr', ttl: 15 * MIN, keep: 7 * DAY },
+    anchorTracks: { mode: 'swr', ttl: 10 * MIN, keep: 2 * DAY }
   };
   function isEmptyHome(v) {
     return !v || !Array.isArray(v.sections) || !v.sections.length;
@@ -81,7 +92,7 @@
       return k !== 'refresh' && p[k] != null && p[k] !== '';
     }).sort().map(function (k) {
       let v = p[k];
-      if (k === 'id' || k === 'trackId' || k === 'albumId') v = normId(v);
+      if (k === 'id' || k === 'trackId' || k === 'albumId' || k === 'uid') v = normId(v);
       else if (typeof v === 'string') v = v.trim();
       return k + '=' + v;
     });
@@ -345,13 +356,24 @@
     const o = p || {};
     return call('url', { trackId: normId(id), quality: o.quality || quality() });
   }
-  function related(id, opts) { return call('related', { albumId: normId(id), refresh: opts && opts.refresh ? '1' : '' }); }
+  function related(id, opts) { return call('related', { albumId: normId(id), v: 2, refresh: opts && opts.refresh ? '1' : '' }); }
+  function albumComments(id, p) {
+    const o = p || {};
+    return call('albumComments', {
+      albumId: normId(id), page: o.page || 1, pageSize: o.pageSize || 10,
+      refresh: o.refresh ? '1' : ''
+    });
+  }
   function profile() { return call('profile'); }
   function subscriptions(p) {
     const o = p || {};
     return call('subscriptions', { page: o.page || 1, pageSize: o.pageSize || 30 });
   }
   function subscribe(albumId, on) { return call('subscribe', { albumId: normId(albumId), on: !!on }); }
+  function updates(p) {
+    const o = p || {};
+    return call('updates', { limit: o.limit || 24 });
+  }
   function likes(p) {
     const o = p || {};
     return call('likes', { page: o.page || 1, pageSize: o.pageSize || 30 });
@@ -378,6 +400,25 @@
     const o = opts || {};
     return call('downloadInfo', { trackId: normId(trackId), quality: o.quality || quality() });
   }
+  function anchorProfile(uid, opts) {
+    return call('anchorProfile', { uid: normId(uid), refresh: opts && opts.refresh ? '1' : '' });
+  }
+  function anchorAlbums(uid, p) {
+    const o = p || {};
+    return call('anchorAlbums', {
+      uid: normId(uid), page: o.page || 1, pageSize: o.pageSize || 10,
+      order: o.order || 'default', refresh: o.refresh ? '1' : ''
+    });
+  }
+  function anchorTracks(uid, p) {
+    const o = p || {};
+    return call('anchorTracks', {
+      uid: normId(uid), page: o.page || 1, pageSize: o.pageSize || 20,
+      order: o.order || 'default', refresh: o.refresh ? '1' : ''
+    });
+  }
+  function anchorFollowState(uid) { return call('anchorFollowState', { uid: normId(uid) }); }
+  function anchorFollow(uid, on) { return call('anchorFollow', { uid: normId(uid), on: !!on }); }
 
   /* 下载一章：桌面本地走 IPC 保存到「下载/星海FM」；网页/安卓走 /api/xmly/stream */
   async function download(item, opts) {
@@ -424,8 +465,9 @@
     importCred: function (credential, deviceId) { return call('importCred', { credential: credential, deviceId: deviceId || '' }); },
     logout: function () { return call('logout'); },
     quota: quota, claim: claim,
-    home, categories, catalogue, ranking, search, hotwords, album, albumTracks, track, url: songUrl, songUrl, related,
-    profile, subscriptions, subscribe, likes, like, history, historySync, downloadInfo, download,
+    home, categories, catalogue, ranking, search, hotwords, album, albumTracks, albumComments, track, url: songUrl, songUrl, related,
+    profile, subscriptions, subscribe, updates, likes, like, history, historySync, downloadInfo, download,
+    anchorProfile, anchorAlbums, anchorTracks, anchorFollowState, anchorFollow,
     progressGet: function () { return call('progressGet'); },
     progressPut: progressPut,
     loadProgress: loadProgress,

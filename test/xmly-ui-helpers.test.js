@@ -100,7 +100,89 @@ test('pageOf：子路由判定', function () {
   assert.strictEqual(U.pageOf(['album', '123']), 'album');
   assert.strictEqual(U.pageOf(['me']), 'me');
   assert.strictEqual(U.pageOf(['downloads']), 'downloads');
+  assert.strictEqual(U.pageOf(['anchor', '6364041']), 'anchor');
   assert.strictEqual(U.pageOf(['nope']), 'home');
+});
+
+test('anchorIdOf：仅接受正整数主播 UID', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.anchorIdOf('6364041'), '6364041');
+  assert.strictEqual(U.anchorIdOf(6364041), '6364041');
+  assert.strictEqual(U.anchorIdOf('0'), '');
+  assert.strictEqual(U.anchorIdOf('-3'), '');
+  assert.strictEqual(U.anchorIdOf('12a'), '');
+  assert.strictEqual(U.anchorIdOf(''), '');
+  assert.strictEqual(U.anchorIdOf(null), '');
+});
+
+test('anchorShortAlbum：按 ｜/| 截取专辑短名', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.anchorShortAlbum('简七投资周报｜提高经济敏感度'), '简七投资周报');
+  assert.strictEqual(U.anchorShortAlbum('A|B'), 'A');
+  assert.strictEqual(U.anchorShortAlbum('  独立声音  '), '独立声音');
+  assert.strictEqual(U.anchorShortAlbum(''), '');
+  assert.strictEqual(U.anchorShortAlbum(null), '');
+});
+
+test('newAnchorState：默认页签/排序与切换时保留上次排序', function () {
+  const U = load()._internals;
+  const a = U.newAnchorState('123', null);
+  assert.strictEqual(a.uid, '123');
+  assert.strictEqual(a.tab, 'album');
+  assert.strictEqual(a.orders.album, 'default');
+  assert.strictEqual(a.orders.track, 'default');
+  assert.strictEqual(a.albums.length, 0);
+  const b = U.newAnchorState('123', { tab: 'track', orders: { album: 'latest', track: 'popular' } });
+  assert.strictEqual(b.tab, 'track');
+  assert.strictEqual(b.orders.album, 'latest');
+  assert.strictEqual(b.orders.track, 'popular');
+  const c = U.newAnchorState('123', { orders: { album: 'bogus' } });
+  assert.strictEqual(c.orders.album, 'default');
+});
+
+test('anchorListKeys：专辑/声音列表字段映射', function () {
+  const U = load()._internals;
+  const a = U.anchorListKeys('album');
+  assert.strictEqual(a.items, 'albums');
+  assert.strictEqual(a.total, 'albumTotal');
+  const t = U.anchorListKeys('track');
+  assert.strictEqual(t.items, 'tracks');
+  assert.strictEqual(t.total, 'trackTotal');
+});
+
+test('anchorFollowBtnHtml：自身隐藏、已关注/登录后可识别、未就绪禁用', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.anchorFollowBtnHtml({ follow: 'self' }), '');
+  const following = U.anchorFollowBtnHtml({ follow: 'following' });
+  assert.ok(following.indexOf('已关注') >= 0);
+  assert.ok(following.indexOf('xa-an-follow on') >= 0);
+  assert.ok(following.indexOf('aria-pressed="true"') >= 0);
+  const loggedOut = U.anchorFollowBtnHtml({ follow: 'logged_out' });
+  assert.ok(loggedOut.indexOf('登录后关注') >= 0);
+  const pending = U.anchorFollowBtnHtml({ follow: 'loading', followLoading: true });
+  assert.ok(pending.indexOf('disabled') >= 0);
+});
+
+test('anchorTabsHtml：页签计数取资料统计并带排序按钮', function () {
+  const U = load()._internals;
+  const html = U.anchorTabsHtml({ tab: 'album', orders: { album: 'latest', track: 'default' }, profile: { albums: 14, tracks: 1576 } });
+  assert.ok(html.indexOf('专辑 <span class="cnt">(14)</span>') >= 0);
+  assert.ok(html.indexOf('声音 <span class="cnt">(1576)</span>') >= 0);
+  assert.ok(html.indexOf('data-xa="anchor-order"') >= 0);
+  assert.ok(html.indexOf('data-order="latest"') >= 0);
+  assert.ok(html.indexOf('xa-an-order on') >= 0);
+});
+
+test('anchorTrackRowHtml：副标题按 专辑 · 时长 · 播放量 拼装', function () {
+  const U = load()._internals;
+  const html = U.anchorTrackRowHtml({
+    trackId: '9001', albumId: '700', albumTitle: '简七投资周报｜提高经济敏感度', duration: 514, playCount: 960, title: '第 12 期'
+  });
+  assert.ok(html.indexOf('data-xa="anchor-track"') >= 0);
+  assert.ok(html.indexOf('data-album="700"') >= 0);
+  assert.ok(html.indexOf('简七投资周报') >= 0);
+  assert.ok(html.indexOf('8:34') >= 0);
+  assert.ok(html.indexOf('960 次播放') >= 0);
 });
 
 test('showTabbar：仅在线首页/分类/榜单/我的显示底栏，子页与本地/其他频道隐藏', function () {
@@ -379,6 +461,7 @@ test('closeTopLayer：没有浮层不消费返回；先收多选抽屉，再按�
   const removed = [];
   const dom = {};
   function el(id) { return { id: id, parentNode: { removeChild: function (n) { removed.push(n.id); delete dom[n.id]; } } }; }
+  dom.xaPopRoot = el('xaPopRoot');
   dom.xaSheetRoot = el('xaSheetRoot');
   dom.xaConfirmRoot = el('xaConfirmRoot');
   dom.xaLoginRoot = el('xaLoginRoot');
@@ -386,12 +469,17 @@ test('closeTopLayer：没有浮层不消费返回；先收多选抽屉，再按�
     addEventListener: function () {},
     getElementById: function (id) { return dom[id] || null; }
   } } });
+  UI2._internals.S.login.ticker = 7;
   assert.strictEqual(UI2.closeTopLayer(), true);
-  assert.deepStrictEqual(removed, ['xaSheetRoot'], '最上层的操作表先收');
+  assert.deepStrictEqual(removed, ['xaPopRoot'], '悬浮菜单最先收');
+  assert.strictEqual(UI2._internals.S.login.ticker, 7, '收悬浮菜单不影响登录轮询');
   assert.strictEqual(UI2.closeTopLayer(), true);
-  assert.deepStrictEqual(removed, ['xaSheetRoot', 'xaConfirmRoot']);
+  assert.deepStrictEqual(removed, ['xaPopRoot', 'xaSheetRoot'], '操作表第二');
   assert.strictEqual(UI2.closeTopLayer(), true);
-  assert.deepStrictEqual(removed, ['xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot']);
+  assert.deepStrictEqual(removed, ['xaPopRoot', 'xaSheetRoot', 'xaConfirmRoot']);
+  assert.strictEqual(UI2.closeTopLayer(), true);
+  assert.deepStrictEqual(removed, ['xaPopRoot', 'xaSheetRoot', 'xaConfirmRoot', 'xaLoginRoot']);
+  assert.strictEqual(UI2._internals.S.login.ticker, 0, '收登录框时清登录轮询');
   assert.strictEqual(UI2.closeTopLayer(), false, '浮层收完交给页面返回');
 });
 
@@ -723,4 +811,446 @@ test('首页榜单速览：不传死 id，走后端默认榜单', function () {
   const SRC2 = fs.readFileSync(path.join(ROOT, 'js/xmly-ui.js'), 'utf8');
   assert.ok(SRC2.indexOf('X.ranking({})') >= 0, '首页榜单速览用后端默认榜单');
   assert.strictEqual(SRC2.indexOf('X.ranking({ categoryId: 1'), -1, '首页不写死全站分类 id');
+});
+
+/* ── 收听历史（我的-历史）── */
+test('historyDayLabel：今天 / 昨天 / M月D日 / 跨年补年份 / 无时间归更早', function () {
+  const U = load()._internals;
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+  assert.strictEqual(U.historyDayLabel(0), '更早');
+  assert.strictEqual(U.historyDayLabel(new Date(y, m, d, 0, 5).getTime()), '今天');
+  assert.strictEqual(U.historyDayLabel(new Date(y, m, d - 1, 23, 59).getTime()), '昨天');
+  const older = new Date(y, m, d - 3, 12);
+  assert.strictEqual(U.historyDayLabel(older.getTime()),
+    (older.getFullYear() === y ? '' : older.getFullYear() + '年') + (older.getMonth() + 1) + '月' + older.getDate() + '日');
+  const cross = new Date(y - 1, 5, 8, 12);
+  assert.strictEqual(U.historyDayLabel(cross.getTime()), (y - 1) + '年6月8日');
+});
+
+test('historyGroups：按自然日分组、保持倒序、无时间归入「更早」', function () {
+  const U = load()._internals;
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+  const t0 = new Date(y, m, d, 10).getTime();
+  const t1 = new Date(y, m, d - 1, 12).getTime();
+  const t2 = new Date(y, m, d - 1, 8).getTime();
+  const list = [
+    { trackId: 'a', updatedAt: t0 },
+    { trackId: 'b', updatedAt: t1 },
+    { trackId: 'c', updatedAt: t2 },
+    { trackId: 'z', updatedAt: 0 }
+  ];
+  const groups = U.historyGroups(list);
+  assert.deepStrictEqual(Array.from(groups, function (g) { return g.label; }), ['今天', '昨天', '更早']);
+  assert.deepStrictEqual(Array.from(groups[1].items, function (x) { return x.trackId; }), ['b', 'c'], '同一天内部保持原顺序');
+  assert.strictEqual(groups[2].items[0].trackId, 'z');
+});
+
+test('historyFiltered：按标题 / 专辑 / 主播过滤，忽略大小写与首尾空格', function () {
+  const now = Date.now();
+  const UI = load();
+  const U = UI._internals;
+  U.S.cloudHistory = [
+    { trackId: '1', title: '第 12 集：论捧逗', albumTitle: '郭德纲超清经典相声集', duration: 300, position: 10, updatedAt: now },
+    { trackId: '2', title: '明朝那些事儿 第01集', albumTitle: '明朝那些事儿', duration: 900, position: 5, updatedAt: now }
+  ];
+  U.S.me.histQ = '';
+  assert.strictEqual(U.historyFiltered().length, 2);
+  U.S.me.histQ = '  相声  ';
+  assert.deepStrictEqual(Array.from(U.historyFiltered(), function (x) { return x.trackId; }), ['1'], '空格被忽略且可匹配专辑名');
+  U.S.me.histQ = '明朝';
+  assert.deepStrictEqual(Array.from(U.historyFiltered(), function (x) { return x.trackId; }), ['2']);
+  U.S.me.histQ = '不存在的关键词';
+  assert.strictEqual(U.historyFiltered().length, 0);
+});
+
+test('historyItemHtml：封面 56、两行标题、已听 m:ss / m:ss、进度条与 ⋮ 菜单', function () {
+  const U = load()._internals;
+  const html = U.historyItemHtml({ trackId: '7', title: '第 12 集：论捧逗（现场版）', albumTitle: '郭德纲超清经典相声集', duration: 310, position: 122 });
+  assert.ok(html.indexOf('xa-cov s56') >= 0, '封面 56');
+  assert.ok(html.indexOf('xa-ht">第 12 集：论捧逗（现场版）<') >= 0);
+  assert.ok(html.indexOf('xa-hs">郭德纲超清经典相声集<') >= 0);
+  assert.ok(html.indexOf('已听 2:02 / 5:10') >= 0, '已听位置 / 总时长');
+  assert.ok(html.indexOf('<i style="width:39%"></i>') >= 0, '按进度计算条宽');
+  assert.ok(html.indexOf('data-xa="play-history" data-tid="7"') >= 0);
+  assert.ok(html.indexOf('data-xa="hist-menu" data-tid="7"') >= 0, '行尾 ⋮ 操作入口');
+
+  const done = U.historyItemHtml({ trackId: '8', title: 'T', duration: 100, position: 10, done: true });
+  assert.ok(done.indexOf('已听 1:40 / 1:40') >= 0, '已听完按满进度展示');
+  assert.ok(done.indexOf('<i style="width:100%"></i>') >= 0);
+
+  const noDur = U.historyItemHtml({ trackId: '9', title: 'T', duration: 0, position: 0, done: true });
+  assert.ok(noDur.indexOf('已听完') >= 0);
+  assert.strictEqual(noDur.indexOf('xa-hbar'), -1, '缺时长时不画进度条');
+});
+
+test('viewMe：页签 听更新 / 订阅 / 历史 / 收藏，默认听更新，账号卡与共享搜索/刷新', function () {
+  const now = Date.now();
+  const UI = load({
+    xmly: {
+      loadProgress: function () { return Promise.resolve(); },
+      history: function () { return Promise.resolve({ items: [], hasMore: false }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true, uid: '10086024', nickname: '听书人', avatar: '' };
+  U.S.me = {
+    loaded: true, loading: false, err: '', profile: { nickname: '听书人', uid: '10086024' },
+    subs: [{ album: { id: '61', title: '未读书', artist: '主播A' }, latestTitle: '第 3 集', unreadCount: 2, updatedAt: now }],
+    likes: [],
+    updates: [{ trackId: 'u1', albumId: '61', title: '第 3 集：新章节', albumTitle: '未读书', artist: '主播A', duration: 125, cover: '', createdAt: now, updatedAt: now, unreadCount: 2 }],
+    history: [],
+    tab: 'upd', subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false,
+    histQ: '', histBusy: false, likeQ: '', likeBusy: false
+  };
+  U.S.quota = { remainingSeconds: 3600 };
+  U.S.continueAt = Date.now();
+  U.S.cloudHistory = [{ trackId: '1', title: '第 12 集：论捧逗', albumTitle: '郭德纲超清经典相声集', duration: 300, position: 300, updatedAt: Math.floor(now / 1000) }];
+  U.S.cloudMore = true;
+  const html = U.viewMe(['me']);
+  assert.ok(html.indexOf('class="xa-metabs"') >= 0, '新页签容器');
+  const order = ['听更新', '订阅', '历史', '收藏'].map(function (label) { return html.indexOf('>' + label + '</button>'); });
+  assert.ok(order.every(function (i) { return i > 0; }) && order[0] < order[1] && order[1] < order[2] && order[2] < order[3], '页签顺序 听更新 / 订阅 / 历史 / 收藏');
+  assert.ok(html.indexOf('class="on" data-xa="me-tab" data-id="upd">听更新') >= 0, '默认听更新选中');
+  assert.strictEqual(html.indexOf('xa-stats'), -1, '去掉与页签重复的三格统计');
+  assert.ok(html.indexOf('可用听时') >= 0 && html.indexOf('领取听时') >= 0, '账号卡保留听时与领取');
+  assert.ok(html.indexOf('UID 10086024 · 站点共享账号') >= 0, '账号卡 UID 行合并站点共享账号');
+  assert.ok(html.indexOf('placeholder="搜索收听内容"') >= 0, '共享搜索框');
+  assert.ok(html.indexOf('data-xa="me-refresh"') >= 0, '共享刷新按钮');
+  assert.ok(html.indexOf('data-xa-me-panel') >= 0);
+  assert.ok(html.indexOf('class="xa-strip"') >= 0, '订阅专辑横排');
+  assert.ok(html.indexOf('class="xa-badge">2<') >= 0, '未读角标');
+  assert.ok(html.indexOf('xa-upday">今天<') >= 0, '按今天分组');
+  assert.ok(html.indexOf('data-xa="play-update" data-tid="u1"') >= 0);
+  assert.ok(html.indexOf('data-xa="upd-menu" data-tid="u1"') >= 0);
+  assert.ok(html.indexOf('0:02:05') >= 0 || html.indexOf('2:05') >= 0, '显示时长');
+
+  U.S.me.histQ = '不存在';
+  const filtered = U.viewMe(['me']);
+  assert.ok(filtered.indexOf('没有找到相关更新') >= 0, '搜索无结果给出空态');
+  assert.ok(filtered.indexOf('xa-hsearch has-q') >= 0, '有搜索词时显示清空按钮');
+
+  U.S.me.histQ = ''; U.S.me.tab = 'history';
+  const histHtml = U.viewMe(['me']);
+  assert.ok(histHtml.indexOf('class="on" data-xa="me-tab" data-id="history">历史') >= 0, '历史选中态');
+  assert.ok(histHtml.indexOf('xa-hgh">今天<') >= 0, '历史按今天分组');
+  assert.ok(histHtml.indexOf('已听 5:00 / 5:00') >= 0);
+  assert.ok(histHtml.indexOf('data-xa="me-more-history"') >= 0, '云端还有更多时显示加载更多');
+  U.S.me.histQ = '不存在';
+  const histFiltered = U.viewMe(['me']);
+  assert.ok(histFiltered.indexOf('没有找到相关记录') >= 0);
+  assert.strictEqual(histFiltered.indexOf('data-xa="me-more-history"'), -1, '搜索态不显示加载更多');
+
+  U.S.me.histQ = ''; U.S.me.tab = '';
+  const defHtml = U.viewMe(['me']);
+  assert.ok(defHtml.indexOf('class="on" data-xa="me-tab" data-id="upd">听更新') >= 0, '未指定页签时默认听更新');
+});
+
+test('updatesFiltered / updItemHtml / updatesListHtml：搜索过滤、封面 56、副标题与 ⋮ 菜单', function () {
+  const U = load()._internals;
+  const now = Date.now();
+  U.S.me.updates = [
+    { trackId: 'u1', albumId: '61', title: '第 3 集：新章节', albumTitle: '未读书', artist: '主播A', duration: 125, createdAt: now, updatedAt: now },
+    { trackId: 'u2', albumId: '62', title: '第 8 集：另一本', albumTitle: '明朝那些事儿', artist: '主播B', duration: 900, createdAt: now - 2 * 86400000, updatedAt: now }
+  ];
+  U.S.me.histQ = '';
+  assert.strictEqual(U.updatesFiltered().length, 2);
+  U.S.me.histQ = ' 明朝 ';
+  assert.deepStrictEqual(Array.from(U.updatesFiltered(), function (x) { return x.trackId; }), ['u2'], '按专辑/标题过滤');
+
+  const row = U.updItemHtml(U.S.me.updates[0]);
+  assert.ok(row.indexOf('class="xa-uprow"') >= 0);
+  assert.ok(row.indexOf('xa-cov s56') >= 0, '封面 56');
+  assert.ok(row.indexOf('xa-upt">第 3 集：新章节<') >= 0);
+  assert.ok(row.indexOf('xa-ups">未读书 · 主播A<') >= 0, '副标题 专辑 · 主播');
+  assert.ok(row.indexOf('xa-upd">2:05<') >= 0, '时长');
+  assert.ok(row.indexOf('data-xa="play-update" data-tid="u1"') >= 0);
+  assert.ok(row.indexOf('data-xa="upd-menu" data-tid="u1"') >= 0);
+
+  U.S.me.histQ = '';
+  const list = U.updatesListHtml();
+  assert.ok(list.indexOf('xa-upday">今天<') >= 0 && list.indexOf('xa-upday">') >= 0);
+  assert.ok(/xa-upday">\d+月\d+日</.test(list), '更早的条目按日期分组');
+  U.S.me.updates = []; U.S.me.loaded = true; U.S.me.loading = false; U.S.me.updatesLoading = false;
+  U.S.me.updatesErr = '';
+  assert.ok(U.updatesListHtml().indexOf('暂时没有更新') >= 0);
+  U.S.me.updatesErr = '网络异常';
+  assert.ok(U.updatesListHtml().indexOf('加载失败') >= 0);
+  U.S.me.histQ = 'abc';
+  U.S.me.updatesErr = '';
+  assert.ok(U.updatesListHtml().indexOf('没有找到相关更新') >= 0);
+});
+
+test('subsStripHtml：订阅专辑横排（最多 5 列布局）与未读角标、无未读不画角标', function () {
+  const U = load()._internals;
+  U.S.me.subs = [
+    { album: { id: '61', title: '未读书', cover: '' }, unreadCount: 2, latestTitle: '第 3 集' },
+    { album: { id: '62', title: '已读完', cover: '' }, unreadCount: 0, latestTitle: '第 9 集' }
+  ];
+  U.S.me.histQ = '';
+  const html = U.subsStripHtml();
+  assert.ok(html.indexOf('class="xa-strip"') >= 0);
+  assert.ok(html.indexOf('data-xa="album" data-id="61"') >= 0);
+  assert.ok(html.indexOf('xa-badge">2<') >= 0);
+  assert.ok(html.indexOf('xa-name">未读书<') >= 0);
+  assert.ok(html.indexOf('data-id="62"') >= 0);
+  assert.strictEqual(html.indexOf('xa-badge">0<'), -1, '无未读不画角标');
+  U.S.me.histQ = '不存在的书';
+  assert.strictEqual(U.subsStripHtml(), '', '搜索无命中不显示横排');
+});
+
+test('loadUpdates：成功写入列表与失败保留错误态', async function () {
+  const UI = load({
+    xmly: {
+      updates: function () { return Promise.resolve({ items: [{ trackId: 'u1', title: '新章节' }] }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true };
+  U.S.me.updates = null; U.S.me.updatesLoading = false; U.S.me.updatesErr = '';
+  await U.loadUpdates();
+  assert.strictEqual(U.S.me.updates.length, 1);
+  assert.strictEqual(U.S.me.updates[0].trackId, 'u1');
+  assert.strictEqual(U.S.me.updatesLoading, false);
+  assert.strictEqual(U.S.me.updatesErr, '');
+
+  const UI2 = load({ xmly: { updates: function () { return Promise.reject(Object.assign(new Error('网络异常'), { code: 'net' })); } } });
+  const U2 = UI2._internals;
+  U2.S.status = { loggedIn: true };
+  U2.S.me.updates = null; U2.S.me.updatesErr = '';
+  await U2.loadUpdates();
+  assert.strictEqual(U2.S.me.updatesLoading, false);
+  assert.strictEqual(U2.S.me.updatesErr, '网络异常');
+  assert.deepStrictEqual(Array.from(U2.S.me.updates), []);
+});
+
+test('refreshHistory / loadMoreHistory：重拉第 1 页与追加下一页去重', async function () {
+  const pages = {
+    1: { items: [{ trackId: '1', title: 'A', updatedAt: 3000 }], hasMore: true },
+    2: { items: [{ trackId: '2', title: 'B', updatedAt: 2000 }, { trackId: '1', title: 'A', updatedAt: 3000 }], hasMore: false }
+  };
+  const calls = [];
+  const UI = load({
+    xmly: {
+      loadProgress: function () { return Promise.resolve(); },
+      history: function (p) { calls.push(p); return Promise.resolve(pages[p.page]); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true };
+  U.S.cloudHistory = [{ trackId: '1', title: 'A', updatedAt: 3000000 }];
+  U.S.cloudPage = 1; U.S.cloudMore = true;
+  U.loadMoreHistory();
+  await new Promise(function (r) { setTimeout(r, 0); });
+  assert.strictEqual(calls[0].page, 2, '续拉第 2 页');
+  assert.deepStrictEqual(Array.from(U.S.cloudHistory, function (x) { return x.trackId; }), ['1', '2'], '保留已加载记录并追加新记录，同 trackId 不重复');
+  assert.strictEqual(U.S.cloudPage, 2);
+  assert.strictEqual(U.S.cloudMore, false);
+  assert.strictEqual(U.S.me.moreLoading, false);
+
+  U.S.cloudPage = 3;
+  await U.refreshHistory();
+  assert.strictEqual(calls[calls.length - 1].page, 1, '刷新重拉第 1 页');
+  assert.strictEqual(calls[calls.length - 1].pageSize, 20);
+  assert.deepStrictEqual(Array.from(U.S.cloudHistory, function (x) { return x.trackId; }), ['1']);
+  assert.strictEqual(U.S.cloudPage, 1);
+  assert.strictEqual(U.S.cloudMore, true);
+  assert.strictEqual(U.S.me.histBusy, false);
+
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(CSS.indexOf('.xa-metabs button.on') >= 0 && CSS.indexOf('.xa-hitem') >= 0 && CSS.indexOf('.xa-hbar') >= 0);
+  assert.ok(CSS.indexOf('.xa-cov.s56') >= 0);
+  assert.ok(/\.xa-ht\{[^}]*-webkit-line-clamp:2/.test(CSS), '标题两行省略');
+});
+
+test('likesFiltered / likesRowHtml / likesListHtml：收藏搜索过滤、三行信息行与 ⋮ 更多入口', function () {
+  const UI = load();
+  const U = UI._internals;
+  U.S.me = {
+    loaded: true, loading: false, err: '', profile: null, subs: [], likes: [
+      { trackId: '7', title: '第137期：富人不说却在默默做的33件事', artist: '简七财知道', albumTitle: '简七财知道', duration: 896, albumId: '900' },
+      { trackId: '8', title: '第12集 旧钟楼', artist: '林知远', albumTitle: '长夜故事集', duration: 1335, albumId: '901' }
+    ], history: [], tab: 'likes',
+    subsMore: false, likesMore: true, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false,
+    histQ: '', histBusy: false, likeBusy: false
+  };
+  assert.strictEqual(U.likesFiltered().length, 2);
+  U.S.me.histQ = '  简七  ';
+  assert.deepStrictEqual(Array.from(U.likesFiltered(), function (x) { return x.trackId; }), ['7'], '忽略空格并匹配主播');
+  U.S.me.histQ = '长夜';
+  assert.deepStrictEqual(Array.from(U.likesFiltered(), function (x) { return x.trackId; }), ['8'], '匹配专辑名');
+  U.S.me.histQ = '不存在';
+  assert.strictEqual(U.likesFiltered().length, 0);
+
+  U.S.me.histQ = '';
+  const row = U.likesRowHtml(U.S.me.likes[0]);
+  assert.ok(row.indexOf('class="xa-lrow"') >= 0);
+  assert.ok(row.indexOf('xa-cov s56') >= 0, '封面 56');
+  assert.ok(row.indexOf('xa-lt">第137期：富人不说却在默默做的33件事<') >= 0, '标题');
+  assert.ok(row.indexOf('xa-ls">简七财知道<') >= 0, '主播');
+  assert.ok(row.indexOf('xa-lm">14:56<') >= 0, '时长');
+  assert.ok(row.indexOf('data-xa="play-track" data-id="7"') >= 0, '点整行播放');
+  assert.ok(row.indexOf('data-xa="like-menu" data-id="7"') >= 0, '行尾 ⋮ 打开更多菜单');
+  assert.strictEqual(row.indexOf('xa-row-play'), -1, '不再放播放圆钮');
+
+  const list = U.likesListHtml();
+  assert.ok(list.indexOf('data-xa="me-more-likes"') >= 0, '还有更多时显示加载更多');
+  U.S.me.histQ = '不存在';
+  const noHit = U.likesListHtml();
+  assert.strictEqual(noHit.indexOf('data-xa="me-more-likes"'), -1, '搜索态不显示加载更多');
+  assert.strictEqual(noHit.indexOf('xa-lrow'), -1, '搜索态不展示未命中行');
+
+  U.S.me.likes = []; U.S.me.histQ = '';
+  assert.ok(U.likesListHtml().indexOf('还没有收藏的声音') >= 0);
+  U.S.me.likes = null; U.S.me.loaded = false; U.S.me.loading = true;
+  assert.ok(U.likesListHtml().indexOf('正在加载收藏') >= 0, '加载态优先于搜索空态');
+  U.S.me.histQ = 'abc';
+  assert.ok(U.likesListHtml().indexOf('正在加载收藏') >= 0, '加载中带关键词也不闪现无结果');
+  U.S.me.loading = false; U.S.me.likes = []; U.S.me.loaded = true;
+  assert.ok(U.likesListHtml().indexOf('没有找到相关收藏') >= 0);
+});
+
+test('viewMe 收藏页签：统一搜索栏 + 刷新 + 收藏列表（行内 ⋮ 打开悬浮菜单）', function () {
+  const UI = load({
+    xmly: {
+      loadProgress: function () { return Promise.resolve(); },
+      history: function () { return Promise.resolve({ items: [], hasMore: false }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true, uid: '10086024', nickname: '听书人', avatar: '' };
+  U.S.me = {
+    loaded: true, loading: false, err: '', profile: { nickname: '听书人', uid: '10086024' }, subs: [], history: [],
+    likes: [
+      { trackId: '7', title: '第137期', artist: '简七财知道', duration: 896, albumId: '900' },
+      { trackId: '8', title: '第12集 旧钟楼', artist: '林知远', duration: 1335, albumId: '901' }
+    ],
+    tab: 'likes', subsMore: false, likesMore: false, historyMore: false, subsPage: 1, likesPage: 1, historyPage: 1, moreLoading: false,
+    histQ: '', histBusy: false, likeBusy: false
+  };
+  U.S.quota = { remainingSeconds: 3600 };
+  U.S.continueAt = Date.now();
+  const html = U.viewMe(['me']);
+  assert.ok(html.indexOf('class="on" data-xa="me-tab" data-id="likes">收藏') >= 0, '收藏选中态');
+  assert.ok(html.indexOf('placeholder="搜索收听内容"') >= 0, '搜索栏在页签上方');
+  assert.ok(html.indexOf('data-xa="me-refresh"') >= 0, '刷新按钮');
+  assert.ok(html.indexOf('data-xa-me-panel') >= 0);
+  assert.ok(html.indexOf('data-xa="like-menu" data-id="7"') >= 0, '行尾 ⋮');
+  assert.ok(html.indexOf('data-xa="play-track" data-id="7"') >= 0, '点整行播放');
+  assert.ok(html.indexOf('data-xa-tid="8"') >= 0);
+  assert.strictEqual(html.indexOf('xa-hsearch has-q'), -1, '无搜索词时不显示清空');
+  U.S.me.histQ = '简七';
+  const filtered = U.viewMe(['me']);
+  assert.ok(filtered.indexOf('xa-hsearch has-q') >= 0, '有搜索词时显示清空');
+  assert.ok(filtered.indexOf('value="简七"') >= 0, '输入框保留搜索词');
+  assert.ok(filtered.indexOf('data-xa-tid="7"') >= 0 && filtered.indexOf('data-xa-tid="8"') === -1, '按关键词过滤收藏列表');
+  U.S.me.histQ = '';
+});
+
+test('refreshLikes：重拉收藏第 1 页、重置分页与状态', async function () {
+  const toasts = [];
+  const calls = [];
+  const UI = load({
+    ui: { toast: function (m, t) { toasts.push([m, t]); } },
+    xmly: {
+      likes: function (p) { calls.push(p); return Promise.resolve({ items: [{ trackId: '9', title: '新收藏' }], hasMore: true }); }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true };
+  U.S.me.likes = [{ trackId: '1' }, { trackId: '2' }];
+  U.S.me.likesPage = 3; U.S.me.likesMore = false; U.S.me.likeBusy = false;
+  await U.refreshLikes();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].page, 1);
+  assert.strictEqual(calls[0].pageSize, 30);
+  assert.deepStrictEqual(Array.from(U.S.me.likes, function (x) { return x.trackId; }), ['9']);
+  assert.strictEqual(U.S.me.likesPage, 1);
+  assert.strictEqual(U.S.me.likesMore, true);
+  assert.strictEqual(U.S.me.likeBusy, false);
+  assert.ok(toasts.some(function (x) { return x[0] === '已刷新收藏'; }));
+
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(CSS.indexOf('.xa-lrow') >= 0 && CSS.indexOf('.xa-lmore') >= 0 && CSS.indexOf('.xa-llist') >= 0);
+  assert.ok(/\.xa-lt\{[^}]*-webkit-line-clamp:2/.test(CSS), '收藏标题两行省略');
+  assert.ok(CSS.indexOf('.xa-pop-menu') >= 0 && CSS.indexOf('.xa-pop-mask') >= 0);
+  assert.ok(/\.xa-lmore \.i\{[^}]*rotate\(90deg\)/.test(CSS), '更多按钮竖排三点');
+});
+
+test('openPopMenu / openTrackPopMenu：悬浮菜单渲染、禁用项、点空白收起与收藏切换', async function () {
+  const likes = [];
+  const removed = [];
+  let rootEl = null;
+  let clicks = [];
+  const menuEl = { style: {} };
+  const viewEl = {
+    appendChild: function (n) { rootEl = n; },
+    getBoundingClientRect: function () { return { top: 0, left: 0, width: 390, height: 800 }; }
+  };
+  const rowEl = { getBoundingClientRect: function () { return { top: 200, left: 0, width: 374, height: 80 }; } };
+  const anchor = {
+    closest: function (sel) {
+      if (sel.indexOf('.xa-view') >= 0) return viewEl;
+      if (sel.indexOf('.xa-lrow') >= 0) return rowEl;
+      return null;
+    }
+  };
+  const doc = {
+    addEventListener: function () {},
+    getElementById: function (id) { return id === 'xaPopRoot' && rootEl ? rootEl : null; },
+    createElement: function () {
+      const el = {
+        id: '', className: '', style: {}, innerHTML: '',
+        parentNode: null,
+        appendChild: function () {},
+        querySelector: function (sel) { return sel === '.xa-pop-menu' ? menuEl : null; },
+        addEventListener: function (type, fn) { if (type === 'click') clicks.push(fn); },
+        contains: function (b) { return b && b.inside === true; }
+      };
+      el.parentNode = { removeChild: function (n) { removed.push(n.id); if (rootEl === n) rootEl = null; } };
+      return el;
+    }
+  };
+  const UI = load({
+    globals: { document: doc },
+    ui: { toast: function () {} },
+    xmly: {
+      like: function (tid, albumId, on) { likes.push([tid, albumId, on]); return Promise.resolve(); },
+      buildTrack: function (t) { return t; }
+    }
+  });
+  const U = UI._internals;
+  U.S.status = { loggedIn: true };
+  U.S.me.likes = [{ trackId: '7', title: '第137期', albumId: '900' }];
+  U.S.me.loaded = true;
+  U.S.me.likesPage = 1;
+
+  U.openTrackPopMenu(anchor, { trackId: '7', title: '第137期', albumId: '900' }, U.S.me.likes, '900', 'likes');
+  assert.ok(rootEl, '菜单挂到 .xa-view');
+  const html = rootEl.innerHTML;
+  assert.ok(html.indexOf('播放') >= 0 && html.indexOf('加入播放队列') >= 0 && html.indexOf('下一集播放') >= 0);
+  assert.ok(html.indexOf('下载') >= 0 && html.indexOf('查看专辑') >= 0);
+  assert.ok(html.indexOf('取消收藏') >= 0, '收藏页里显示取消收藏');
+  assert.ok(html.indexOf('is-off') === -1, '有专辑时查看专辑可点');
+  assert.strictEqual(menuEl.style.left !== undefined && menuEl.style.top !== undefined, true, '定位已写入');
+
+  const btn = function (i) {
+    return { inside: true, classList: { contains: function () { return false; } }, getAttribute: function () { return String(i); }, closest: function (sel) { return sel === '[data-xa-pop]' ? this : null; } };
+  };
+  clicks[0]({ target: btn(5) });
+  await new Promise(function (r) { setImmediate(r); });
+  assert.deepStrictEqual(likes, [['7', '900', false]], '点取消收藏调用 X.like(on=false)');
+  assert.ok(removed.indexOf('xaPopRoot') >= 0, '点菜单项后收起');
+
+  clicks = [];
+  rootEl = null;
+  U.openTrackPopMenu(anchor, { trackId: '8', title: '未收藏', albumId: '' }, [{ trackId: '8', title: '未收藏', albumId: '' }], '', 'updates');
+  assert.ok(rootEl.innerHTML.indexOf('>收藏<') >= 0 && rootEl.innerHTML.indexOf('取消收藏') === -1, '未收藏时显示收藏');
+  assert.ok(rootEl.innerHTML.indexOf('is-off') >= 0, '无专辑时查看专辑置灰');
+  clicks[0]({ target: { inside: true, classList: { contains: function () { return true; } }, getAttribute: function () { return '4'; }, closest: function (sel) { return sel === '[data-xa-pop]' ? this : null; } } });
+  assert.ok(rootEl, '置灰项点击不关闭菜单');
+
+  clicks[0]({ target: { closest: function () { return null; } } });
+  assert.strictEqual(rootEl, null, '点空白处收起');
 });

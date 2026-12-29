@@ -330,14 +330,18 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 @media (hover:hover){
   .xp-album:hover span{color:var(--pg-accent)}
 }
-.xp-anchor{display:flex;align-items:center;gap:9px;margin-top:14px;min-height:30px;min-width:0}
+.xp-anchor{display:flex;align-items:center;gap:9px;margin-top:14px;min-height:30px;min-width:0;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.xp-anchor:disabled{cursor:default}
+.xp-anchor:not(:disabled):hover .xp-anchor-name{color:var(--pg-accent)}
+.xp-anchor-arrow{flex:none;width:15px;height:15px;color:var(--pg-dim);opacity:0;transition:opacity .15s}
+.xp-anchor:not(:disabled):hover .xp-anchor-arrow,.xp-anchor:focus-visible .xp-anchor-arrow{opacity:1}
 .xp-ava{
   width:30px;height:30px;border-radius:50%;overflow:hidden;flex:none;
   display:grid;place-items:center;background:var(--pg-cont);border:1px solid var(--pg-line);color:var(--pg-dim);
 }
 .xp-ava img{width:100%;height:100%;object-fit:cover;display:block}
 .xp-anchor-name{
-  min-width:0;font-size:13.5px;line-height:20px;font-weight:400;color:var(--pg-txt);
+  flex:1;min-width:0;font-size:13.5px;line-height:20px;font-weight:400;color:var(--pg-txt);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 

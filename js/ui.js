@@ -107,7 +107,7 @@
       mpLrcLike: $('mpLrcLike'), mpLrcBack: $('mpLrcBack'), mpLrcPlay: $('mpLrcPlay'), mpLrcNext: $('mpLrcNext'),
       /* 喜马拉雅播放页（XMPlus 版式，仅 #sheet.is-xmly 显示） */
       xpRoot: $('xpRoot'), xpCollapse: $('xpCollapse'), xpTitle: $('xpTitle'), xpAlbum: $('xpAlbum'), xpAlbumText: $('xpAlbumText'),
-      xpAvaImg: $('xpAvaImg'), xpAnchorName: $('xpAnchorName'), xpCov: $('xpCov'), xpCovImg: $('xpCovImg'), xpCovChar: $('xpCovChar'),
+      xpAvaImg: $('xpAvaImg'), xpAnchorName: $('xpAnchorName'), xpAnchor: $('xpAnchor'), xpCov: $('xpCov'), xpCovImg: $('xpCovImg'), xpCovChar: $('xpCovChar'),
       xpPrev: $('xpPrev'), xpBack: $('xpBack'), xpPlay: $('xpPlay'), xpFwd: $('xpFwd'), xpNext: $('xpNext'),
       xpScrub: $('xpScrub'), xpTip: $('xpTip'), xpCur: $('xpCur'), xpDur: $('xpDur'),
       xpRate: $('xpRate'), xpSleep: $('xpSleep'), xpLoop: $('xpLoop'), xpQueue: $('xpQueue'), xpMore: $('xpMore'),
@@ -1835,6 +1835,9 @@
     document.body.classList.toggle('abcat-route', abcatRoute);
     /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
     document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
+    /* 主播详情页：整页铺暖色底（沿用全屏播放器 #9C4324 色系，见 css/xmly.css） */
+    const xmlyAnchor = state.view === 'xmly' && !state.q && !!state.xmlySub && state.xmlySub[0] === 'anchor';
+    document.body.classList.toggle('xmly-anchor-route', xmlyAnchor);
     /* 本地有声书：页面自带频道标签，搜索从头部按钮进入；手机端收起壳层顶栏（去掉左上角 logo），桌面端隐藏顶栏搜索 */
     const abLocalRoute = state.view === 'audiobook' && !state.q;
     document.body.classList.toggle('ab-local-route', abLocalRoute);
@@ -14106,10 +14109,18 @@
      切集时用序号兜住晚到的响应，避免把上一集的头像画到新一集上。 */
   let xpAnchorSeq = 0;
   let xpAnchorFor = '';
+  let xpAnchorUid = '';
   function xpSetAnchor(anchor, artist) {
     const a = anchor || {};
     const name = a.nickname || artist || '';
     if (refs.xpAnchorName) refs.xpAnchorName.textContent = name || '喜马拉雅主播';
+    xpAnchorUid = String(a.uid || '');
+    if (refs.xpAnchor) {
+      const ok = !!xpAnchorUid;
+      refs.xpAnchor.disabled = !ok;
+      refs.xpAnchor.title = ok ? '查看主播详情' : '';
+      refs.xpAnchor.setAttribute('aria-label', ok ? '查看主播详情' : '主播');
+    }
     if (refs.xpAvaImg) {
       const url = String(a.avatar || '');
       const fb = 'assets/xmly/avatar-default.svg';
@@ -14179,6 +14190,12 @@
     if (!t || !t.xmly || !t.albumId) return;
     closeSheet();
     go('#/audiobook/online/album/' + encodeURIComponent(String(t.albumId)));
+  }
+  /* 打开主播详情：同样先收起播放页 */
+  function openXpAnchor() {
+    if (!xpAnchorUid) return;
+    closeSheet();
+    go('#/audiobook/online/anchor/' + encodeURIComponent(xpAnchorUid));
   }
 
   function paintTime(cur, dur) {
@@ -15752,6 +15769,7 @@
     if (refs.xpRoot) {
       refs.xpCollapse.addEventListener('click', closeSheet);
       refs.xpAlbum.addEventListener('click', openXpAlbum);
+      if (refs.xpAnchor) refs.xpAnchor.addEventListener('click', openXpAnchor);
       refs.xpPlay.addEventListener('click', function () { P.toggle(); });
       refs.xpPrev.addEventListener('click', function () { stepPrevNext(-1); });
       refs.xpNext.addEventListener('click', function () { stepPrevNext(1); });
