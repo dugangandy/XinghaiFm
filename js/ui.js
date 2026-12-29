@@ -9310,7 +9310,8 @@
   /* 列表副标题：接口给的 subtitle 是「正在直播：节目名」，列表里只留节目名，干净些 */
   function radioSubText(st) {
     const raw = String((st && st.sub) || '').trim();
-    if (!raw) return '暂无节目单';
+    /* 补充台（喜马拉雅）没有节目单数据，别写「暂无节目单」误导成台里没排播 */
+    if (!raw) return (st && st.source === 'xm') ? '喜马拉雅直播 · 64k' : '暂无节目单';
     if (raw.indexOf('正在直播') === 0) {
       return raw.replace(/^正在直播[：:]\s*/, '').trim() || '正在直播';
     }
@@ -9680,12 +9681,14 @@
     return html;
   }
   function radioRowHtml(st, i, playingId) {
+    /* 补充台要标来源：同一列表里混着云听与喜马拉雅，不标用户分不清音质差异 */
+    const srcTag = st.source === 'xm' ? '<span class="radio-tag xm">喜马拉雅</span>' : '';
     return '<button type="button" class="radio-row' + (String(playingId) === String(st.id) ? ' playing' : '') + '"' +
       ' data-i="' + i + '" data-rid="radio:' + esc(st.id) + '" data-rsid="' + esc(st.id) + '">' +
       '<span class="radio-row-img">' +
         (st.image ? '<img loading="lazy" src="' + esc(st.image) + '" alt="">' : icon('radio')) + '</span>' +
       '<span class="radio-row-meta">' +
-        '<span class="radio-row-name">' + esc(st.title) + '</span>' +
+        '<span class="radio-row-name">' + esc(st.title) + srcTag + '</span>' +
         '<span class="radio-row-sub">' + esc(radioSubText(st)) + '</span>' +
       '</span>' +
       '<span class="radio-row-live">' + icon('radio') + '直播中</span>' +
@@ -9853,7 +9856,7 @@
       let list;
       /* 只取元数据（不带直播 URL）：服务端可缓存 1 小时，本地台打开快得多；
          起播时再单独取一次带 URL 的完整数据。 */
-      try { list = await FM.ytradio.stations({ provinceCode: prov, meta: true }); }
+      try { list = await FM.ytradio.stations({ provinceCode: prov, meta: true, extra: true }); }
       catch (e) {
         if (!wrap.isConnected || my !== seq) return;
         listEl.innerHTML = radioErrHtml('本地台加载失败：' + (e.message || ''), '重试');
@@ -9978,7 +9981,7 @@
       panelEl.innerHTML = '<div class="radio-group-head">' + esc(name) + '</div>' +
         '<div class="radio-list">' + radioSkeletonHtml(6) + '</div>';
       let list;
-      try { list = await FM.ytradio.stations({ provinceCode: code, meta: true }); }
+      try { list = await FM.ytradio.stations({ provinceCode: code, meta: true, extra: true }); }
       catch (e) {
         if (!wrap.isConnected || s !== listSeq) return;
         panelEl.innerHTML = radioErrHtml('电台加载失败：' + (e.message || ''), '重试');

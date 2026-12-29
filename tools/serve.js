@@ -60,6 +60,7 @@ const ALIST = require('./alist');
 const ASSUBS = require('./subs');
 /* 云听广播：中央台/地方台目录、节目单、回听（明文 JSON + 公开 sign） */
 const YT = require('./yt');
+const XM = require('./xmradio');
 
 const GEO = require('./geo');
 /* 在线音乐（网易云）：管理员扫码登录，Cookie 存 fm.db，全站用户共用 */
@@ -1542,7 +1543,7 @@ async function handleRequest(req, res) {
     viaCookie = !!ck;
     if (!sess) {
       /* 转码缓存也是媒体，用同一张 media 票据（<audio>/<video> 带不了 Authorization 头） */
-      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download' || p === '/api/xmly/stream')
+      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download' || p === '/api/xmly/stream' || p.indexOf('/api/xm/playlist/') === 0)
         ? 'media'
         : (p.indexOf('/api/cover/') === 0 ? 'cover'
           : (p === '/api/alist/raw' ? 'alist'
@@ -3008,7 +3009,38 @@ async function handleRequest(req, res) {
     } catch (e) {
       /* 日志只记 name，不打印 sign/timestamp */
       console.warn('[yt] ' + name + ' 失败：' + (e && e.message));
-      return send(res, 502, '云听接口失败：' + (e && e.message));
+      return send(res, (e && e.status) || 502, '云听接口失败：' + (e && e.message));
+    }
+  }
+
+  /* ── 喜马拉雅补充台直播清单反代（/api/xm/playlist/<id>/<64|24>.m3u8）──
+     喜马拉雅清单域只放行 Origin=https://www.ximalaya.com，浏览器 hls.js 直连会 403；
+     这里在服务端取清单（不带 Origin，200），回吐给同源页面。清单里的分片是绝对 CDN 地址
+     且 ACAO:*，由播放器直连，不必再代理。安卓原生 ExoPlayer 走原始直链，不经此处。 */
+  if (p.indexOf('/api/xm/playlist/') === 0) {
+    const m = /^\/api\/xm\/playlist\/(\d{1,19})\/(64|24)\.m3u8$/.exec(p);
+    if (!m) return send(res, 400, 'bad playlist path');
+    try {
+      const url = await XM.playlistUrl(m[1], m[2]);
+      if (!url) return send(res, 404, 'no line');
+      const up = await fetch(url, {
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+          'referer': 'https://www.ximalaya.com/',
+          'accept': '*/*'
+        }
+      });
+      if (!up.ok) return send(res, 502, 'upstream ' + up.status);
+      const text = await up.text();
+      return send(res, 200, text, {
+        'content-type': 'application/vnd.apple.mpegurl',
+        'access-control-allow-origin': '*',
+        'cache-control': 'no-store'
+      });
+    } catch (e) {
+      console.warn('[xm] playlist ' + m[1] + '/' + m[2] + ' 失败：' + (e && e.message));
+      return send(res, 502, 'xm playlist: ' + (e && e.message));
     }
   }
 

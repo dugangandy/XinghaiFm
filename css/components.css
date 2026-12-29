@@ -1710,6 +1710,11 @@ body.radio-list-route .search{display:none !important}
 .radio-row-sub{font-size:12.5px;color:var(--dim);line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .radio-row.playing .radio-row-name{color:#fff;font-weight:700}
 .radio-row.playing .radio-row-sub{color:var(--cyan)}
+/* 来源角标：喜马拉雅补充台（云听未收录的地市台），只在补充台上出现 */
+.radio-tag{margin-left:6px;font-size:10.5px;font-weight:600;line-height:1;padding:2px 5px;border-radius:5px;
+  vertical-align:2px;white-space:nowrap;border:1px solid var(--line-2);color:var(--dim)}
+.radio-tag.xm{color:#ff9a76;background:rgba(255,102,51,.14);border-color:rgba(255,102,51,.28)}
+.fm-light .radio-tag.xm{color:#c2410c;background:rgba(255,102,51,.1);border-color:rgba(255,102,51,.25)}
 .radio-row-live{display:none;flex:none;align-items:center;gap:4px;font-size:11px;font-weight:600;color:var(--bad-ink);white-space:nowrap}
 .radio-row-live .i{width:12px;height:12px}
 .radio-row.playing .radio-row-live{display:inline-flex}

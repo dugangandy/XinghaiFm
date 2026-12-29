@@ -46,6 +46,31 @@
   /* 直连 MP3（ytcastmp3.../stream_xxx.mp3）不能交给 hls.js，播放器按后缀走 <audio> */
   function isDirectUrl(u) { return /\.mp3(\?|$)/i.test(String(u || '')); }
 
+  /* 相对地址补绝对：安卓原生 ExoPlayer 不接受相对 URL；fm://app 下补成 fm://app/... */
+  function toAbs(u) {
+    const s = String(u || '');
+    if (!s) return s;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || s.indexOf('//') === 0) return s;
+    try { return new URL(s, location.href).href; } catch (e) { return s; }
+  }
+
+  /* 给喜马拉雅补充台的代理地址签名：远程桌面把相对地址换成带 ?t= 的绝对地址，
+     本地/浏览器保持相对（走同源 cookie），最后统一补绝对，hls.js 与 ExoPlayer 都能用。 */
+  async function signXm(s) {
+    const sign = function (u) {
+      if (!u) return Promise.resolve(u);
+      return Promise.resolve(FM.fs.signedUrl(u, null)).catch(function () { return u; }).then(toAbs);
+    };
+    async function map(arr) {
+      const out = [];
+      for (let i = 0; i < (arr || []).length; i++) out.push(await sign(arr[i]));
+      return out;
+    }
+    s.loUrls = await map(s.loUrls);
+    s.hiUrls = await map(s.hiUrls);
+    s.ytUrls = await map(s.ytUrls);
+  }
+
   function normStation(it) {
     /* playUrlMulti 实测是单个 URL 字符串（不是数组）；都兼容 */
     const multi = Array.isArray(it.playUrlMulti)
@@ -61,6 +86,8 @@
     const sub0 = String(it.subtitle || '').trim();
     return {
       id: String(it.contentId),
+      /* 来源：云听(yting) / 喜马拉雅补充台(xm)。列表角标与「跳过央广兜底」都靠它 */
+      source: /^xm:/.test(String(it.contentId || '')) ? 'xm' : 'yt',
       title: String(it.title || ''),
       sub: /^暂无节目单/.test(sub0) ? '' : sub0,
       image: it.image || '',
@@ -132,6 +159,8 @@
       provinceCode: o.provinceCode || ''
     };
     if (o.meta) params._meta = '1';
+    /* 省份页要「云听台 + 喜马拉雅补充台」拼在一起的列表；榜单与全部电台不带这个参数 */
+    if (o.extra) params._extra = '1';
     /* 缓存键不带 _fresh：强刷结果要写回同一份 meta 缓存 */
     const key = 'stations|' + JSON.stringify(params);
     if (o.fresh) params._fresh = '1';
@@ -154,6 +183,25 @@
      同时并行取 H5 的 playUrlHigh 高品质主线；H5 失败只降级为 PC 线路，不阻断起播。 */
   async function station(id, provinceCode) {
     const sid = String(id || '');
+    /* 喜马拉雅补充台：单台详情由服务端向喜马拉雅取，没有 H5 高品质主线可并 */
+    if (sid.indexOf('xm:') === 0) {
+      const it = await ytFetch('xmStation', { id: sid });
+      if (!it) return null;
+      const s = normStation(it);
+      /* 直连 vs 代理：桌面端（含远程）由主进程改写请求头直连原始清单；安卓壳原生 ExoPlayer
+         不发 Origin，也直连原始清单；只有纯浏览器（serve.js 页面）走同源代理，避开 Origin 403。 */
+      const direct = !!((window.fmNative && window.fmNative.isDesktop) || (FM.android && FM.android.canRadioHls));
+      if (direct) {
+        s.loUrls = uniqUrls([it._rawHigh, it._rawLow]);
+        s.hiUrls = [];
+        s.ytUrls = s.loUrls.slice();
+      } else if (FM.fs && FM.fs.signedUrl) {
+        await signXm(s);
+      } else {
+        s.loUrls = s.loUrls.map(toAbs); s.hiUrls = s.hiUrls.map(toAbs); s.ytUrls = s.ytUrls.map(toAbs);
+      }
+      return s;
+    }
     const [it, h5] = await Promise.all([
       ytFetch('station', { id: sid, provinceCode: provinceCode || '' }),
       ytFetch('lines', { broadcastId: sid }).catch(function () { return null; })
@@ -219,6 +267,8 @@
 
   /* 某台某天的节目单（含已播节目的回听地址）。date 形如 2026-12-22 */
   async function programs(broadcastId, date) {
+    /* 补充台（喜马拉雅）没有节目单与回听，直接回空，别拿 xm: id 去问云听 */
+    if (String(broadcastId || '').indexOf('xm:') === 0) return [];
     const list = await ytFetch('programs', { broadcastId: broadcastId, date: date });
     return (list || []).map(normProgram)
       .filter(function (p) { return p.name && p.end > p.start; })
@@ -377,7 +427,10 @@
 
   /* 一个台的候选直播线路：标准/高品质（lo -> hi）在前，央广公开直链兜底（取不到不阻塞） */
   async function resolveStream(st) {
-    const urls = uniqUrls([].concat(st.loUrls || [], st.hiUrls || [], st.ytUrls || []));
+    const src = st || {};
+    const urls = uniqUrls([].concat(src.loUrls || [], src.hiUrls || [], src.ytUrls || []));
+    /* 补充台（喜马拉雅）没有云听/央广对应台，别拿台名去匹配央广备线 */
+    if (src.source === 'xm') return urls;
     try {
       const alt = matchCnr(await cnrFallback(), st.title);
       if (alt) alt.forEach(function (u) { if (u && urls.indexOf(u) < 0) urls.push(u); });
@@ -426,6 +479,7 @@
   function stationMeta(st) {
     return {
       id: String(st.id || ''),
+      source: st.source || 'yt',
       title: String(st.title || ''),
       sub: String(st.sub || '').trim(),
       image: st.image || '',

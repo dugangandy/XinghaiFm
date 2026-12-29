@@ -8,7 +8,7 @@
     return orig.apply(process, arguments);
   };
 })();
-const { app, BrowserWindow, ipcMain, dialog, protocol, net, nativeTheme, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, net, nativeTheme, Menu, shell, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -272,6 +272,27 @@ async function serveCover(name, libId) {
   } catch (e) {
     return new Response('not found', { status: 404 });
   }
+}
+
+/* 喜马拉雅补充台直播直连（桌面端 hls.js）：喜马拉雅清单域只放行 Origin=https://www.ximalaya.com，
+   桌面渲染进程从 fm://app 直连会被 403。这里在请求头把 Origin/Referer 改写成 ximalaya 官方站，
+   再把响应的 ACAO 改成 *（去掉 credentials），让渲染进程的跨源 XHR 通过——与云听直连走同一条已验证的路径。 */
+const XM_ORIGIN_RULE = { urls: ['https://*.ximalaya.com/*'] };
+function installXmStreamHeaders(ses) {
+  try {
+    ses.webRequest.onBeforeSendHeaders(XM_ORIGIN_RULE, function (details, cb) {
+      const h = details.requestHeaders || {};
+      h['Origin'] = 'https://www.ximalaya.com';
+      h['Referer'] = 'https://www.ximalaya.com/';
+      cb({ requestHeaders: h });
+    });
+    ses.webRequest.onHeadersReceived(XM_ORIGIN_RULE, function (details, cb) {
+      const h = details.responseHeaders || {};
+      h['Access-Control-Allow-Origin'] = ['*'];
+      delete h['Access-Control-Allow-Credentials'];
+      cb({ responseHeaders: h });
+    });
+  } catch (e) { console.warn('[xm] 直连请求头改写安装失败：' + (e && e.message)); }
 }
 
 function registerProtocol() {
@@ -1262,6 +1283,7 @@ if (!gotLock) {
     logGpuInfo();
     setupMenu();
     registerProtocol();
+    installXmStreamHeaders(session.defaultSession);
     bindIpc();
     getConfig();          // 老的 { root } 配置在这里就地升级
     syncWatchers();       // 给已开启自动监听的库挂上 chokidar

@@ -44,6 +44,8 @@
       "tools/xmly-crypto.js",
       "tools/xmly.js",
       "tools/xmly-stream.js",
+      "tools/xmradio.js",
+      "tools/data/xm-radio.json",
       "build/icon.png",
       "!js/__*"
     ],

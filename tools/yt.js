@@ -229,8 +229,10 @@ async function getStation(id, provinceCode) {
 /* ── 控制参数 ──
    这些只对本地缓存有意义，不能发给上游（上游会因未知参数验签失败）。
    _meta=1  ：只取电台元数据，不带直播 URL —— 列表页用，可以缓存很久；
-   _fresh=1 ：强制绕过缓存重取上游（起播换线路时用）。 */
-const CTRL_PARAMS = { _meta: 1, _fresh: 1 };
+   _fresh=1 ：强制绕过缓存重取上游（起播换线路时用）；
+   _extra=1 ：在该省列表末尾追加「喜马拉雅补充台」（见 xmradio.js），只给省份页用，
+              榜单聚合与「全部电台」都不带，避免污染热播榜和搜索。 */
+const CTRL_PARAMS = { _meta: 1, _fresh: 1, _extra: 1 };
 
 /* 拆出控制参数，剩下的才是真正发给上游的业务参数 */
 function splitCtrl(params) {
@@ -358,6 +360,13 @@ async function ytGet(name, params) {
     if (!id) { const e = new Error('缺少 broadcastId'); e.status = 400; throw e; }
     return await getLines(id, !!sp.ctrl._fresh);
   }
+  /* 补充台（喜马拉雅，云听未收录的地市台）：白名单元数据 / 单台取流，详见 xmradio.js */
+  if (name === 'xmExtra') {
+    return require('./xmradio').byProvince((params && params.provinceCode) || '');
+  }
+  if (name === 'xmStation') {
+    return await require('./xmradio').station((params && params.id) || '');
+  }
   const path = ENDPOINTS[name];
   if (!path) { const e = new Error('未知云听接口: ' + name); e.status = 400; throw e; }
   const sp = splitCtrl(params);
@@ -373,11 +382,27 @@ async function ytGet(name, params) {
     if (peek) {
       /* 过期但还在 stale 窗口：先返回旧数据，后台静默刷新 */
       if (!peek.fresh) loadUpstream(name, up, metaOnly).catch(function () {});
-      return processUpstream(peek.v, metaOnly);
+      return withExtras(processUpstream(peek.v, metaOnly), name, sp.ctrl, up);
     }
   }
   const data = await loadUpstream(name, up, metaOnly);
-  return processUpstream(data, metaOnly);
+  return withExtras(processUpstream(data, metaOnly), name, sp.ctrl, up);
+}
+
+/* 省份页专用的「末尾追加补充台」：只在 stations + _extra + 具体省码时生效。
+   追加前用同省云听台名再过滤一次，云听以后补上这个台也不会出现重复；
+   concat 产生新数组，不会改动缓存里的那份。 */
+function withExtras(out, name, ctrl, up) {
+  if (name !== 'stations' || !ctrl || !ctrl._extra) return out;
+  if (!Array.isArray(out)) return out;
+  const code = up && up.provinceCode != null ? String(up.provinceCode) : '';
+  if (!code || code === '0') return out;
+  try {
+    return out.concat(require('./xmradio').byProvince(code, out));
+  } catch (e) {
+    /* 补充台是增强项：白名单缺失/损坏都不能影响云听列表 */
+    return out;
+  }
 }
 
 function processUpstream(data, metaOnly) {
