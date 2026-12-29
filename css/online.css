@@ -652,6 +652,8 @@ body.music-route #view{background:var(--ol-bg)}
   max-width:1260px;margin:0 auto;padding:22px 30px 30px;min-width:0;
 }
 .oh-page{min-height:50vh}
+/* 桌面侧栏（264px）会占掉主区宽度：Hero 的响应式改按内容区宽度判断，而非视口宽度 */
+.oh-home{container-type:inline-size}
 .oh-sec{min-width:0;position:relative;scroll-margin-top:80px}
 .oh-lower{display:grid;grid-template-columns:minmax(0,1fr) 396px;gap:32px;align-items:start;min-width:0}
 .oh-sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
@@ -796,6 +798,28 @@ body.music-route #view{background:var(--ol-bg)}
 .oh-t6 .oh-tile-t{text-shadow:none;color:#4A2C00}
 .oh-t7{background:linear-gradient(135deg,#3FD6C2,#0EA5A5)}
 .oh-t8{background:linear-gradient(135deg,#FFA3C7,#FF6FA5)}
+/* 桌面窄内容区（窗口缩窄或侧栏展开，内容区 < 940px 放不下 2 大卡 + 8 瓷贴）：
+   Hero 改横向滚动，瓷贴保底 104px 列宽，避免文字被压扁截断 */
+@media (min-width:980px){
+  @container (max-width:939.98px){
+    .oh-hero{
+      overflow-x:auto;overflow-y:hidden;
+      scrollbar-width:none;-ms-overflow-style:none;
+      overscroll-behavior-x:contain;
+    }
+    .oh-hero::-webkit-scrollbar{display:none}
+    /* 横向带上下裁切：屏蔽上浮位移，避免 hover 时卡片被裁掉 */
+    .oh-hero .oh-hero-card:hover{transform:none}
+    .oh-tiles{
+      flex:none;
+      grid-template-columns:none;grid-template-rows:repeat(2,minmax(0,1fr));
+      grid-auto-flow:column;grid-auto-columns:104px;
+    }
+    .oh-tile{padding:10px 12px 0}
+    .oh-tile-t{font-size:13px}
+    .oh-tile-ic{width:64px!important;height:64px!important;right:-11px;bottom:-14px}
+  }
+}
 
 /* ── 新歌速递：手机列表 / 桌面 6 列卡片 ── */
 .oh-home .oh-only-m{display:none}
