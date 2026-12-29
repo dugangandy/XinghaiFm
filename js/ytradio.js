@@ -7,6 +7,23 @@
   const FM = window.FM;
   if (!FM) return;
 
+  /* ── 广播来源开关（设置页「广播来源」读写，本地偏好）──
+     云听：中央台 / 热播榜 / 分类 / 地方台目录，默认开；
+     喜马拉雅：补全云听未收录的地市台，默认关。 */
+  function sourceOn(name) {
+    try {
+      if (name === 'xm') return FM.store.read('radio.srcXm', false) === true;
+      return FM.store.read('radio.srcYt', true) !== false;
+    } catch (e) { return name !== 'xm'; }
+  }
+  function setSource(name, on) {
+    const key = name === 'xm' ? 'radio.srcXm' : 'radio.srcYt';
+    try { FM.store.write(key, !!on); FM.store.flush(); } catch (e) {}
+    /* 代次 +1 让在途的列表请求结果作废（不再写回缓存），并整份清空缓存 */
+    try { metaGen++; metaCache.clear(); metaInflight.clear(); } catch (e) {}
+    return sourceOn(name);
+  }
+
   /* ── 元数据 ── */
   async function ytFetch(name, params) {
     /* 桌面端直连主进程（REMOTE 时桌面也只是个网页客户端，走服务器的 /api/yt） */
@@ -119,6 +136,8 @@
   const META_TTL = 5 * 60 * 1000;
   const metaCache = new Map();
   const metaInflight = new Map();
+  /* 来源开关切换时自增：切换前发出的列表请求回来后代次不匹配，不写回缓存 */
+  let metaGen = 0;
   function cloneStations(list) {
     return (list || []).map(function (s) {
       return Object.assign({}, s, {
@@ -137,12 +156,14 @@
     if (hit && hit.t > Date.now()) return Promise.resolve(clone(hit.v));
     const pending = metaInflight.get(key);
     if (pending) return pending.then(clone);
+    const gen = metaGen;
     const p = load().then(function (v) {
-      metaInflight.delete(key);
-      metaPut(key, v);
+      if (metaInflight.get(key) === p) metaInflight.delete(key);
+      /* 请求途中来源被切了：旧来源的数据不能写回缓存 */
+      if (gen === metaGen) metaPut(key, v);
       return v;
     }, function (e) {
-      metaInflight.delete(key);
+      if (metaInflight.get(key) === p) metaInflight.delete(key);
       throw e;
     });
     metaInflight.set(key, p);
@@ -154,13 +175,27 @@
      列表打开快得多；起播时再用 fresh 取带 URL 的完整数据。 */
   async function stations(opts) {
     const o = opts || {};
+    const ytOn = sourceOn('yt');
+    const xmOn = sourceOn('xm');
+    /* 云听关闭：只有明确要省份补充台且喜马拉雅开着时，单取该省喜马拉雅补充台 */
+    if (!ytOn) {
+      if (o.extra && xmOn && o.provinceCode) {
+        const xload = async function () {
+          const list = await ytFetch('xmExtra', { provinceCode: o.provinceCode });
+          return (list || []).map(normStation).filter(function (s) { return s.id && s.title; });
+        };
+        if (!o.meta) return xload();
+        return metaMemo('xmOnly|' + o.provinceCode, xload, cloneStations);
+      }
+      return [];
+    }
     const params = {
       categoryId: o.categoryId == null ? 0 : o.categoryId,
       provinceCode: o.provinceCode || ''
     };
     if (o.meta) params._meta = '1';
     /* 省份页要「云听台 + 喜马拉雅补充台」拼在一起的列表；榜单与全部电台不带这个参数 */
-    if (o.extra) params._extra = '1';
+    if (o.extra && xmOn) params._extra = '1';
     /* 缓存键不带 _fresh：强刷结果要写回同一份 meta 缓存 */
     const key = 'stations|' + JSON.stringify(params);
     if (o.fresh) params._fresh = '1';
@@ -185,6 +220,7 @@
     const sid = String(id || '');
     /* 喜马拉雅补充台：单台详情由服务端向喜马拉雅取，没有 H5 高品质主线可并 */
     if (sid.indexOf('xm:') === 0) {
+      if (!sourceOn('xm')) { const e = new Error('已在设置中关闭喜马拉雅来源'); e.code = 'src-off'; throw e; }
       const it = await ytFetch('xmStation', { id: sid });
       if (!it) return null;
       const s = normStation(it);
@@ -202,6 +238,7 @@
       }
       return s;
     }
+    if (!sourceOn('yt')) { const e = new Error('已在设置中关闭云听来源'); e.code = 'src-off'; throw e; }
     const [it, h5] = await Promise.all([
       ytFetch('station', { id: sid, provinceCode: provinceCode || '' }),
       ytFetch('lines', { broadcastId: sid }).catch(function () { return null; })
@@ -215,6 +252,7 @@
   /* 跨省聚合：热播榜（热门=7）与分类榜（新闻=9 / 交通=15 / 音乐=5），服务端缓存 1h。
      meta=true 只取元数据：榜单页不需要直播 URL，响应小一大截、也能缓存更久。 */
   async function radioHot(opts) {
+    if (!sourceOn('yt')) return [];
     const p = {};
     if (opts && opts.meta) p._meta = '1';
     const load = async function () {
@@ -225,6 +263,7 @@
     return metaMemo('radioHot|meta', load, cloneStations);
   }
   async function radioCat(categoryId, opts) {
+    if (!sourceOn('yt')) return [];
     const p = { categoryId: categoryId };
     if (opts && opts.meta) p._meta = '1';
     const load = async function () {
@@ -269,6 +308,7 @@
   async function programs(broadcastId, date) {
     /* 补充台（喜马拉雅）没有节目单与回听，直接回空，别拿 xm: id 去问云听 */
     if (String(broadcastId || '').indexOf('xm:') === 0) return [];
+    if (!sourceOn('yt')) return [];
     const list = await ytFetch('programs', { broadcastId: broadcastId, date: date });
     return (list || []).map(normProgram)
       .filter(function (p) { return p.name && p.end > p.start; })
@@ -276,8 +316,21 @@
   }
 
   /* 网关不接受零参数 GET，随手带个空参 */
-  async function provinces() { return await ytFetch('provinces', { provinceCode: '' }); }
-  async function categories() { return await ytFetch('categories', { categoryId: '' }); }
+  async function provinces() {
+    /* 云听关闭：省份目录改用本地静态表（31 省），不再请求 radio.cn；
+       喜马拉雅补充台仍按省取用得到（省码就是国标码） */
+    if (!sourceOn('yt')) {
+      if (!sourceOn('xm')) return [];
+      return Object.keys(GEO_PROV_CODES).map(function (name) {
+        return { provinceCode: GEO_PROV_CODES[name], provinceName: name };
+      });
+    }
+    return await ytFetch('provinces', { provinceCode: '' });
+  }
+  async function categories() {
+    if (!sourceOn('yt')) return [];
+    return await ytFetch('categories', { categoryId: '' });
+  }
 
   /* ── 所在省份：本地台默认加载用户所在省的电台 ──
      定位不到就回落湖北省。
@@ -301,15 +354,15 @@
   ];
 
   /* 省名 → 省份码。服务端有完整表，这里只需要一份精简的常见省映射；
-     对不上的（少数名，如「新疆兵团」）交给服务端处理。 */
+     对不上的少数名交给服务端处理；「新疆兵团」也列在这里（云听关闭时省份目录要用它）。 */
   const GEO_PROV_CODES = {
     '安徽': '340000', '北京': '110000', '重庆': '500000', '福建': '350000', '甘肃': '620000',
     '广东': '440000', '广西': '450000', '贵州': '520000', '海南': '460000', '河北': '130000',
     '河南': '410000', '黑龙江': '230000', '湖北': '420000', '湖南': '430000', '吉林': '220000',
     '江苏': '320000', '江西': '360000', '辽宁': '210000', '内蒙古': '150000', '宁夏': '640000',
     '青海': '630000', '山东': '370000', '山西': '140000', '陕西': '610000', '上海': '310000',
-    '四川': '510000', '天津': '120000', '西藏': '540000', '新疆': '650000', '云南': '530000',
-    '浙江': '330000'
+    '四川': '510000', '天津': '120000', '西藏': '540000', '新疆': '650000', '新疆兵团': '660000',
+    '云南': '530000', '浙江': '330000'
   };
   /* 去掉「省 / 市 / 自治区 / 特别行政区」等后缀 */
   function normProvName(s) {
@@ -528,12 +581,21 @@
   }
 
   /* ── 最近收听：本地记一份电台级记录（最多 20 条，新的在前），弹层「最近收听」用 ── */
-  function recent() {
+  /* 原始存储（不按来源过滤）：增删改用它，避免来源关闭时误删用户数据 */
+  function recentRaw() {
     try { return FM.store.read('radioRecent') || []; } catch (e) { return []; }
+  }
+  /* 对外列表按当前来源开关过滤：关闭某来源后其条目先隐藏，重新开启还在 */
+  function recent() {
+    const ytOn = sourceOn('yt'), xmOn = sourceOn('xm');
+    return recentRaw().filter(function (r) {
+      const isXm = String(r && r.id != null ? r.id : '').indexOf('xm:') === 0;
+      return isXm ? xmOn : ytOn;
+    });
   }
   function pushRecent(st, progName) {
     try {
-      const list = recent().filter(function (r) { return r.id !== st.id; });
+      const list = recentRaw().filter(function (r) { return r.id !== st.id; });
       list.unshift({ id: st.id, title: st.title, sub: progName || st.sub || '', image: st.image || '', province: st.province || '', t: Date.now() });
       FM.store.write('radioRecent', list.slice(0, 20));
     } catch (e) {}
@@ -542,7 +604,7 @@
     const key = String(id || '');
     if (!key) return false;
     try {
-      const list = recent();
+      const list = recentRaw();
       const next = list.filter(function (r) { return String(r && r.id) !== key; });
       if (next.length === list.length) return false;
       FM.store.write('radioRecent', next);
@@ -559,17 +621,24 @@
   }
 
   /* ── 关注电台：本地记住（和最近收听同一层级，不依赖账号体系） ── */
-  function follows() {
+  function followsRaw() {
     try {
       const list = FM.store.read('radioFollows', []);
       return Array.isArray(list) ? list.map(String) : [];
     } catch (e) { return []; }
   }
+  /* 对外列表按来源开关过滤（同 recent），增删改一律用 followsRaw */
+  function follows() {
+    const ytOn = sourceOn('yt'), xmOn = sourceOn('xm');
+    return followsRaw().filter(function (id) {
+      return (id.indexOf('xm:') === 0) ? xmOn : ytOn;
+    });
+  }
   function isFollowed(id) { return follows().indexOf(String(id || '')) >= 0; }
   function toggleFollow(id) {
     const key = String(id || '');
     if (!key) return false;
-    const list = follows();
+    const list = followsRaw();
     const at = list.indexOf(key);
     const next = at < 0;
     if (next) list.unshift(key); else list.splice(at, 1);
@@ -730,6 +799,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, removeRecent, clearRecent, follows, isFollowed, toggleFollow };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, removeRecent, clearRecent, follows, isFollowed, toggleFollow, sourceOn, setSource };
   FM.hlsLive = hlsLive;
 })();

@@ -931,6 +931,25 @@
       /* head：一小段分组标题（比如「目录结构」）；sub：主标题下面那行弱化的括号说明；
          rightText：同一行右侧的小字（如更新的版本号），不占第二行 */
       if (it.head) { el.appendChild(U.el('div', { class: 'menu-head', text: it.head })); return; }
+      /* 开关项：点一下切换并更新右侧「开启/关闭」，菜单不关，方便连着改两项 */
+      if (it.toggle) {
+        const b = U.el('button', { class: 'menu-item menu-item-toggle', type: 'button' });
+        const paint = function () {
+          const on = !!it.checked();
+          b.innerHTML = (o.noIcon ? '' : icon('chevron')) +
+            '<span>' + esc(it.label) + '</span>' +
+            '<span class="menu-right menu-tail">' + (on ? '开启' : '关闭') + '</span>';
+        };
+        b.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const next = !it.checked();
+          if (typeof it.setChecked === 'function') it.setChecked(next);
+          paint();
+        });
+        paint();
+        el.appendChild(b);
+        return;
+      }
       const b = U.el('button', { class: 'menu-item' + (it.danger ? ' danger' : '') + (it.sub ? ' tall' : '') + (it.cls ? ' ' + it.cls : '') });
       b.innerHTML = (o.noIcon ? '' : icon(it.icon || 'chevron')) +
         (it.sub
@@ -2974,9 +2993,31 @@
     const music = [
       { key: 'online', label: '在线音乐设置', icon: 'music', sub: '网易云账号 / 播放音质', onClick: openOnlineSettings }
     ];
+    /* 广播来源：云听默认开、喜马拉雅默认关（补全云听未收录的地市台，按需开启） */
+    /* 在广播页从顶栏齿轮切了来源：就地重画当前列表；
+       电台播放页（#/radio/<id>）不重挂载，免得打断正在播的电台 */
+    const refreshRadioIfOpen = function () {
+      if (state.view !== 'radio') return;
+      const sub = String(state.radioId || '');
+      if (sub && !/^(local|news|traffic|music|browse)$/.test(sub)) return;
+      try { renderMain(); } catch (e) {}
+    };
+    const radio = [
+      {
+        key: 'srcYt', label: '云听', sub: '中央台 / 热播榜 / 地方台', toggle: true,
+        checked: function () { return FM.ytradio.sourceOn('yt'); },
+        setChecked: function (v) { FM.ytradio.setSource('yt', v); refreshRadioIfOpen(); }
+      },
+      {
+        key: 'srcXm', label: '喜马拉雅', sub: '补全云听未收录的地市台', toggle: true,
+        checked: function () { return FM.ytradio.sourceOn('xm'); },
+        setChecked: function (v) { FM.ytradio.setSource('xm', v); refreshRadioIfOpen(); }
+      }
+    ];
     return [
       { id: 'general', title: '通用', items: general },
       { id: 'music', title: '音乐', items: music },
+      { id: 'radio', title: '广播来源', items: radio },
       { id: 'resource', title: '资源管理', items: resource },
       { id: 'maintenance', title: '维护', items: maintenance },
       { id: 'other', title: '关于', items: other },
@@ -2985,6 +3026,25 @@
   }
 
   function meRow(it) {
+    /* 开关行：点整行切换，右侧画一个滑动开关 */
+    if (it.toggle) {
+      const b = U.el('button', { class: 'mp-row', type: 'button', role: 'switch' });
+      b.innerHTML = '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>';
+      const sw = U.el('span', { class: 'mp-switch' });
+      b.appendChild(sw);
+      const paint = function () {
+        const on = !!it.checked();
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+        sw.classList.toggle('on', on);
+      };
+      b.addEventListener('click', function () {
+        const next = !it.checked();
+        if (typeof it.setChecked === 'function') it.setChecked(next);
+        paint();
+      });
+      paint();
+      return b;
+    }
     const b = U.el('button', { class: 'mp-row' + (it.danger ? ' danger' : ''), type: 'button' });
     let right = '';
     if (it.right === 'check') {
@@ -3310,14 +3370,22 @@
         followsTried = true;
         followsLoading = true;
         /* 关注只存了台号：本机缓存里没有的，拉一次全国目录补元数据（同换台弹层）
-           只需要台名/台标/副标题这些，不要直播 URL —— 走 meta 模式更快 */
-        FM.ytradio.stations({ meta: true }).then(function (list) {
+           只需要台名/台标/副标题这些，不要直播 URL —— 走 meta 模式更快。
+           喜马拉雅补充台（xm: 前缀）不在云听目录里，单独按单台取元数据。 */
+        const xmMissing = missing.filter(function (id) { return String(id).indexOf('xm:') === 0; });
+        const pYt = FM.ytradio.stations({ meta: true }).catch(function () { return []; });
+        const pXm = Promise.all(xmMissing.map(function (id) {
+          return FM.ytradio.station(id).catch(function () { return null; });
+        }));
+        Promise.all([pYt, pXm]).then(function (res) {
           const all = FM.store.read('radio.known', {}) || {};
-          (list || []).forEach(function (s) {
+          const put = function (s) {
             if (!s || !s.id) return;
             followsResolved[s.id] = s;
             all[s.id] = { id: String(s.id), title: String(s.title || ''), sub: String(s.sub || ''), image: String(s.image || ''), province: String(s.province || '') };
-          });
+          };
+          (res[0] || []).forEach(put);
+          (res[1] || []).forEach(put);
           try { FM.store.write('radio.known', all); } catch (e) {}
           followsLoading = false;
           if (wrap.isConnected && meTab === 'follows') paintPanel();
@@ -9738,6 +9806,13 @@
     const r = rootEl.querySelector('.r-retry');
     if (r) r.onclick = fn;
   }
+  /* 来源被关掉时的列表占位（设置 → 广播来源） */
+  function radioSrcOffHtml() {
+    const yt = FM.ytradio.sourceOn('yt'), xm = FM.ytradio.sourceOn('xm');
+    const msg = (!yt && !xm) ? '广播来源已在设置中关闭（设置 → 广播来源）'
+      : '云听来源已在设置中关闭（设置 → 广播来源）';
+    return '<div class="radio-loading">' + esc(msg) + '</div>';
+  }
   /* 子页外壳：桌面端显示页内「返回 + 标题」，手机端由壳层顶栏承担（见 paintTopbar），CSS 隐藏 .radio-subhead */
   function radioSubWrap(title) {
     const wrap = U.el('div', { class: 'radio-view radio-subview' });
@@ -9785,6 +9860,7 @@
         panelEl.innerHTML = '<div class="radio-list-head">全部电台</div>' +
           '<div class="radio-list">' + radioSkeletonHtml() + '</div>';
         const listEl = panelEl.querySelector('.radio-list');
+        if (!FM.ytradio.sourceOn('yt')) { listEl.innerHTML = radioSrcOffHtml(); return; }
         let list;
         try { list = await FM.ytradio.stations({ meta: true }); }
         catch (e) {
@@ -9806,6 +9882,7 @@
         b.onclick = function () { go('#/radio/' + b.dataset.cat); };
       });
       const listEl = panelEl.querySelector('.radio-list');
+      if (!FM.ytradio.sourceOn('yt')) { listEl.innerHTML = radioSrcOffHtml(); return; }
       let list;
       try { list = await FM.ytradio.radioHot({ meta: true }); }
       catch (e) {
@@ -9837,6 +9914,7 @@
     const wrap = radioSubWrap(title);
     const listEl = wrap.querySelector('.radio-list');
     (async function () {
+      if (!FM.ytradio.sourceOn('yt')) { listEl.innerHTML = radioSrcOffHtml(); return; }
       let list;
       try { list = await FM.ytradio.radioCat(categoryId, { meta: true }); }
       catch (e) {
@@ -9865,6 +9943,7 @@
       loadedProv = prov;
       const head = wrap.querySelector('.radio-subtitle');
       if (head) head.textContent = '本地台' + (pname ? ' · ' + pname : '');
+      if (!FM.ytradio.sourceOn('yt') && !FM.ytradio.sourceOn('xm')) { listEl.innerHTML = radioSrcOffHtml(); return; }
       let list;
       /* 只取元数据（不带直播 URL）：服务端可缓存 1 小时，本地台打开快得多；
          起播时再单独取一次带 URL 的完整数据。 */
@@ -10018,6 +10097,11 @@
     if (searchEl) searchEl.oninput = function () { filter = searchEl.value.trim(); renderProvList(); };
 
     (async function () {
+      if (!FM.ytradio.sourceOn('yt') && !FM.ytradio.sourceOn('xm')) {
+        provListEl.innerHTML = '<div class="radio-browse-empty">广播来源已关闭</div>';
+        panelEl.innerHTML = radioSrcOffHtml();
+        return;
+      }
       try { provs = await radioProvinces(); }
       catch (e) {
         if (!wrap.isConnected) return;
