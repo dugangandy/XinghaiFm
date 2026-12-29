@@ -61,6 +61,13 @@ FM.lib = {
   progressOf: function () { return null; }
 };
 FM.ui = { isLibSwitching: function () { return false; } };
+/* 网易云封面缩略图（真实实现见 online-track.test.js）：按显示尺寸拼 param */
+FM.online = {
+  picFor: function (u, size) {
+    if (!u) return '';
+    return u + (u.indexOf('?') >= 0 ? '&' : '?') + 'param=' + size;
+  }
+};
 
 require('../js/android.js');
 
@@ -113,7 +120,7 @@ test('在线音乐：封面用歌曲图、副标题用歌手', () => {
   FM.android.syncMedia(true);
   assert.equal(pushed.length, 1);
   assert.equal(pushed[0].sub, '周杰伦');
-  assert.equal(pushed[0].cover, 'https://p1.music.126.net/x.jpg');
+  assert.equal(pushed[0].cover, 'https://p1.music.126.net/x.jpg?param=500y500', '通知栏取 500y500 缩略图，别下原图');
 });
 
 test('在线音乐没封面时推空串、副标题退回默认文案', () => {

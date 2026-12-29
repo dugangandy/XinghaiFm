@@ -95,10 +95,12 @@
       if (st && st.image) return absolute(String(st.image));
       return '';
     }
-    /* 在线音乐（网易云）没有专辑：封面直接挂在 track.image / pic 上，已是远端绝对地址 */
+    /* 在线音乐（网易云）没有专辑：封面直接挂在 track.image / pic 上，已是远端绝对地址。
+       通知栏 / 锁屏 / 媒体会话只要缩略图，按 500y500 取，别让壳去下原图 */
     if (t && t.music) {
       const img = String(t.image || t.pic || '');
-      return img ? absolute(img) : '';
+      if (!img) return '';
+      return absolute(FM.online && FM.online.picFor ? FM.online.picFor(img, '500y500') : img);
     }
     /* 喜马拉雅有声书不在本地资源库里：封面挂在 track.image / cover 上（xmcdn 远端地址），
        不能回落到本地专辑封面——专辑 id 可能撞号，查不到专辑时地址是空的，通知栏只剩应用图标 */

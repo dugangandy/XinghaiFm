@@ -305,13 +305,16 @@
     const isXmly = !!(track && track.xmly);
     const hasArt = isRadio || isMusic || isXmly;
     try {
-      /* 广播/在线音乐没有本地专辑封面：直接用自带图片当 artwork；artist 用台名/歌手 */
-      const art = hasArt ? (track.image || null) : await artworkFor(album);
+      /* 广播/在线音乐没有本地专辑封面：直接用自带图片当 artwork；artist 用台名/歌手。
+         在线音乐取 500y500 缩略图，避免媒体会话 / 锁屏拉几 MB 原图 */
+      const rawArt = hasArt ? (track.image || null) : await artworkFor(album);
+      const thumbed = !!(rawArt && isMusic && FM.online && FM.online.picFor);
+      const art = thumbed ? FM.online.picFor(rawArt, '500y500') : rawArt;
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track ? track.title : '星海 FM',
         artist: isRadio ? (track.sub || '广播') : (isXmly ? (track.sub || '有声书') : (isMusic ? (track.sub || '音乐') : (album ? album.title : ''))),
         album: isXmly ? (track.album || '喜马拉雅有声书') : (isMusic ? '网易云音乐' : (FM.lib.rootName || '本地资源库')),
-        artwork: art ? [{ src: art, sizes: '512x512', type: /\.png$/i.test(art) ? 'image/png' : 'image/jpeg' }] : []
+        artwork: art ? [{ src: art, sizes: thumbed ? '500x500' : '512x512', type: /\.png(?:[?#]|$)/i.test(art) ? 'image/png' : 'image/jpeg' }] : []
       });
     } catch (e) {}
   }

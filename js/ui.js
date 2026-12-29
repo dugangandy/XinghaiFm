@@ -7429,7 +7429,7 @@
     } else if (st.loggedIn) {
       const nick = st.nickname || '网易云用户';
       const tip = '已登录：' + esc(nick);
-      const avUrl = FM.online.normPic ? FM.online.normPic(st.avatar || '') : (st.avatar || '');
+      const avUrl = FM.online && FM.online.picFor ? FM.online.picFor(st.avatar || '', '120y120') : (st.avatar || '');
       const av = avUrl
         ? '<span class="ol-acct-av has-photo" role="img" aria-label="' + tip + '" title="' + tip + '"><img src="' + esc(avUrl) + '" alt="" referrerpolicy="no-referrer"></span>'
         : '<span class="ol-acct-av" role="img" aria-label="' + tip + '" title="' + tip + '">' + icon('netease') + '</span>';
@@ -8314,7 +8314,7 @@
         acct = '<div class="ol-set-acct"><span class="ol-set-av">' + icon('music') + '</span>' +
           '<div class="ol-set-acct-txt"><b>' + (onlineState.statusLoading ? '正在读取账号…' : '未登录网易云') + '</b></div></div>';
       } else if (st.loggedIn) {
-        const avUrl = FM.online.normPic ? FM.online.normPic(st.avatar || '') : (st.avatar || '');
+        const avUrl = FM.online && FM.online.picFor ? FM.online.picFor(st.avatar || '', '120y120') : (st.avatar || '');
         const av = avUrl ? '<img src="' + esc(avUrl) + '" alt="" referrerpolicy="no-referrer">' : icon('netease');
         acct = '<div class="ol-set-acct"><span class="ol-set-av' + (avUrl ? ' has-photo' : '') + '">' + av + '</span>' +
           '<div class="ol-set-acct-txt"><b>' + esc(st.nickname || '网易云用户') + '</b>' +
@@ -13984,8 +13984,10 @@
     paintCover(refs.pbCover, a, t);
     paintCover(refs.sheetCover, a, t);
     if ((t.radio || t.music || t.xmly) && (t.image || t.cover)) {
-      paintPhoto(refs.pbCover, t.image || t.cover);
-      paintPhoto(refs.sheetCover, t.image || t.cover);
+      const rawPic = t.image || t.cover;
+      /* 在线音乐：底栏 / 播放页 / 页面氛围图各取对应尺寸缩略图，避免直接拉几 MB 的网易云原图 */
+      paintPhoto(refs.pbCover, t.music ? FM.online.picFor(rawPic, '160y160') : rawPic);
+      paintPhoto(refs.sheetCover, t.music ? FM.online.picFor(rawPic, '500y500') : rawPic);
       if (refs.sheet) refs.sheet.classList.remove('no-cover');
     }
     /* 换台/换封面时让圆盘从头转：paintPhoto 复用同一个 img，不重置会接着上一张图的角度转 */
@@ -14091,7 +14093,8 @@
     el.style.backgroundImage = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
     const img = refs.sheetArtImg;
     if (!img) return;
-    const cover = (album && album.cover) || (direct ? track.image : '') || '';
+    /* 与播放页封面同尺寸，浏览器 / 安卓 Covers 缓存可直接复用同一份图 */
+    const cover = (album && album.cover) || (direct ? (track.music ? FM.online.picFor(track.image || '', '500y500') : track.image) : '') || '';
     if (cover) {
       img.onerror = function () { img.style.display = 'none'; };
       if (img.getAttribute('src') !== cover) img.src = cover;
@@ -14985,7 +14988,7 @@
   }
   function mpTrackCover(t) {
     if (!t) return '';
-    if (t.music) return t.image || t.pic || '';
+    if (t.music) return FM.online.picFor(t.image || t.pic || '', '160y160');
     const a = t.albumId ? (L.album(t.albumId) || null) : null;
     if (!a) return '';
     if (a.cover) return a.cover;
@@ -16087,7 +16090,7 @@
 
     function rowHtml(t, i, on) {
       const a = t.albumId ? L.album(t.albumId) : null;
-      const cover = a ? a.cover : (t.music ? (t.image || t.pic || '') : '');
+      const cover = a ? a.cover : (t.music ? FM.online.picFor(t.image || t.pic || '', '160y160') : '');
       const seedStyle = (a && a.seed != null) ? ' style="' + U.coverVars(a.seed) + '"' : '';
       const initial = U.initials(a ? a.title : (t.title || ''), true);
       let art;
@@ -16219,7 +16222,7 @@
     refs.sheetQueue.innerHTML = q.map(function (t, i) {
       const on = i === P.index;
       const a = t.albumId ? L.album(t.albumId) : null;
-      const cover = a ? a.cover : (t.music ? (t.image || t.pic || '') : '');
+      const cover = a ? a.cover : (t.music ? FM.online.picFor(t.image || t.pic || '', '160y160') : '');
       const seedStyle = (a && a.seed != null) ? ' style="' + U.coverVars(a.seed) + '"' : '';
       const initial = U.initials(a ? a.title : (t.title || ''), true);
       const art = cover
