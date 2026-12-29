@@ -22,6 +22,7 @@ const YT = require('./tools/yt');
 const GEO = require('./tools/geo');
 const NETEASE = require('./tools/netease');
 const XMLY = require('./tools/xmly');
+const YTING = require('./tools/yting');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -1184,6 +1185,77 @@ function bindIpc() {
       return { ok: true, data: data };
     } catch (err) {
       return { ok: false, error: (err && err.message) || '喜马拉雅接口失败', status: (err && err.status) || 502, code: (err && err.code) || '' };
+    }
+  });
+
+  /* 云听点播专辑 / 有声书：桌面本地走主进程（网页/远程走 tools/serve.js 的 /api/yting/*）。
+     只读、匿名可用；开关 online:yting:enabled 默认关闭，status 可读（前端据此隐藏来源页签），其余禁用。 */
+  /* 外部链接（云听官方 App 入口等）：只放行 radio.cn 的 https 链接，其余一律拒绝 */
+  ipcMain.handle('fm:openExternal', async function (e, url) {
+    const u = String(url || '').trim();
+    if (!/^https:\/\/([a-z0-9-]+\.)*radio\.cn(\/|$)/i.test(u)) return { ok: false, error: '只允许打开云听官方链接' };
+    try { await shell.openExternal(u); return { ok: true }; } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+  });
+  ipcMain.handle('fm:yting', async function (e, name, params) {
+    const db = getDb();
+    const store = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (err) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (err) {} }
+    };
+    const P = params || {};
+    const ropts = { skipCache: !!P.refresh };
+    try {
+      if (String(name) === 'status') {
+        const ys = YTING.status(store, ropts);
+        const adm = (function () { try { const u = DB.getUser(db, adminUid()); return !!(u && u.role === 'admin'); } catch (err) { return false; } })();
+        const pub = { enabled: ys.enabled, source: ys.source, gateway: ys.gateway, legacy: ys.legacy, featuredCount: ys.featuredCount };
+        if (adm) { pub.counters = ys.counters; pub.cooldowns = ys.cooldowns; pub.cacheSize = ys.cacheSize; }
+        return { ok: true, data: pub };
+      }
+      if (!YTING.enabledOf(store)) return { ok: false, error: '云听内容已关闭', status: 403, code: 'disabled' };
+      let data;
+      switch (String(name)) {
+        case 'featured': data = await YTING.featured(store, ropts); break;
+        case 'channels': data = await YTING.channels(store, ropts); break;
+        case 'layout': data = await YTING.layout(store, { menuId: P.menuId, pageNo: P.pageNo }, ropts); break;
+        case 'series': data = await YTING.series(store, { seriesId: P.seriesId || P.id }, ropts); break;
+        case 'seriesSubjects': data = await YTING.seriesSubjects(store, { seriesId: P.seriesId || P.id }, ropts); break;
+        case 'seriesItems': data = await YTING.seriesItems(store, { seriesId: P.seriesId || P.id, page: P.page, firstSubjectId: P.firstSubjectId }, ropts); break;
+        case 'album': data = await YTING.album(store, { albumId: P.albumId }, ropts); break;
+        case 'albumTracks': data = await YTING.albumTracks(store, { albumId: P.albumId, page: P.page, pageSize: P.pageSize, asc: P.asc }, ropts); break;
+        case 'track': data = await YTING.track(store, { trackId: P.trackId || P.id }, ropts); break;
+        case 'url':
+        case 'resolve': data = await YTING.url(store, { trackId: P.trackId || P.id, quality: P.quality }, ropts); break;
+        case 'search': data = await YTING.searchAlbums(store, { q: P.q || P.kw }, ropts); break;
+        case 'resolveAlbum': data = await YTING.resolveAlbum(store, { input: P.input || P.q }, ropts); break;
+        case 'probe': data = await YTING.probe(store, ropts); break;
+        case 'progressGet': data = { items: DB.userProgressMap(db, adminUid(), DB.libRootKey('yting')) }; break;
+        case 'progressPut': {
+          const patch = {};
+          const rec = P || {};
+          const progRe = /^yting:[0-9]+$/;
+          if (rec.items && typeof rec.items === 'object') {
+            Object.keys(rec.items).slice(0, 200).forEach(function (id) {
+              const b = rec.items[id];
+              if (b && typeof b === 'object' && progRe.test(id)) {
+                patch[id] = { p: Number(b.p) || 0, d: Number(b.d) || 0, done: !!b.done, t: Number(b.t) || Date.now() };
+              }
+            });
+          } else if (rec.id) {
+            const tid = String(rec.id);
+            if (!progRe.test(tid)) return { ok: false, error: '声音 id 不合法', status: 400 };
+            const p2 = Number(rec.p);
+            if (!isFinite(p2) || p2 < 0) return { ok: false, error: '进度数值不合法', status: 400 };
+            patch[tid] = { p: p2, d: Number(rec.d) || 0, done: !!rec.done, t: Number(rec.t) || Date.now() };
+          }
+          data = { ok: true, count: Object.keys(patch).length ? DB.userProgressWrite(db, adminUid(), DB.libRootKey('yting'), patch) : 0 };
+          break;
+        }
+        default: return { ok: false, error: '未知的云听接口：' + name, status: 404 };
+      }
+      return { ok: true, data: data };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '云听接口失败', status: (err && err.status) || 502, code: (err && err.code) || '' };
     }
   });
 

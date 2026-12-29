@@ -1342,6 +1342,12 @@
     const home = FM.channelNav.backHash({ view: 'xmly' });
     return location.hash === home || location.hash === home + '/';
   }
+  /* 云听首页（#/audiobook/online/yting）：子页与喜马拉雅首页不算 */
+  function atYtingHome() {
+    if (state.q || state.view !== 'xmly') return false;
+    const home = FM.channelNav.backHash({ view: 'xmly', source: 'yting' });
+    return location.hash === home || location.hash === home + '/';
+  }
   /* 音乐频道回首页时把本地搜索 / 在线搜索 / 歌单详情这类内部层收掉；
      mode 传入时切到与当前播放曲目一致的页签（在线歌回「推荐」，本地歌回「精选」），
      未传入时保留当前页签 */
@@ -1429,9 +1435,15 @@
     if (state.q) { route(); return true; }
     /* 本地有声书页内搜索：先收起搜索页回到分类浏览，别直接退频道 */
     if (state.view === 'audiobook' && state.abSearchOpen) { closeAbSearch(); return true; }
-    /* 喜马拉雅页签内的子页（专辑详情 / 曲目列表等）返回固定回喜马拉雅首页，
+    /* 喜马拉雅/云听页签内的子页（专辑详情 / 曲目列表等）返回固定回各自来源首页，
        不按所属「有声书」频道落到本地有声书页；判定只看当前视图，不受进入路径影响 */
-    if (state.view === 'xmly' && !atXmlyHome()) return goHashHome(FM.channelNav.backHash({ view: state.view }));
+    if (state.view === 'xmly' && !atXmlyHome() && !atYtingHome()) {
+      const curHash = String(location.hash || '');
+      if (curHash === '#/audiobook/online/yting' || curHash.indexOf('#/audiobook/online/yting/') === 0) {
+        return goHashHome((FM.channelNav && FM.channelNav.YTING_HOME) || '#/audiobook/online/yting');
+      }
+      return goHashHome(FM.channelNav.backHash({ view: state.view }));
+    }
     const ch = channelOfView();
     if (!ch) return false;
     if (atChannelHome(ch)) {
@@ -12693,13 +12705,13 @@
      喜马拉雅曲目进度走 FM.xmly（lib_root='xmly'，不进本地库） */
   function toggleListened(t) {
     if (!t) return;
-    if (t.xmly) {
+    if (t.xmly || t.yting) {
       if (!FM.xmly || typeof FM.xmly.saveProgress !== 'function') return;
       const p = FM.xmly.progressOf ? FM.xmly.progressOf(t.id) : null;
       const dur = t.duration || (p && p.d) || 0;
       const done = !(p && p.done);
-      FM.xmly.saveProgress(t.trackId || t.id, done ? dur : 0, dur, done);
-      if (FM.xmly.flushProgress) { try { FM.xmly.flushProgress(); } catch (e) {} }
+      FM.xmly.saveProgress(t.trackId || t.id, done ? dur : 0, dur, done, t.yting ? 'yting' : 'xmly');
+      if (FM.xmly.flushProgress) { try { FM.xmly.flushProgress(t.yting ? 'yting' : 'xmly'); } catch (e) {} }
       toast(done ? '已标记为已听' : '已标记为未听');
       if (P.current && P.current.id === t.id) paintTrack(P.current);
       return;
@@ -13836,7 +13848,7 @@
   function paintFavState(t) {
     if (!t) return;
     /* 在线音乐 / 喜马拉雅在线不在本地资源库里：隐藏播放条/播放页的心、收藏与更多 */
-    const hideFav = !!t.music || !!t.xmly;
+    const hideFav = !!t.music || !!t.xmly || !!t.yting;
     if (refs.pbFav) refs.pbFav.hidden = hideFav;
     if (refs.shFav) refs.shFav.hidden = hideFav;
     if (refs.shmFav) refs.shmFav.hidden = hideFav;
@@ -13868,7 +13880,7 @@
      都由播放内核回答），否则用上次听到的位置。以前进度被无脑刷成 0:00，
      启动后的任何一次重绘（补封面、换封面、重扫）都会把恢复出来的位置抹掉 */
   function paintTrackTime(t) {
-    const p = (t.xmly && FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(t.id) : L.progressOf(t.id);
+    const p = ((t.xmly || t.yting) && FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(t.id) : L.progressOf(t.id);
     if (p && p.d && !t.duration) { t.duration = p.d; }
     const dur = t.duration || (p && p.d) || 0;
     let pos = 0;
@@ -13923,6 +13935,7 @@
      影视单部影片写「电影」（片名与标题不同时补上专辑名）、多集影视展示专辑 + 集数，
      在线音乐用歌手。广播不进这里，它的标题 / 副标题由 radioBarInfo 按节目单生成。 */
   function barSubtitleOf(t, a, isMusic, music) {
+    if (t && t.yting) return [t.artist, t.album].filter(Boolean).join(' · ') || '云听有声书';
     if (t && t.xmly) return [t.artist, t.album].filter(Boolean).join(' · ') || '喜马拉雅有声书';
     if (isMusic) return t.sub || '网易云音乐';
     const order = Number(t.order);
@@ -13945,8 +13958,8 @@
     const isLiveRadio = isRadio && !!t.live;
     const music = isMusicLib(FM.fs.activeId);
     const mpMusic = mpIsMusicTrack(t);
-    /* 有声书两种播放页：喜马拉雅（XMPlus 版式）/ 本地有声书（布局不动，只换配色） */
-    const isXmlyTrack = !!t.xmly;
+    /* 有声书两种播放页：喜马拉雅 / 云听（共用 XMPlus 版式）/ 本地有声书（布局不动，只换配色） */
+    const isXmlyTrack = !!(t.xmly || t.yting);
     const isBookTrack = !isRadio && !isMusic && !isVideoTrack && !mpMusic && !isXmlyTrack;
     if (refs.sheet) {
       refs.sheet.classList.toggle('is-radio', isRadio);
@@ -13986,7 +13999,7 @@
     }
     paintCover(refs.pbCover, a, t);
     paintCover(refs.sheetCover, a, t);
-    if ((t.radio || t.music || t.xmly) && (t.image || t.cover)) {
+    if ((t.radio || t.music || t.xmly || t.yting) && (t.image || t.cover)) {
       const rawPic = t.image || t.cover;
       /* 在线音乐：底栏 / 播放页 / 页面氛围图各取对应尺寸缩略图，避免直接拉几 MB 的网易云原图 */
       paintPhoto(refs.pbCover, t.music ? FM.online.picFor(rawPic, '160y160') : rawPic);
@@ -13997,7 +14010,7 @@
     if (refs.pbCover) {
       const discKey = isRadio
         ? (String((t.station && t.station.id) || '') + '|' + String(t.image || ''))
-        : (t.xmly ? ('x|' + String(t.id || '') + '|' + String(t.image || t.cover || ''))
+        : ((t.xmly || t.yting) ? ((t.yting ? 'y|' : 'x|') + String(t.id || '') + '|' + String(t.image || t.cover || ''))
           : isMusic ? ('m|' + String(t.id || '') + '|' + String(t.image || ''))
           : ('t|' + String(t.id || '') + '|' + String((a && a.cover) || '')));
       if (refs.pbCover.dataset.discKey !== discKey) {
@@ -14014,7 +14027,7 @@
     refs.shTitle.textContent = t.title;
     const shSub = t.radio
       ? radioSub
-      : (t.xmly ? ([t.artist, t.album].filter(Boolean).join(' · ') || '喜马拉雅有声书')
+      : ((t.xmly || t.yting) ? ([t.artist, t.album].filter(Boolean).join(' · ') || (t.yting ? '云听有声书' : '喜马拉雅有声书'))
         : (isMusic ? (t.sub || '网易云音乐')
           : (a ? a.title : '') + ' · ' + (t.ext || '').toUpperCase()));
     if (refs.shSubText) refs.shSubText.textContent = shSub;
@@ -14034,7 +14047,7 @@
     paintFavState(t);
     paintAlbumCard(a, t, !!(a && a.fav));
     /* 广播 / 在线音乐曲目不在资源库里，不能「下载」 */
-    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio || isMusic || !!t.xmly;
+    if (refs.shmDownload) refs.shmDownload.hidden = !canDownload() || !!t.radio || isMusic || !!t.xmly || !!t.yting;
     /* 喜马拉雅播放页（XMPlus 版式）：标题 / 专辑 / 主播 / 封面 */
     if (isXmlyTrack) paintXp(t);
     /* 音乐播放页（在线 / 本地）：模式标签、标签行、操作行、来源说明与列表面板 */
@@ -14042,7 +14055,7 @@
     const dur = paintTrackTime(t);
     /* 这一集从来没有时长（没播过、列表页也没探过）：单独补探一次，
        否则底栏总时长会一直停在 0:00。广播自带时长/直播无时长、在线音乐自带时长，别去资源库探 */
-    if (!(dur > 0) && !t.radio && !isMusic && !t.xmly) probeBarDuration(t);
+    if (!(dur > 0) && !t.radio && !isMusic && !t.xmly && !t.yting) probeBarDuration(t);
     applyPlayingState();
     renderNav();
   }
@@ -14085,7 +14098,7 @@
     const el = refs.sheetArt;
     if (!el) return;
     const radio = !!(track && track.radio);
-    const direct = !!(track && (track.radio || track.music || track.xmly));
+    const direct = !!(track && (track.radio || track.music || track.xmly || track.yting));
     let seed = album && album.seed != null ? album.seed : 0;
     if (!album && direct) {
       /* 用台名/歌名散列一个种子，不同电台/歌曲的兜底渐变不重样 */
@@ -14142,10 +14155,11 @@
     const seq = ++xpAnchorSeq;
     xpSetAnchor(null, t.artist || '');
     if (!aid || !FM.xmly || typeof FM.xmly.album !== 'function') return;
-    Promise.resolve(FM.xmly.album(aid)).then(function (a) {
+    const yt = !!t.yting;
+    Promise.resolve(FM.xmly.album(aid, { source: yt ? 'yting' : 'xmly' })).then(function (a) {
       if (seq !== xpAnchorSeq) return;
       const cur = P.current;
-      if (!cur || !cur.xmly || (cur.albumId ? String(cur.albumId) : String(cur.id || '')) !== key) return;
+      if (!cur || !(cur.xmly || cur.yting) || (cur.albumId ? String(cur.albumId) : String(cur.id || '')) !== key) return;
       xpSetAnchor((a && a.anchor) || null, cur.artist || (a && a.artist) || '');
     }, function () { /* 取不到就保留主播名 / 兜底头像；下次重画时再试 */ if (seq === xpAnchorSeq) xpAnchorFor = ''; });
   }
@@ -14193,9 +14207,9 @@
   /* 打开专辑详情：先收起播放页再跳，否则详情页被播放页盖着（喜马拉雅专辑路由） */
   function openXpAlbum() {
     const t = P.current;
-    if (!t || !t.xmly || !t.albumId) return;
+    if (!t || !(t.xmly || t.yting) || !t.albumId) return;
     closeSheet();
-    go('#/audiobook/online/album/' + encodeURIComponent(String(t.albumId)));
+    go((t.yting ? '#/audiobook/online/yting/album/' : '#/audiobook/online/album/') + encodeURIComponent(String(t.albumId)));
   }
   /* 打开主播详情：同样先收起播放页 */
   function openXpAnchor() {
@@ -15988,7 +16002,7 @@
   function moreMenu(anchor) {
     const t = P.current;
     if (!t) return;
-    const p = t.xmly ? (FM.xmly && FM.xmly.progressOf ? FM.xmly.progressOf(t.id) : null) : L.progressOf(t.id);
+    const p = (t.xmly || t.yting) ? (FM.xmly && FM.xmly.progressOf ? FM.xmly.progressOf(t.id) : null) : L.progressOf(t.id);
     const items = [
       {
         label: '加入队列', icon: 'list',
@@ -15999,7 +16013,7 @@
         }
       }
     ];
-    if (t.xmly && canDownload() && FM.xmlyUI && typeof FM.xmlyUI.downloadTracks === 'function') {
+    if (t.xmly && !t.yting && canDownload() && FM.xmlyUI && typeof FM.xmlyUI.downloadTracks === 'function') {
       items.push({ label: '下载这一集', icon: 'download', onClick: function () { FM.xmlyUI.downloadTracks([t]); } });
     }
     items.push({ sep: true });
@@ -18606,9 +18620,13 @@
          从每日推荐子页打开的播放页则留在每日推荐（子页还在身后，不重置频道、不丢列表与滚动位置）；
          喜马拉雅曲目固定回喜马拉雅首页，不落本地有声书页 */
       if (!solo && !(state.view === 'music' && onlineState.dailyOpen)) {
-        const xmlyHome = FM.channelNav.backHash({ track: t });
-        if (xmlyHome) {
-          if (!atXmlyHome()) goHashHome(xmlyHome);
+        const home = FM.channelNav.backHash({ track: t });
+        if (home) {
+          const curHash = String(location.hash || '');
+          const atHome = (t && t.yting)
+            ? (curHash === home || curHash === home + '/')
+            : atXmlyHome();
+          if (!atHome) goHashHome(home);
         } else {
           const ch = channelOfTrack(t);
           if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });

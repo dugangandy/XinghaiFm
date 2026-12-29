@@ -1274,3 +1274,174 @@ test('openPopMenu / openTrackPopMenu：悬浮菜单渲染、禁用项、点空�
   clicks[0]({ target: { closest: function () { return null; } } });
   assert.strictEqual(rootEl, null, '点空白处收起');
 });
+
+test('云听：pageOf / showTabbar / channelHead 第三来源页签（云听开关联动）', function () {
+  const UI = load();
+  const U = UI._internals;
+  assert.strictEqual(U.pageOf(['yting']), 'yhome');
+  assert.strictEqual(U.pageOf(['yting', 'cat']), 'ycat');
+  assert.strictEqual(U.pageOf(['yting', 'cat', '1625337162234990592']), 'ycat');
+  assert.strictEqual(U.pageOf(['yting', 'series', '1999440972735467520']), 'yseries');
+  assert.strictEqual(U.pageOf(['yting', 'album', '16256411037870']), 'yalbum');
+  assert.strictEqual(U.pageOf(['yting', 'search']), 'ysearch');
+  const f = U.showTabbarFromHash;
+  assert.strictEqual(f('#/audiobook/online/yting'), true);
+  assert.strictEqual(f('#/audiobook/online/yting/cat'), true);
+  assert.strictEqual(f('#/audiobook/online/yting/cat/123'), true);
+  assert.strictEqual(f('#/audiobook/online/yting/series/1'), false);
+  assert.strictEqual(f('#/audiobook/online/yting/album/1'), false);
+  assert.strictEqual(f('#/audiobook/online/yting/search'), false);
+
+  /* 开关关闭（默认）：不渲染云听按钮；yting 页面才渲染且提示已关闭 */
+  const off = UI.channelHead('yting');
+  assert.ok(off.indexOf('data-xa="lv1" data-to="yting"') >= 0, '云听页自身保留按钮');
+  assert.ok(off.indexOf('云听内容已关闭') >= 0);
+  assert.ok(off.indexOf('data-xa="yt-tab" data-to=""') >= 0);
+  assert.ok(off.indexOf('data-xa="yt-tab" data-to="cat"') >= 0);
+  assert.ok(off.indexOf('data-xa="tab"') === -1, '云听页签不与喜马拉雅页签混用');
+  assert.ok(off.indexOf('>精选<') >= 0 && off.indexOf('>分类<') >= 0);
+  assert.ok(off.indexOf('>排行<') === -1 && off.indexOf('>我的<') === -1);
+  assert.ok(off.indexOf('xa-ava') === -1 && off.indexOf('xa-logo') === -1, '云听页右上角无头像无 logo');
+  const onOff = UI.channelHead('online');
+  assert.ok(onOff.indexOf('data-to="yting"') === -1, '未开启且非云听页不显示云听页签');
+
+  /* 开启后：喜马拉雅 / 云听 / 本地有声书 三个来源并列，顺序固定，提示免费来源 */
+  U.S.ytEnabled = true;
+  U.S.ytStatusLoaded = true;
+  const on = UI.channelHead('yting');
+  assert.ok(on.indexOf('免费内容 · 来自云听') >= 0);
+  const iX = on.indexOf('data-to="online"');
+  const iY = on.indexOf('data-to="yting"');
+  const iL = on.indexOf('data-to="local"');
+  assert.ok(iX > 0 && iY > iX && iL > iY, '顺序：喜马拉雅 → 云听 → 本地有声书');
+  assert.ok(on.indexOf('class="on" data-xa="lv1" data-to="yting"') >= 0, '当前来源高亮');
+  assert.ok(on.indexOf('class="on" data-xa="yt-tab" data-to=""') >= 0 || U.pageOf(['yting']) === 'yhome');
+  const online = UI.channelHead('online');
+  assert.ok(online.indexOf('data-to="yting"') >= 0, '开启后喜马拉雅页也显示云听来源');
+  const local = UI.channelHead('local');
+  assert.ok(local.indexOf('data-to="yting"') >= 0, '开启后本地有声书页也显示云听来源');
+  assert.strictEqual(local.indexOf('data-xa="yt-tab"'), -1);
+});
+
+test('云听：ytTrackBlocked / ytContinueItems / ytLoadedSectionHtml / 首页与禁用态渲染', function () {
+  const UI = load({
+    recent: [
+      { trackId: '1516832', albumId: '16256411037870', source: 'yting', title: '韩信', artist: '易中天', album: '汉代', cover: 'https://ytmedia.radio.cn/c.png', duration: 2447, at: 200 },
+      { trackId: '100', albumId: '9', source: 'xmly', title: '喜马', at: 300 },
+      { trackId: '1516833', albumId: '16256411037870', source: 'yting', title: '付费集', at: 100 }
+    ],
+    progress: {
+      'yting:1516832': { p: 1200, d: 2447, done: false, t: 1 },
+      'yting:1516833': { p: 10, d: 100, done: true, t: 1 }
+    }
+  });
+  const U = UI._internals;
+  assert.strictEqual(U.ytTrackBlocked({ source: 'yting', isPaid: true }), true);
+  assert.strictEqual(U.ytTrackBlocked({ source: 'yting', free: false }), true);
+  assert.strictEqual(U.ytTrackBlocked({ source: 'yting', isPaid: false, free: true }), false);
+  assert.strictEqual(U.ytTrackBlocked({ source: 'xmly', isPaid: true }), false);
+  assert.strictEqual(U.ytTrackBlocked(null), false);
+
+  const cont = U.ytContinueItems();
+  assert.strictEqual(cont.length, 2, '只保留 yting 来源的最近记录');
+  assert.strictEqual(cont[0].trackId, '1516832');
+  assert.strictEqual(cont[0].source, 'yting');
+  assert.strictEqual(cont[0].position, 1200);
+  assert.strictEqual(cont[0].duration, 2447);
+  assert.strictEqual(cont[0].done, false);
+  assert.strictEqual(cont[1].done, true);
+
+  /* 默认未加载开关：首页显示加载态 */
+  const loading = U.viewYtHome();
+  assert.ok(loading.indexOf('data-xa="lv1" data-to="yting"') >= 0);
+  assert.ok(loading.indexOf('正在检查云听来源') >= 0);
+  /* 已加载且关闭：禁用态 + 两个出口 */
+  U.S.ytStatusLoaded = true; U.S.ytEnabled = false;
+  const disabled = U.viewYtHome();
+  assert.ok(disabled.indexOf('云听内容已关闭') >= 0);
+  assert.ok(disabled.indexOf('data-xa="lv1" data-to="local"') >= 0, '关闭态可直接去本地资源库');
+  assert.ok(disabled.indexOf('data-xa="lv1" data-to="online"') >= 0, '关闭态可切回喜马拉雅');
+  /* 已开启且加载失败：错误态 + 重试 */
+  U.S.ytEnabled = true; U.S.ytFeatured = null; U.S.ytFeaturedErr = '网络异常'; U.S.ytFeaturedLoading = false;
+  const err = U.viewYtHome();
+  assert.ok(err.indexOf('data-xa="yt-retry-home"') >= 0);
+  assert.ok(err.indexOf('网络异常') >= 0);
+  /* 已开启且有数据：继续收听 + 精选网格 + 来源声明 */
+  U.S.ytFeatured = [{ id: '16256411037870', title: '易中天讲汉代风云人物', artist: '易中天', total: 12, free: true }, { id: '2', title: '付费书', isPaid: true }];
+  U.S.ytFeaturedErr = '';
+  const home = U.viewYtHome();
+  assert.ok(home.indexOf('继续收听') >= 0);
+  assert.ok(home.indexOf('data-xa="yt-play-history" data-tid="1516832"') >= 0);
+  assert.ok(home.indexOf('精选专辑') >= 0);
+  assert.ok(home.indexOf('data-xa="yt-album" data-id="16256411037870"') >= 0);
+  assert.ok(home.indexOf('data-xa="yt-featured-refresh"') >= 0);
+  assert.ok(home.indexOf('yt-src') >= 0 && home.indexOf('data-xa="yt-official"') >= 0);
+
+  /* 搜索页：按已加载精选名筛选 + 打开 ID；空/无结果提示 */
+  U.S.ytQ = '易中天';
+  const filtered = U.ytLoadedSectionHtml();
+  assert.ok(filtered.indexOf('data-id="16256411037870"') >= 0);
+  assert.ok(filtered.indexOf('data-id="2"') === -1);
+  assert.ok(filtered.indexOf('共 1 部') >= 0);
+  U.S.ytQ = '没有这个';
+  const none = U.ytLoadedSectionHtml();
+  assert.ok(none.indexOf('没有匹配的云听专辑') >= 0);
+  U.S.ytQ = '';
+  const search = U.viewYtSearch([]);
+  assert.ok(search.indexOf('data-xa-form="ytsearch"') >= 0);
+  assert.ok(search.indexOf('data-xa-yt-input') >= 0);
+  assert.ok(search.indexOf('data-xa-yt-idin') >= 0);
+  assert.ok(search.indexOf('data-xa="yt-resolve"') >= 0);
+  assert.ok(search.indexOf('云听暂不支持全站搜索') >= 0);
+  assert.ok(search.indexOf('data-xa="yt-back"') >= 0);
+});
+
+test('云听：分类/合集视图渲染（频道胶囊、模块、子分类与加载更多）与 CSS 类存在', function () {
+  const UI = load();
+  const U = UI._internals;
+  U.S.ytStatusLoaded = true; U.S.ytEnabled = true;
+  U.S.ytChannels = [{ id: '1625337162234990592', title: '历史' }, { id: '2', title: '听书' }];
+  U.S.ytChanId = '1625337162234990592';
+  U.S.ytLayout = {
+    menuId: '1625337162234990592', pageNo: 0, total: 10, hasMore: true, loading: false, err: '', more: false,
+    modules: [
+      { id: 'm1', title: '历史功能圈', styleCode: 'func_circle', kind: 'circles', items: [{ kind: 'series', id: '1999440972735467520', title: '先秦', sub: '请点击收听', image: 'https://ytmedia.radio.cn/a.png' }] },
+      { id: 'm2', title: '历史热播', styleCode: 'Nr3c', kind: 'grid', items: [{ kind: 'album', id: '16256411037870', title: '专辑一', sub: '', image: '', total: 12, playCount: 99 }] },
+      { id: 'm3', title: '上新', styleCode: 'Horse-Race-Lamp', kind: 'row1', items: [{ kind: 'single', id: '1516832', albumId: '16256411037870', title: '单集一', duration: 100, playCount: 5, image: '' }] },
+      { id: 'm4', title: '百家讲坛', styleCode: '2rNc', kind: 'row2', items: [{ kind: 'album', id: '77', title: '专辑二', sub: '' }] }
+    ]
+  };
+  const cat = U.viewYtCat(['yting', 'cat']);
+  assert.ok(cat.indexOf('data-xa="yt-chan" data-id="1625337162234990592"') >= 0);
+  assert.ok(cat.indexOf('class="yt-chan on"') >= 0);
+  assert.ok(cat.indexOf('历史频道') >= 0);
+  assert.ok(cat.indexOf('data-xa="yt-series" data-id="1999440972735467520"') >= 0);
+  assert.ok(cat.indexOf('data-xa="yt-album" data-id="16256411037870"') >= 0);
+  assert.ok(cat.indexOf('data-xa="yt-single" data-id="1516832"') >= 0);
+  assert.ok(cat.indexOf('data-xa="yt-layout-more"') >= 0);
+
+  /* 合集页：hero / 子分类 chips / 专辑网格 / 加载更多 / 空子分类只显示全部 */
+  U.S.ytSeries = U.ytSeriesState('1999440972735467520', '');
+  const st = U.S.ytSeries;
+  st.info = { id: '1999440972735467520', title: '先秦诸子', intro: '简介', cover: 'https://ytmedia.radio.cn/c.png', coverBack: 'https://ytmedia.radio.cn/b.png', listenCount: 12345, finished: true };
+  st.subjects = [{ id: '11', name: '孔子' }, { id: '12', name: '孟子' }];
+  st.items = [{ id: '16256411037870', title: '专辑一', intro: '简介', cover: '', total: 12, playCount: 99 }];
+  st.total = 20; st.hasMore = true;
+  const ser = U.viewYtSeries(['yting', 'series', '1999440972735467520']);
+  assert.ok(ser.indexOf('yt-series-hero') >= 0);
+  assert.ok(ser.indexOf('先秦诸子') >= 0);
+  assert.ok(ser.indexOf('data-xa="yt-subject" data-id=""') >= 0);
+  assert.ok(ser.indexOf('data-xa="yt-subject" data-id="11"') >= 0);
+  assert.ok(ser.indexOf('data-xa="yt-album" data-id="16256411037870"') >= 0);
+  assert.ok(ser.indexOf('data-xa="yt-series-more"') >= 0);
+  assert.ok(ser.indexOf('data-xa="open-search"') >= 0);
+
+  /* CSS：云听差异类样式与付费置灰存在 */
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  ['.yt-src{', '.yt-tip{', '.xa-ch.is-paid{', '.yt-note{', '.yt-idrow{', '.yt-idin input{', '.yt-idbtn{',
+    '.yt-chans{', '.yt-chan.on{', '.yt-circles{', '.yt-circle-cov{', '.yt-modgrid{', '.yt-hentry{',
+    '.yt-hrow{', '.yt-hrowgrid{', '.yt-series-hero{', '.yt-series-n{', '.yt-subs{', '.yt-albgrid{', '.yt-alb-cov{',
+    'html.fm-light .yt-series-n{'].forEach(function (sel) {
+    assert.ok(CSS.indexOf(sel) >= 0, '缺少样式 ' + sel);
+  });
+});

@@ -9,6 +9,8 @@
   /* 喜马拉雅在线首页：有声书频道里的一级页签「喜马拉雅」的落地页，
      和本地有声书首页（#/audiobook）不是同一个页面 */
   const XMLY_HOME = '#/audiobook/online';
+  /* 云听在线首页：有声书频道第三个来源页签「云听」的落地页（#/audiobook/online/yting[/子页]） */
+  const YTING_HOME = '#/audiobook/online/yting';
 
   function homeHash(ch) {
     if (ch === 'music') return '#/music';
@@ -25,7 +27,9 @@
      o: { view, track, channel } */
   function backHash(o) {
     o = o || {};
-    if (o.view === 'xmly' || (o.track && o.track.xmly)) return XMLY_HOME;
+    const t = o.track;
+    if ((t && t.yting) || o.source === 'yting') return YTING_HOME;
+    if (o.view === 'xmly' || (t && t.xmly)) return XMLY_HOME;
     return o.channel ? homeHash(o.channel) : '';
   }
 
@@ -60,7 +64,7 @@
     const t = o.track;
     if (!t) return '';
     if (t.radio) return 'radio';
-    if (t.xmly) return 'audiobook';
+    if (t.xmly || t.yting) return 'audiobook';
     if (t.kind === 'video') return 'video';
     if (t.music) return 'music';
     const origin = o.albumOrigin;
@@ -143,6 +147,8 @@
   root.FM = root.FM || {};
   root.FM.channelNav = {
     homeHash: homeHash,
+    XMLY_HOME: XMLY_HOME,
+    YTING_HOME: YTING_HOME,
     backHash: backHash,
     ofAlbum: ofAlbum,
     ofTrack: ofTrack,

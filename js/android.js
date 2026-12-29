@@ -54,6 +54,7 @@
   /* 通知栏 / 锁屏第二行（副标题）：在线音乐用歌手，其余沿用专辑名 */
   function trackSubOf(t, a) {
     if (t && t.music) return String(t.sub || '网易云音乐');
+    if (t && t.yting) return String([t.artist, t.album].filter(Boolean).join(' · ') || t.sub || '云听有声书');
     if (t && t.xmly) return String(t.sub || t.album || '喜马拉雅有声书');
     return a ? a.title : '';
   }
@@ -104,7 +105,7 @@
     }
     /* 喜马拉雅有声书不在本地资源库里：封面挂在 track.image / cover 上（xmcdn 远端地址），
        不能回落到本地专辑封面——专辑 id 可能撞号，查不到专辑时地址是空的，通知栏只剩应用图标 */
-    if (t && t.xmly) {
+    if (t && (t.xmly || t.yting)) {
       const img = String(t.image || t.pic || t.cover || '');
       return img ? absolute(img) : '';
     }

@@ -69,6 +69,10 @@ const NETEASE = require('./netease');
 const XMLY = require('./xmly');
 /* 喜马拉雅音频反代：CDN 白名单 / Range 透传 / 过期重签一次 / 大小与超时限制 */
 const XSTREAM = require('./xmly-stream');
+/* 云听点播专辑 / 有声书：只读接口 + 多网关签名（默认关闭，online:yting:enabled=1 开启） */
+const YTING = require('./yting');
+/* 云听点播音频反代：*.radio.cn 白名单 / Range 透传 / 过期重解一次 / 大小与超时限制 */
+const YSTREAM = require('./yting-stream');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -605,7 +609,9 @@ const YT_MEDIA_HOSTS = [
   'ytlive.radio.cn', 'ytcast.radio.cn', 'ytcast2.radio.cn',
   'ytcastmp3.radio.cn', 'ytcastmp32.radio.cn',
   'iovliveplay.radio.cn', 'livenew.lyg1.com',
-  'apppc.cnr.cn'
+  'apppc.cnr.cn',
+  /* 云听点播 CDN（有声书音频 / 封面直链）：media-src 直连兜底，常规走 /api/yting/stream 同源反代 */
+  'ytmedia.radio.cn'
 ];
 /* IP 定位服务：页面直连这些服务按「这台设备的出口 IP」定位所在省。
    经 SSH 隧道访问远程后端时，服务端只看到隧道 IP，定位不到真实用户，
@@ -1543,7 +1549,7 @@ async function handleRequest(req, res) {
     viaCookie = !!ck;
     if (!sess) {
       /* 转码缓存也是媒体，用同一张 media 票据（<audio>/<video> 带不了 Authorization 头） */
-      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download' || p === '/api/xmly/stream' || p.indexOf('/api/xm/playlist/') === 0)
+      const scope = (p.indexOf('/api/media/') === 0 || p.indexOf('/api/tc/') === 0 || p === '/api/online/download' || p === '/api/xmly/stream' || p === '/api/yting/stream' || p.indexOf('/api/xm/playlist/') === 0)
         ? 'media'
         : (p.indexOf('/api/cover/') === 0 ? 'cover'
           : (p === '/api/alist/raw' ? 'alist'
@@ -2993,6 +2999,141 @@ async function handleRequest(req, res) {
       if (e && e.code) headers['x-xmly-code'] = String(e.code);
       if (e && e.retryAfterMs) headers['retry-after'] = String(Math.ceil(e.retryAfterMs / 1000));
       return send(res, xstatus(e && e.status), (e && e.message) || '喜马拉雅接口失败', headers);
+    }
+  }
+
+  /* ── 云听点播专辑 / 有声书（/api/yting/<name>）：只读，默认关闭；所有路由先查 online:yting:enabled ──
+     名：status / featured / channels / layout / series / seriesSubjects / seriesItems / album /
+     albumTracks / track / url(resolve) / stream / search / resolveAlbum / probe(管理员) / progress。
+     错误回纯文本中文并带 x-yting-code 头与 retry-after；401 统一转 403（apiFetch 把 401 当 FM 会话失效）。 */
+  if (p.indexOf('/api/yting/') === 0) {
+    const sub = p.slice('/api/yting/'.length);
+    const ystore = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (e) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (e) {} }
+    };
+    const yopts = {
+      fetchImpl: fetch,
+      skipCache: u.searchParams.get('refresh') === '1'
+    };
+    const textH = { 'content-type': 'text/plain; charset=utf-8' };
+    const readYJson = async function (max) {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > (max || 65536)) { const er = new Error('请求体过大'); er.status = 413; throw er; }
+      }
+      if (!body) return {};
+      try {
+        const j = JSON.parse(body);
+        return j && typeof j === 'object' ? j : {};
+      } catch (e) { const er = new Error('请求格式错误'); er.status = 400; throw er; }
+    };
+    const ystatus = function (st) {
+      const n = Number(st) || 502;
+      return n === 401 ? 403 : n;
+    };
+    const qp = function (k, d) {
+      const v = u.searchParams.get(k);
+      return v == null || v === '' ? (d == null ? '' : d) : v;
+    };
+    /* 单一入口校验开关：status 始终可读（前端据此隐藏页签），其余全部 403 disabled
+       （status 对外只给开关/指纹类摘要，不暴露内部计数与冷却细节） */
+    if (sub === 'status' && req.method === 'GET') {
+      const ys = YTING.status(ystore, yopts);
+      const pub = { enabled: ys.enabled, source: ys.source, gateway: ys.gateway, legacy: ys.legacy, featuredCount: ys.featuredCount };
+      if (me && me.role === 'admin') { pub.counters = ys.counters; pub.cooldowns = ys.cooldowns; pub.cacheSize = ys.cacheSize; }
+      return json(res, pub);
+    }
+    if (!YTING.enabledOf(ystore)) {
+      return send(res, 403, '云听内容已关闭', Object.assign({}, textH, { 'x-yting-code': 'disabled' }));
+    }
+    if (sub === 'probe') {
+      if (!me || me.role !== 'admin') return send(res, 403, '只有管理员可以诊断云听接口', textH);
+      try {
+        return json(res, await YTING.probe(ystore, yopts));
+      } catch (e) {
+        return send(res, ystatus(e && e.status), (e && e.message) || '云听探针失败', textH);
+      }
+    }
+    try {
+      if (sub === 'stream') {
+        if (req.method !== 'GET') return send(res, 405, 'method not allowed', textH);
+        const out = await YSTREAM.openStream({
+          trackId: qp('trackId') || qp('id'),
+          quality: String(qp('quality', 'auto')),
+          range: req.headers.range || '',
+          fetchImpl: fetch,
+          resolve: function (trackId, quality) {
+            return YTING.resolveStreamUrl(ystore, { trackId: trackId, quality: quality }, yopts);
+          }
+        });
+        if (out.error) return send(res, ystatus(out.status), out.error, textH);
+        res.writeHead(out.status, out.headers);
+        const stream = out.stream;
+        stream.on('error', function () { try { res.destroy(); } catch (e) {} });
+        res.on('close', function () { try { stream.destroy(); } catch (e) {} });
+        stream.pipe(res);
+        return;
+      }
+      if (sub === 'featured') return json(res, await YTING.featured(ystore, yopts));
+      if (sub === 'channels') return json(res, await YTING.channels(ystore, yopts));
+      if (sub === 'layout') return json(res, await YTING.layout(ystore, { menuId: qp('menuId'), pageNo: qp('pageNo', 0) }, yopts));
+      if (sub === 'series') return json(res, await YTING.series(ystore, { seriesId: qp('seriesId') || qp('id') }, yopts));
+      if (sub === 'seriesSubjects') return json(res, await YTING.seriesSubjects(ystore, { seriesId: qp('seriesId') || qp('id') }, yopts));
+      if (sub === 'seriesItems') {
+        return json(res, await YTING.seriesItems(ystore, {
+          seriesId: qp('seriesId') || qp('id'), page: qp('page', 1), firstSubjectId: qp('firstSubjectId', '')
+        }, yopts));
+      }
+      if (sub === 'album') return json(res, await YTING.album(ystore, { albumId: qp('albumId') }, yopts));
+      if (sub === 'albumTracks') {
+        const ascRaw = u.searchParams.get('asc');
+        return json(res, await YTING.albumTracks(ystore, {
+          albumId: qp('albumId'), page: qp('page', 1), pageSize: qp('pageSize', 5),
+          asc: ascRaw == null || ascRaw === '' ? undefined : !(ascRaw === '0' || ascRaw === 'false')
+        }, yopts));
+      }
+      if (sub === 'track') return json(res, await YTING.track(ystore, { trackId: qp('trackId') || qp('id') }, yopts));
+      if (sub === 'url' || sub === 'resolve') {
+        return json(res, await YTING.url(ystore, { trackId: qp('trackId') || qp('id'), quality: qp('quality', 'auto') }, yopts));
+      }
+      if (sub === 'search') return json(res, await YTING.searchAlbums(ystore, { q: qp('q') || qp('kw') }, yopts));
+      if (sub === 'resolveAlbum') {
+        return json(res, await YTING.resolveAlbum(ystore, { input: qp('input') || qp('q') }, yopts));
+      }
+      if (sub === 'progress') {
+        if (req.method === 'GET') return json(res, { items: DB.userProgressMap(db, uid, DB.libRootKey('yting')) });
+        if (req.method !== 'POST') return send(res, 405, 'GET/POST only', textH);
+        if (!writeAllowed(ip, 10, 'yting-progress')) return send(res, 429, '写得太频繁，请稍后再试', textH);
+        const rec = await readYJson(65536);
+        const patch = {};
+        const progRe = /^yting:[0-9]+$/;
+        if (rec.items && typeof rec.items === 'object') {
+          Object.keys(rec.items).slice(0, 200).forEach(function (id) {
+            const b = rec.items[id];
+            if (b && typeof b === 'object' && progRe.test(id)) {
+              patch[id] = { p: Number(b.p) || 0, d: Number(b.d) || 0, done: !!b.done, t: Number(b.t) || Date.now() };
+            }
+          });
+        } else if (rec.id) {
+          const tid = String(rec.id);
+          if (!progRe.test(tid)) return send(res, 400, '声音 id 不合法', textH);
+          const p2 = Number(rec.p);
+          if (!isFinite(p2) || p2 < 0) return send(res, 400, 'bad progress', textH);
+          patch[tid] = { p: p2, d: Number(rec.d) || 0, done: !!rec.done, t: Number(rec.t) || Date.now() };
+        }
+        if (!Object.keys(patch).length) return json(res, { ok: true, count: 0 });
+        const n = DB.userProgressWrite(db, uid, DB.libRootKey('yting'), patch);
+        return json(res, { ok: true, count: n });
+      }
+      return send(res, 404, 'not found', textH);
+    } catch (e) {
+      console.warn('[yting] ' + sub + ' 失败：' + (e && e.message));
+      const headers = { 'content-type': 'text/plain; charset=utf-8' };
+      if (e && e.code) headers['x-yting-code'] = String(e.code);
+      if (e && e.retryAfterMs) headers['retry-after'] = String(Math.ceil(e.retryAfterMs / 1000));
+      return send(res, ystatus(e && e.status), (e && e.message) || '云听接口失败', headers);
     }
   }
 

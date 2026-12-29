@@ -84,19 +84,59 @@
     return !v || !Array.isArray(v.sections) || !v.sections.length;
   }
 
-  function normId(v) {
-    return String(v == null ? '' : v).trim().replace(/^xmly:/, '');
+  /* 云听（第二来源）方法名 → IPC 名 / HTTP 路由与方法；路径/入参与 xmly 分开定义 */
+  const YTING_METHODS = {
+    status: { ipc: 'status', path: 'status', method: 'GET' },
+    featured: { ipc: 'featured', path: 'featured', method: 'GET' },
+    channels: { ipc: 'channels', path: 'channels', method: 'GET' },
+    layout: { ipc: 'layout', path: 'layout', method: 'GET' },
+    series: { ipc: 'series', path: 'series', method: 'GET' },
+    seriesSubjects: { ipc: 'seriesSubjects', path: 'seriesSubjects', method: 'GET' },
+    seriesItems: { ipc: 'seriesItems', path: 'seriesItems', method: 'GET' },
+    album: { ipc: 'album', path: 'album', method: 'GET' },
+    albumTracks: { ipc: 'albumTracks', path: 'albumTracks', method: 'GET' },
+    track: { ipc: 'track', path: 'track', method: 'GET' },
+    url: { ipc: 'url', path: 'url', method: 'GET' },
+    search: { ipc: 'search', path: 'search', method: 'GET' },
+    resolveAlbum: { ipc: 'resolveAlbum', path: 'resolveAlbum', method: 'GET' },
+    progressGet: { ipc: 'progressGet', path: 'progress', method: 'GET' },
+    progressPut: { ipc: 'progressPut', path: 'progress', method: 'POST', body: true }
+  };
+  const YTING_CACHE = {
+    featured: { mode: 'swr', ttl: 10 * MIN, keep: 2 * DAY },
+    channels: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
+    layout: { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY },
+    series: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
+    seriesSubjects: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
+    seriesItems: { mode: 'fresh', ttl: 10 * MIN, keep: 2 * DAY },
+    album: { mode: 'swr', ttl: 30 * MIN, keep: 7 * DAY },
+    albumTracks: { mode: 'swr', ttl: DAY, keep: 7 * DAY },
+    track: { mode: 'swr', ttl: DAY, keep: 7 * DAY },
+    search: { mode: 'fresh', ttl: 5 * MIN, keep: DAY }
+  };
+
+  /* 当前来源：xmly（默认）/ yting；各接口可用 opts.source 显式指定 */
+  let curSource = 'xmly';
+  function source() { return curSource; }
+  function setSource(s) { curSource = s === 'yting' ? 'yting' : 'xmly'; return curSource; }
+  function srcOf(opts) {
+    if (opts && (opts.source === 'yting' || opts.source === 'xmly')) return opts.source;
+    return curSource;
   }
-  function cacheKey(name, p) {
+
+  function normId(v) {
+    return String(v == null ? '' : v).trim().replace(/^(?:xmly|yting):/, '');
+  }
+  function cacheKey(name, p, src) {
     const parts = Object.keys(p || {}).filter(function (k) {
       return k !== 'refresh' && p[k] != null && p[k] !== '';
     }).sort().map(function (k) {
       let v = p[k];
-      if (k === 'id' || k === 'trackId' || k === 'albumId' || k === 'uid') v = normId(v);
+      if (k === 'id' || k === 'trackId' || k === 'albumId' || k === 'uid' || k === 'seriesId') v = normId(v);
       else if (typeof v === 'string') v = v.trim();
       return k + '=' + v;
     });
-    return 'xmly:' + name + '?' + parts.join('&');
+    return (src === 'yting' ? 'yting:' : 'xmly:') + name + '?' + parts.join('&');
   }
 
   function clearXmlyCache() {
@@ -104,14 +144,15 @@
     return Promise.resolve();
   }
 
-  async function call(name, params) {
-    const m = METHODS[name];
-    if (!m) throw new Error('未知的喜马拉雅接口：' + name);
+  async function call(name, params, opts) {
+    const src = srcOf(opts);
+    const m = (src === 'yting' ? YTING_METHODS : METHODS)[name];
+    if (!m) throw new Error((src === 'yting' ? '未知的云听接口：' : '未知的喜马拉雅接口：') + name);
     const p = params || {};
-    const policy = CACHE_POLICY[name];
+    const policy = (src === 'yting' ? YTING_CACHE : CACHE_POLICY)[name];
     let out;
     if (policy && FM.ocache && FM.ocache.lookup) {
-      out = await FM.ocache.lookup(cacheKey(name, p), function () { return request(m, p); }, {
+      out = await FM.ocache.lookup(cacheKey(name, p, src), function () { return request(m, p, src); }, {
         mode: policy.mode,
         ttl: policy.ttl,
         keep: policy.keep,
@@ -119,27 +160,31 @@
         refresh: p.refresh === '1' || p.refresh === true
       });
     } else {
-      out = await request(m, p);
+      out = await request(m, p, src);
     }
-    if (name === 'logout' || name === 'loginVerify' || name === 'importCred') {
+    if (src === 'xmly' && (name === 'logout' || name === 'loginVerify' || name === 'importCred')) {
       if (out && (out.loggedIn || name === 'logout')) clearXmlyCache();
     }
     return out;
   }
 
-  async function request(m, p) {
-    if (window.fmNative && window.fmNative.isDesktop && window.fmNative.xmly && !FM.fs.remote) {
-      const r = await window.fmNative.xmly(m.ipc, p);
-      if (!r || !r.ok) {
-        const err = new Error((r && r.error) || '喜马拉雅接口失败');
-        err.status = r && r.status;
-        err.code = (r && r.code) || '';
-        throw err;
+  async function request(m, p, src) {
+    const yt = src === 'yting';
+    if (window.fmNative && window.fmNative.isDesktop && !FM.fs.remote) {
+      const bridge = yt ? window.fmNative.yting : window.fmNative.xmly;
+      if (bridge) {
+        const r = await bridge(m.ipc, p);
+        if (!r || !r.ok) {
+          const err = new Error((r && r.error) || (yt ? '云听接口失败' : '喜马拉雅接口失败'));
+          err.status = r && r.status;
+          err.code = (r && r.code) || '';
+          throw err;
+        }
+        return r.data;
       }
-      return r.data;
     }
     const qs = new URLSearchParams();
-    const url = '/api/xmly/' + m.path;
+    const url = (yt ? '/api/yting/' : '/api/xmly/') + m.path;
     const init = { method: m.method, cache: 'no-store' };
     if (m.method === 'GET') {
       Object.keys(p).forEach(function (k) {
@@ -154,9 +199,9 @@
     if (!r.ok) {
       let msg = '';
       try { msg = (await r.text()).trim(); } catch (e) {}
-      const err = new Error(msg || ('喜马拉雅接口失败（HTTP ' + r.status + '）'));
+      const err = new Error(msg || ((yt ? '云听接口失败' : '喜马拉雅接口失败') + '（HTTP ' + r.status + '）'));
       err.status = r.status;
-      try { err.code = r.headers.get('x-xmly-code') || ''; } catch (e) {}
+      try { err.code = r.headers.get(yt ? 'x-yting-code' : 'x-xmly-code') || ''; } catch (e) {}
       throw err;
     }
     return r.json();
@@ -199,10 +244,14 @@
     const it = item || {};
     const tid = normId(it.trackId || it.id);
     if (!tid) return;
-    const list = recent().filter(function (x) { return normId(x.trackId) !== tid; });
+    const yt = it.source === 'yting' || !!it.yting || /^yting:/.test(String(it.trackId || it.id || ''));
+    const list = recent().filter(function (x) {
+      return !(normId(x.trackId) === tid && (x.source === 'yting') === yt);
+    });
     list.unshift({
       trackId: tid,
       albumId: normId(it.albumId),
+      source: yt ? 'yting' : 'xmly',
       title: String(it.title || ''),
       artist: String(it.artist || it.sub || ''),
       album: String(it.albumTitle || it.album || ''),
@@ -218,16 +267,18 @@
   function buildTrack(item, opts) {
     const o = opts || {};
     const it = item || {};
+    const yt = o.source === 'yting' || it.source === 'yting';
     const tid = normId(it.trackId != null ? it.trackId : it.id);
     const cover = normPic(it.cover || it.image || '');
     const url = String(o.url || '');
     const dur = Number(it.duration || 0);
-    return {
-      id: 'xmly:' + tid,
+    const out = {
+      id: (yt ? 'yting:' : 'xmly:') + tid,
       trackId: tid,
       kind: 'audio',
-      xmly: true,
-      source: 'xmly',
+      xmly: !yt,
+      yting: yt,
+      source: yt ? 'yting' : 'xmly',
       title: String(it.title || it.name || ''),
       sub: String(it.artist || it.nickname || ''),
       artist: String(it.artist || it.nickname || ''),
@@ -237,7 +288,7 @@
       pic: cover,
       cover: cover,
       rel: '',
-      ext: 'm4a',
+      ext: yt ? 'mp3' : 'm4a',
       urls: url ? [url] : [],
       directUrl: url,
       urlAt: url ? Date.now() : 0,
@@ -246,6 +297,8 @@
       isPaid: !!it.isPaid,
       quality: ''
     };
+    if (yt) { out.free = it.free !== false && !out.isPaid; out.ytingId = tid; }
+    return out;
   }
   function normPic(u) {
     const s = String(u || '').trim();
@@ -253,65 +306,87 @@
     return /^http:\/\//i.test(s) ? 'https://' + s.slice(7) : s;
   }
 
-  /* ── 本地进度（复用 user_progress，lib_root='xmly'，按用户隔离）── */
-  let progMap = {};
-  let progLoaded = false;
-  let progLoading = null;
-  let progPutTimer = 0;
-  const progPending = {};
-
-  async function loadProgress(force) {
-    if (progLoaded && !force) return progMap;
-    if (progLoading) return progLoading;
-    progLoading = call('progressGet').then(function (r) {
-      progMap = (r && r.items && typeof r.items === 'object') ? r.items : {};
-      progLoaded = true;
-      progLoading = null;
-      return progMap;
+  /* ── 本地进度（复用 user_progress：喜马拉雅 lib_root='xmly'，云听 lib_root='yting'，按用户隔离）── */
+  const progStores = {
+    xmly: { map: {}, loaded: false, loading: null, timer: 0, pending: {} },
+    yting: { map: {}, loaded: false, loading: null, timer: 0, pending: {} }
+  };
+  function progStoreOf(src) { return progStores[src === 'yting' ? 'yting' : 'xmly']; }
+  function loadProgress(force, src) {
+    const st = progStoreOf(src);
+    const s = src === 'yting' ? 'yting' : 'xmly';
+    if (st.loaded && !force) return Promise.resolve(st.map);
+    if (st.loading) return st.loading;
+    st.loading = call('progressGet', {}, { source: s }).then(function (r) {
+      st.map = (r && r.items && typeof r.items === 'object') ? r.items : {};
+      st.loaded = true;
+      st.loading = null;
+      return st.map;
     }, function () {
-      progLoading = null;
-      return progMap;
+      st.loading = null;
+      return st.map;
     });
-    return progLoading;
+    return st.loading;
   }
-  function progressOf(trackId) {
-    const key = normId(trackId);
+  function progressEntries(src) {
+    const st = progStoreOf(src);
+    return st.map || {};
+  }
+  function progressOf(trackId, src) {
+    const raw = String(trackId == null ? '' : trackId).trim();
+    const yt = src === 'yting' || /^yting:/.test(raw);
+    const key = normId(raw);
     if (!key) return null;
-    const hit = progMap['xmly:' + key] || progMap[key];
+    const st = progStoreOf(yt ? 'yting' : 'xmly');
+    const prefix = yt ? 'yting:' : 'xmly:';
+    const hit = st.map[prefix + key] || st.map[key];
     return hit || null;
   }
-  function saveProgress(trackId, p, d, done) {
-    const key = normId(trackId);
+  function saveProgress(trackId, p, d, done, src) {
+    const raw = String(trackId == null ? '' : trackId).trim();
+    const yt = src === 'yting' || /^yting:/.test(raw);
+    const key = normId(raw);
     if (!key) return;
-    const id = 'xmly:' + key;
+    const st = progStoreOf(yt ? 'yting' : 'xmly');
+    const id = (yt ? 'yting:' : 'xmly:') + key;
     const rec = { p: Number(p) || 0, d: Number(d) || 0, done: !!done, t: Date.now() };
-    const prev = progMap[id];
+    const prev = st.map[id];
     if (prev && rec.t < prev.t && prev.t) return;
-    progMap[id] = rec;
-    progPending[id] = rec;
-    const keys = Object.keys(progPending);
-    if (keys.length > PROGRESS_MAX) delete progPending[keys[0]];
-    clearTimeout(progPutTimer);
-    progPutTimer = setTimeout(flushProgress, 1500);
+    st.map[id] = rec;
+    st.pending[id] = rec;
+    const keys = Object.keys(st.pending);
+    if (keys.length > PROGRESS_MAX) delete st.pending[keys[0]];
+    clearTimeout(st.timer);
+    st.timer = setTimeout(function () { flushProgress(yt ? 'yting' : 'xmly'); }, 1500);
   }
-  async function flushProgress() {
-    progPutTimer = 0;
+  async function flushProgress(src) {
+    const yt = src === 'yting';
+    const st = progStoreOf(src);
+    st.timer = 0;
     const items = {};
-    Object.keys(progPending).forEach(function (k) { items[k] = progPending[k]; delete progPending[k]; });
+    Object.keys(st.pending).forEach(function (k) { items[k] = st.pending[k]; delete st.pending[k]; });
     if (!Object.keys(items).length) return { ok: true, count: 0 };
     try {
-      return await call('progressPut', { items: items });
+      return await call('progressPut', { items: items }, { source: yt ? 'yting' : 'xmly' });
     } catch (e) {
       /* 写失败放回待写队列，下次再试（不阻塞播放） */
-      Object.keys(items).forEach(function (k) { if (!progPending[k]) progPending[k] = items[k]; });
+      Object.keys(items).forEach(function (k) { if (!st.pending[k]) st.pending[k] = items[k]; });
       return { ok: false, error: (e && e.message) || '进度保存失败' };
     }
   }
-  function progressPut(id, p, d, done, t) {
-    return call('progressPut', { id: id, p: p, d: d, done: !!done, t: t || Date.now() });
+  function progressPut(id, p, d, done, t, src) {
+    return call('progressPut', { id: id, p: p, d: d, done: !!done, t: t || Date.now() }, { source: src === 'yting' ? 'yting' : 'xmly' });
   }
 
   function status() { return call('status'); }
+  /* 云听来源开关：独立于喜马拉雅 status，失败视为关闭 */
+  function ytingStatus() {
+    return call('status', {}, { source: 'yting' }).then(function (st) {
+      return st || { enabled: false, source: 'yting' };
+    }, function () {
+      return { enabled: false, source: 'yting', error: true };
+    });
+  }
   function quota() { return call('quota'); }
   function claim() { return call('claim'); }
   function home(opts) {
@@ -341,21 +416,48 @@
   }
   function search(kw, p) {
     const o = p || {};
+    const src = srcOf(o);
+    if (src === 'yting') return call('search', { q: String(kw || '').trim() }, { source: 'yting' });
     return call('search', { q: String(kw || '').trim(), kind: o.kind || 'all', page: o.page || 1, pageSize: o.pageSize || 20, v: 2, refresh: o.refresh ? '1' : '' });
   }
   function hotwords(opts) { return call('hotwords', { v: 2, refresh: opts && opts.refresh ? '1' : '' }); }
-  function album(id, opts) { return call('album', { albumId: normId(id), refresh: opts && opts.refresh ? '1' : '' }); }
+  function album(id, opts) {
+    const o = opts || {};
+    const src = srcOf(o);
+    return call('album', { albumId: normId(id), refresh: o.refresh ? '1' : '' }, { source: src });
+  }
   function albumTracks(id, p) {
     const o = p || {};
-    const out = { albumId: normId(id), page: o.page || 1, pageSize: o.pageSize || 50, refresh: o.refresh ? '1' : '' };
+    const src = srcOf(o);
+    const out = { albumId: normId(id), page: o.page || 1, pageSize: src === 'yting' ? (o.pageSize || 5) : (o.pageSize || 50), refresh: o.refresh ? '1' : '' };
     if (o.asc != null) out.asc = o.asc ? 1 : 0;
-    return call('albumTracks', out);
+    return call('albumTracks', out, { source: src });
   }
-  function track(id, opts) { return call('track', { trackId: normId(id), refresh: opts && opts.refresh ? '1' : '' }); }
+  function track(id, opts) {
+    const o = opts || {};
+    return call('track', { trackId: normId(id), refresh: o.refresh ? '1' : '' }, { source: srcOf(o) });
+  }
   function songUrl(id, p) {
     const o = p || {};
-    return call('url', { trackId: normId(id), quality: o.quality || quality() });
+    const src = o.source === 'yting' || /^yting:/.test(String(id == null ? '' : id)) ? 'yting' : 'xmly';
+    return call('url', { trackId: normId(id), quality: src === 'yting' ? (o.quality || 'auto') : (o.quality || quality()) }, { source: src });
   }
+  function featured(opts) { return call('featured', { refresh: opts && opts.refresh ? '1' : '' }, { source: 'yting' }); }
+  function channels(opts) { return call('channels', { refresh: opts && opts.refresh ? '1' : '' }, { source: 'yting' }); }
+  function layout(menuId, p) {
+    const o = p || {};
+    const out = { menuId: normId(menuId), pageNo: o.pageNo || 0, refresh: o.refresh ? '1' : '' };
+    return call('layout', out, { source: 'yting' });
+  }
+  function series(id, opts) { return call('series', { seriesId: normId(id), refresh: opts && opts.refresh ? '1' : '' }, { source: 'yting' }); }
+  function seriesSubjects(id, opts) { return call('seriesSubjects', { seriesId: normId(id), refresh: opts && opts.refresh ? '1' : '' }, { source: 'yting' }); }
+  function seriesItems(id, p) {
+    const o = p || {};
+    const out = { seriesId: normId(id), page: o.page || 1, refresh: o.refresh ? '1' : '' };
+    if (o.firstSubjectId) out.firstSubjectId = o.firstSubjectId;
+    return call('seriesItems', out, { source: 'yting' });
+  }
+  function resolveAlbum(input) { return call('resolveAlbum', { input: String(input == null ? '' : input).trim() }, { source: 'yting' }); }
   function related(id, opts) { return call('related', { albumId: normId(id), v: 2, refresh: opts && opts.refresh ? '1' : '' }); }
   function albumComments(id, p) {
     const o = p || {};
@@ -420,9 +522,11 @@
   function anchorFollowState(uid) { return call('anchorFollowState', { uid: normId(uid) }); }
   function anchorFollow(uid, on) { return call('anchorFollow', { uid: normId(uid), on: !!on }); }
 
-  /* 下载一章：桌面本地走 IPC 保存到「下载/星海FM」；网页/安卓走 /api/xmly/stream */
+  /* 下载一章：桌面本地走 IPC 保存到「下载/星海FM」；网页/安卓走 /api/xmly/stream。
+     云听来源一期不开放下载（版权边界），这里直接拒绝 */
   async function download(item, opts) {
     const it = item || {};
+    if (it.yting || it.source === 'yting' || /^yting:/.test(String(it.id || it.trackId || ''))) throw new Error('云听内容仅支持在线播放，不支持下载');
     const trackId = normId(it.trackId || it.id);
     if (!trackId) throw new Error('缺少声音 id');
     const q = (opts && opts.quality) || quality();
@@ -458,7 +562,10 @@
   }
 
   FM.xmly = {
-    QUALITIES, DEFAULT_QUALITY, METHODS, CACHE_POLICY, call, cacheKey,
+    QUALITIES, DEFAULT_QUALITY, METHODS, CACHE_POLICY, YTING_METHODS, YTING_CACHE, call, cacheKey,
+    source: source, setSource: setSource, ytingStatus: ytingStatus,
+    featured: featured, channels: channels, layout: layout, series: series, seriesSubjects: seriesSubjects, seriesItems: seriesItems,
+    resolveAlbum: resolveAlbum,
     status, loginConfig: function () { return call('loginConfig'); },
     loginSms: function (mobile, captcha) { return call('loginSms', { mobile: String(mobile || '').trim(), captcha: captcha || {} }); },
     loginVerify: function (challengeId, code) { return call('loginVerify', { challengeId: challengeId, code: String(code || '').trim() }); },
@@ -468,10 +575,11 @@
     home, categories, catalogue, ranking, search, hotwords, album, albumTracks, albumComments, track, url: songUrl, songUrl, related,
     profile, subscriptions, subscribe, updates, likes, like, history, historySync, downloadInfo, download,
     anchorProfile, anchorAlbums, anchorTracks, anchorFollowState, anchorFollow,
-    progressGet: function () { return call('progressGet'); },
+    progressGet: function (src) { return call('progressGet', {}, { source: src }); },
     progressPut: progressPut,
     loadProgress: loadProgress,
     progressOf: progressOf,
+    progressEntries: progressEntries,
     saveProgress: saveProgress,
     flushProgress: flushProgress,
     quality: quality, setQuality: setQuality,
@@ -479,6 +587,9 @@
     recent: recent, pushRecent: pushRecent,
     buildTrack: buildTrack, normId: normId, normPic: normPic,
     clearCache: clearXmlyCache,
-    _internals: { METHODS, cacheKey, request, CACHE_POLICY, setProgMapForTest: function (m) { progMap = m || {}; progLoaded = true; } }
+    _internals: {
+      METHODS, YTING_METHODS, cacheKey, request, CACHE_POLICY,
+      setProgMapForTest: function (m, src) { const st = progStoreOf(src); st.map = m || {}; st.loaded = true; }
+    }
   };
 })();

@@ -17,7 +17,7 @@ function jsonRes(obj, status, code) {
   return {
     ok: (status || 200) < 400,
     status: status || 200,
-    headers: { get(k) { return String(k).toLowerCase() === 'x-xmly-code' ? (code || null) : null; } },
+    headers: { get(k) { const n = String(k).toLowerCase(); return (n === 'x-xmly-code' || n === 'x-yting-code') ? (code || null) : null; } },
     json() { return Promise.resolve(obj); },
     text() { return Promise.resolve(typeof obj === 'string' ? obj : JSON.stringify(obj)); }
   };
@@ -408,4 +408,163 @@ test('听时接口：quota 走 GET 不缓存，claim 走 POST 不缓存，桌面
   assert.strictEqual(env.ipcCalls[0].name, 'quota');
   assert.strictEqual(env.ipcCalls[1].name, 'claim');
   assert.strictEqual(env.httpCalls.length, before);
+});
+
+test('云听来源：ytingStatus / featured / album 走 /api/yting/*，x-yting-code 错误透传，桌面走 fmNative.yting', async function () {
+  const env = load();
+  env.setHandler((rec) => {
+    if (rec.url === '/api/yting/status') return jsonRes({ enabled: true, source: 'yting' });
+    if (rec.url === '/api/yting/featured') return jsonRes({ albums: [{ id: '16256411037870', title: '精选' }], total: 1 });
+    if (rec.url === '/api/yting/album?albumId=16256411037870') return jsonRes({ id: '16256411037870', title: '汉'.repeat(1) });
+    if (rec.url === '/api/yting/channels') return jsonRes({ channels: [] });
+    if (rec.url === '/api/yting/url?trackId=1516832&quality=auto') return jsonRes({ url: 'https://ytmedia.radio.cn/a.mp3', quality: 'high' });
+    if (rec.url.indexOf('/api/yting/search') === 0) return jsonRes('云听拒绝了请求（错误码 500）', 502, 'rejected');
+    return jsonRes({ ok: true, url: rec.url });
+  });
+
+  const st = await env.X.ytingStatus();
+  assert.strictEqual(st.enabled, true);
+  assert.strictEqual(env.httpCalls[0].url, '/api/yting/status');
+
+  const f = await env.X.featured();
+  assert.strictEqual(f.albums[0].id, '16256411037870');
+  assert.strictEqual(env.httpCalls[1].url, '/api/yting/featured');
+  let last = env.ocacheKeys[env.ocacheKeys.length - 1];
+  assert.strictEqual(last.key, 'yting:featured?');
+  assert.strictEqual(last.opt.mode, 'swr');
+
+  /* 显式 source:'yting' 与 setSource 都会切到 /api/yting/* 并共用 yting: 缓存前缀 */
+  const a = await env.X.album('yting:16256411037870', { source: 'yting' });
+  assert.strictEqual(a.id, '16256411037870');
+  assert.strictEqual(env.httpCalls[2].url, '/api/yting/album?albumId=16256411037870');
+  last = env.ocacheKeys[env.ocacheKeys.length - 1];
+  assert.strictEqual(last.key, 'yting:album?albumId=16256411037870');
+
+  env.X.setSource('yting');
+  assert.strictEqual(env.X.source(), 'yting');
+  await env.X.album('yting:16256411037870');
+  last = env.ocacheKeys[env.ocacheKeys.length - 1];
+  assert.strictEqual(last.key, 'yting:album?albumId=16256411037870', '同一缓存键');
+  const ch = await env.X.channels();
+  assert.deepStrictEqual(ch.channels, []);
+  assert.strictEqual(env.httpCalls[env.httpCalls.length - 1].url, '/api/yting/channels');
+  env.X.setSource('xmly');
+  assert.strictEqual(env.X.source(), 'xmly');
+
+  /* 云听直链：带 source 或 yting: 前缀才走 /api/yting/url */
+  const u = await env.X.songUrl('1516832', { source: 'yting' });
+  assert.strictEqual(u.url, 'https://ytmedia.radio.cn/a.mp3');
+  assert.strictEqual(env.httpCalls[env.httpCalls.length - 1].url, '/api/yting/url?trackId=1516832&quality=auto');
+  await env.X.songUrl('yting:1516832');
+  assert.strictEqual(env.httpCalls[env.httpCalls.length - 1].url, '/api/yting/url?trackId=1516832&quality=auto');
+
+  /* 未带来源时 album 仍走 /api/xmly */
+  await env.X.album('xmly:55');
+  assert.strictEqual(env.httpCalls[env.httpCalls.length - 1].url, '/api/xmly/album?albumId=55');
+
+  /* 错误码 x-yting-code 透传；ytingStatus 失败时回落 {enabled:false,error:true} */
+  await assert.rejects(env.X.search('x', { source: 'yting' }), function (e) {
+    return e.status === 502 && e.code === 'rejected';
+  });
+  env.setHandler(() => jsonRes('云听内容已关闭', 403, 'disabled'));
+  const off = await env.X.ytingStatus();
+  assert.strictEqual(off.enabled, false);
+  assert.strictEqual(off.error, true);
+
+  /* 桌面 IPC：走 fmNative.yting；失败保留 status/code */
+  env.win.fmNative = {
+    isDesktop: true,
+    yting(name, params) {
+      env.ipcCalls.push({ name: name, params: params });
+      if (name === 'search') return Promise.resolve({ ok: false, error: '云听拒绝了请求', status: 400, code: 'invalid_album_id' });
+      return Promise.resolve({ ok: true, data: { enabled: true, source: 'yting', from: 'ipc' } });
+    }
+  };
+  const before = env.httpCalls.length;
+  const ipcSt = await env.X.ytingStatus();
+  assert.strictEqual(ipcSt.from, 'ipc');
+  assert.strictEqual(env.httpCalls.length, before, '桌面本地不发起 HTTP');
+  assert.strictEqual(env.ipcCalls[0].name, 'status');
+  await assert.rejects(env.X.search('x', { source: 'yting' }), function (e) {
+    return e.code === 'invalid_album_id' && e.status === 400 && e.message === '云听拒绝了请求';
+  });
+});
+
+test('云听：buildTrack yting 标记、pushRecent 与喜马拉雅分离、进度独立库(yting: 前缀)与拒绝下载', async function () {
+  const env = load();
+  const t = env.X.buildTrack({ id: '1516832', title: '韩信', artist: '易中天', albumId: '16256411037870', albumTitle: '汉代风云人物', cover: 'http://ytmedia.radio.cn/c.png', duration: 2447.6, isPaid: false, free: true, source: 'yting' });
+  assert.strictEqual(t.id, 'yting:1516832');
+  assert.strictEqual(t.trackId, '1516832');
+  assert.strictEqual(t.yting, true);
+  assert.strictEqual(t.xmly, false);
+  assert.strictEqual(t.source, 'yting');
+  assert.strictEqual(t.ext, 'mp3');
+  assert.strictEqual(t.free, true);
+  assert.strictEqual(t.cover, 'https://ytmedia.radio.cn/c.png');
+  assert.strictEqual(t.duration, 2448);
+  assert.strictEqual(t.ytingId, '1516832');
+  const paid = env.X.buildTrack({ id: '9', title: '付费', source: 'yting', isPaid: true, free: true });
+  assert.strictEqual(paid.free, false);
+  const built2 = env.X.buildTrack({ id: '1516832', title: 'x' }, { source: 'yting' });
+  assert.strictEqual(built2.id, 'yting:1516832');
+  assert.strictEqual(built2.yting, true);
+
+  /* pushRecent：同数字 id 的 xmly / yting 互不覆盖，各自去重；yting 条目带 source:'yting' */
+  env.X.pushRecent({ trackId: '100', albumId: '9', title: '喜' });
+  env.X.pushRecent({ trackId: '100', albumId: '16256411037870', title: '云', source: 'yting', cover: 'https://ytmedia.radio.cn/c.png', duration: 60 });
+  env.X.pushRecent({ trackId: 'yting:100', albumId: '16256411037870', title: '云2', source: 'yting' });
+  let rec = Array.from(env.X.recent());
+  assert.strictEqual(rec.length, 2, '同 id 不同来源各留一条，yting 同 id 去重');
+  const ytRec = rec.filter(function (x) { return x.source === 'yting'; });
+  assert.strictEqual(ytRec.length, 1);
+  assert.strictEqual(ytRec[0].title, '云2');
+  assert.strictEqual(rec.filter(function (x) { return x.title === '喜'; })[0].source, 'xmly');
+
+  /* 进度：yting 独立 loadProgress / POST 走 /api/yting/progress，键带 yting: 前缀，与 xmly 互不可见 */
+  const posts = [];
+  env.setHandler((rec2) => {
+    if (rec2.url === '/api/yting/progress') {
+      if (rec2.method === 'POST') { posts.push(JSON.parse(rec2.body)); return jsonRes({ ok: true, count: 1 }); }
+      return jsonRes({ items: { 'yting:100': { p: 30, d: 100, done: false, t: 500 } } });
+    }
+    if (rec2.url === '/api/xmly/progress') {
+      if (rec2.method === 'POST') { posts.push(JSON.parse(rec2.body)); return jsonRes({ ok: true, count: 1 }); }
+      return jsonRes({ items: { 'xmly:100': { p: 70, d: 100, done: false, t: 500 } } });
+    }
+    return jsonRes({ ok: true });
+  });
+  await env.X.loadProgress(false, 'yting');
+  await env.X.loadProgress();
+  assert.strictEqual(env.X.progressOf('yting:100').p, 30);
+  assert.strictEqual(env.X.progressOf(100).p, 70, '未带前缀走 xmly 库');
+  assert.strictEqual(env.X.progressOf(999, 'yting'), null);
+  assert.deepStrictEqual(Object.keys(env.X.progressEntries('yting')), ['yting:100']);
+  assert.deepStrictEqual(Object.keys(env.X.progressEntries()), ['xmly:100']);
+
+  env.X.saveProgress('yting:100', 55, 100, false, 'yting');
+  assert.strictEqual(env.timers.size, 1);
+  env.runTimers();
+  await tick(20);
+  assert.strictEqual(posts.length, 1);
+  assert.deepStrictEqual(Object.keys(posts[0].items), ['yting:100']);
+  assert.strictEqual(posts[0].items['yting:100'].p, 55);
+
+  /* 带 yting: 前缀即使不传 src 也写 yting 库 */
+  env.X.saveProgress('yting:101', 12, 50, true);
+  env.runTimers();
+  await tick(20);
+  assert.strictEqual(posts.length, 2);
+  assert.deepStrictEqual(Object.keys(posts[1].items), ['yting:101']);
+  assert.strictEqual(posts[1].items['yting:101'].done, true);
+
+  /* 下载：云听内容直接拒绝（桌面/安卓/浏览器都不触发） */
+  const anchorsBefore = env.anchors.length;
+  for (const item of [
+    { trackId: 'yting:100', title: 'a' },
+    { trackId: '100', title: 'b', yting: true },
+    { trackId: '100', title: 'c', source: 'yting' }
+  ]) {
+    await assert.rejects(env.X.download(item), /不支持下载/);
+  }
+  assert.strictEqual(env.anchors.length, anchorsBefore);
 });

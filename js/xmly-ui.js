@@ -19,7 +19,7 @@
   function icon(name, cls) {
     return '<svg class="i' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
   }
-  function normId(v) { return String(v == null ? '' : v).trim().replace(/^xmly:/, ''); }
+  function normId(v) { return String(v == null ? '' : v).trim().replace(/^(?:xmly|yting):/, ''); }
   function fmtDur(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -129,7 +129,7 @@
     rankCat: 0, rankSub: 0, rankCats: null, rank: null, rankLoading: false, rankErr: '',
     hot: null, hotErr: '', hotLoading: false, hotSeq: 0,
     searchQ: '', searchKind: 'all', searchRes: null, searchErr: '', searchLoading: false, searchPage: 1, searchHasMore: false, searchSeq: 0,
-    albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
+    albumId: '', album: null, albumYt: false, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
     albumTracks: [], albumTotal: 0, albumHasMore: false, albumAsc: true, albumLoading: false, albumTrackErr: '', albumPage: 1, albumDescOpen: false, albumOpen: 0,
     albumTab: 'list', albumComments: null, albumCommentsErr: '', albumCommentsLoading: false, albumCommentsHasMore: false,
     albumCommentsPage: 1, albumCommentsTotal: 0, albumCommentsAvg: 0, albumCommentsScoreSum: 0, albumCommentsScoreCount: 0, albumCommentsSeq: 0,
@@ -146,7 +146,13 @@
     anchor: null,
     dls: null,
     lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false, gt: null, gtReady: false, gtLoading: false },
-    subscribed: {}
+    subscribed: {},
+    ytEnabled: false, ytStatusLoaded: false, ytStatusLoading: false,
+    ytFeatured: null, ytFeaturedErr: '', ytFeaturedLoading: false,
+    ytContinueAt: 0, ytContinueLoading: false,
+    ytChannels: null, ytChannelsErr: '', ytChannelsLoading: false,
+    ytChanId: '', ytLayout: null, ytSeries: null,
+    ytQ: '', ytResolveInput: '', ytResolveErr: '', ytResolveLoading: false, ytResolved: []
   };
 
   let homeSeq = 0;
@@ -172,7 +178,7 @@
     S.searchRes = null; S.searchErr = ''; S.searchLoading = false; S.searchQ = '';
     S.searchKind = 'all'; S.searchPage = 1; S.searchHasMore = false; S.searchSeq++; S.hotSeq++;
     S.hot = null; S.hotErr = ''; S.hotLoading = false;
-    S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
+    S.album = null; S.albumYt = false; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
     S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false;
     S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; S.albumCommentsSeq++;
     S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
@@ -186,6 +192,11 @@
     S.cloudHistory = null; S.cloudMore = false; S.cloudPage = 1; S.continueAt = 0; S.continueLoading = false; S.subscribed = {};
     quotaSeq++;
     S.quota = null; S.quotaLoading = false; S.quotaErr = ''; S.claiming = false; S.claimUncertain = false;
+    S.ytFeatured = null; S.ytFeaturedErr = ''; S.ytFeaturedLoading = false;
+    S.ytContinueAt = 0; S.ytContinueLoading = false;
+    S.ytChannels = null; S.ytChannelsErr = ''; S.ytChannelsLoading = false;
+    S.ytChanId = ''; S.ytLayout = null; S.ytSeries = null;
+    S.ytQ = ''; S.ytResolveInput = ''; S.ytResolveErr = ''; S.ytResolveLoading = false; S.ytResolved = [];
     avatarTriedFor = '';
   }
 
@@ -204,9 +215,41 @@
       if (changed) repaint(true);
     }, function () {});
   }
+  let ytStatusP = null;
+  let ytStatusSeq = 0;
+  function loadYtStatus(force) {
+    if (!X || typeof X.ytingStatus !== 'function') return Promise.resolve(S.ytEnabled);
+    if (S.ytStatusLoaded && !force) return Promise.resolve(S.ytEnabled);
+    if (ytStatusP && !force) return ytStatusP;
+    S.ytStatusLoading = true;
+    const seq = ++ytStatusSeq;
+    const p = X.ytingStatus().then(function (st) {
+      if (seq !== ytStatusSeq) return S.ytEnabled;
+      S.ytStatusLoading = false; S.ytStatusLoaded = true;
+      if (ytStatusP === p) ytStatusP = null;
+      S.ytEnabled = !!(st && st.enabled === true);
+      return markYtStatus();
+    }, function () {
+      if (seq !== ytStatusSeq) return S.ytEnabled;
+      S.ytStatusLoading = false; S.ytStatusLoaded = true;
+      if (ytStatusP === p) ytStatusP = null;
+      S.ytEnabled = false;
+      return markYtStatus();
+    });
+    ytStatusP = p;
+    return p;
+  }
+  /* 云听开关加载后重绘一次：本地有声书头部也要据此显示/隐藏「云听」页签 */
+  function ensureYtStatus(force) {
+    if (!X || typeof X.ytingStatus !== 'function') return;
+    if (S.ytStatusLoaded && !force) return;
+    loadYtStatus(force).then(function () { repaint(true); });
+  }
   function getStatus(force) {
     if (!X) return Promise.resolve(null);
-    if (S.status && !force) return Promise.resolve(S.status);
+    const hasYt = typeof X.ytingStatus === 'function';
+    if (S.status && !force && (!hasYt || S.ytStatusLoaded)) return Promise.resolve(S.status);
+    if (S.status && !force) return loadYtStatus(false).then(function () { return S.status; });
     if (S.statusLoading && !force) return Promise.resolve(S.status);
     S.statusLoading = true;
     const seq = ++statusSeq;
@@ -216,13 +259,231 @@
       S.statusErr = ''; S.statusLoading = false;
       if (S.status.captcha && S.status.captcha.captcha_id) S.login.captchaId = S.status.captcha.captcha_id;
       if (S.status.loggedIn && !S.status.avatar) refreshAvatar();
-      return S.status;
+      return loadYtStatus(force).then(function () { return S.status; });
     }, function (e) {
       if (seq !== statusSeq) return S.status;
       S.statusLoading = false;
       S.statusErr = errMsg(e);
-      return null;
+      return loadYtStatus(force).then(function () { return null; });
     });
+  }
+  function isYtPage(page) {
+    return page === 'yhome' || page === 'ycat' || page === 'yseries' || page === 'yalbum' || page === 'ysearch';
+  }
+  function repaintIfYt(keep) {
+    if (isYtPage(S.lastPage)) repaint(keep);
+  }
+  /* 云听页面首次进入时补拉开关；已加载则不再触发，避免重绘循环 */
+  function syncYtStatusForView() {
+    if (!X || typeof X.ytingStatus !== 'function' || S.ytStatusLoaded) return;
+    loadYtStatus(false).then(function () { repaintIfYt(true); }, function () { repaintIfYt(true); });
+  }
+
+  /* ── 云听（第二来源）数据加载 ── */
+  let ytFeatSeq = 0;
+  let ytChanSeq = 0;
+  let ytLayoutSeq = 0;
+  /* 开关关闭时清掉已拉取的云听内存数据（并作废飞行中的请求），重新开启后重新拉取，不用旧数据渲染 */
+  function markYtStatus() {
+    if (!S.ytEnabled) {
+      ytFeatSeq++; ytChanSeq++; ytLayoutSeq++;
+      S.ytFeatured = null; S.ytFeaturedErr = ''; S.ytFeaturedLoading = false;
+      S.ytChannels = null; S.ytChannelsErr = ''; S.ytChannelsLoading = false;
+      S.ytLayout = null; S.ytSeries = null; S.ytContinueAt = 0;
+    }
+    return S.ytEnabled;
+  }
+  function ensureYtFeatured(force) {
+    if (!X || typeof X.featured !== 'function') return;
+    if (S.ytFeatured && !force) return;
+    if (S.ytFeaturedLoading) return;
+    S.ytFeaturedLoading = true; S.ytFeaturedErr = '';
+    const seq = ++ytFeatSeq;
+    X.featured({ refresh: !!force }).then(function (r) {
+      if (seq !== ytFeatSeq) return;
+      S.ytFeatured = (r && r.albums) || [];
+      S.ytFeaturedLoading = false; S.ytFeaturedErr = '';
+      if (S.lastPage === 'yhome' || S.lastPage === 'ysearch') repaint(true);
+    }, function (e) {
+      if (seq !== ytFeatSeq) return;
+      S.ytFeaturedLoading = false; S.ytFeaturedErr = errMsg(e);
+      if (S.lastPage === 'yhome' || S.lastPage === 'ysearch') repaint(true);
+    });
+  }
+  function ensureYtContinue(force) {
+    if (!X || S.ytContinueLoading) return;
+    if (!force && S.ytContinueAt && Date.now() - S.ytContinueAt < 30000) return;
+    S.ytContinueLoading = true;
+    const done = function () {
+      S.ytContinueLoading = false; S.ytContinueAt = Date.now();
+      if (S.lastPage === 'yhome') repaint(true);
+    };
+    if (typeof X.loadProgress === 'function') X.loadProgress(false, 'yting').then(done, done);
+    else done();
+  }
+  function ensureYtChannels(force) {
+    if (!X || typeof X.channels !== 'function') return;
+    if (S.ytChannels && !force) return;
+    if (S.ytChannelsLoading) return;
+    S.ytChannelsLoading = true; S.ytChannelsErr = '';
+    const seq = ++ytChanSeq;
+    X.channels({ refresh: !!force }).then(function (r) {
+      if (seq !== ytChanSeq) return;
+      S.ytChannels = (r && r.channels) || [];
+      S.ytChannelsLoading = false; S.ytChannelsErr = '';
+      if (!S.ytChanId && S.ytChannels.length) { S.ytChanId = String(S.ytChannels[0].id); S.ytLayout = null; }
+      if (S.lastPage === 'ycat') repaint(true);
+    }, function (e) {
+      if (seq !== ytChanSeq) return;
+      S.ytChannelsLoading = false; S.ytChannelsErr = errMsg(e);
+      if (S.lastPage === 'ycat') repaint(true);
+    });
+  }
+  function ensureYtLayout(force) {
+    if (!X || typeof X.layout !== 'function' || !S.ytChanId) return;
+    if (!force && S.ytLayout && S.ytLayout.menuId === S.ytChanId) return;
+    if (S.ytLayout && S.ytLayout.loading && S.ytLayout.menuId === S.ytChanId) return;
+    const menuId = S.ytChanId;
+    S.ytLayout = { menuId: menuId, pageNo: 0, modules: [], total: 0, hasMore: false, loading: true, err: '', more: false };
+    const seq = ++ytLayoutSeq;
+    X.layout(menuId, { pageNo: 0, refresh: !!force }).then(function (r) {
+      if (seq !== ytLayoutSeq || S.ytChanId !== menuId) return;
+      S.ytLayout = {
+        menuId: menuId, pageNo: Number(r && r.pageNo) || 0,
+        modules: (r && r.modules) || [], total: Number(r && r.total) || 0,
+        hasMore: !!(r && r.hasMore), loading: false, err: '', more: false
+      };
+      if (S.lastPage === 'ycat') repaint(true);
+    }, function (e) {
+      if (seq !== ytLayoutSeq || S.ytChanId !== menuId) return;
+      S.ytLayout = { menuId: menuId, pageNo: 0, modules: [], total: 0, hasMore: false, loading: false, err: errMsg(e), more: false };
+      if (S.lastPage === 'ycat') repaint(true);
+    });
+  }
+  function loadYtLayoutMore() {
+    const L = S.ytLayout;
+    if (!X || !L || L.loading || L.more || !L.hasMore || L.menuId !== S.ytChanId) return;
+    const menuId = L.menuId;
+    const seq = ++ytLayoutSeq;
+    const next = (Number(L.pageNo) || 0) + 1;
+    S.ytLayout = Object.assign({}, L, { more: true });
+    if (S.lastPage === 'ycat') repaint(true);
+    X.layout(menuId, { pageNo: next }).then(function (r) {
+      if (seq !== ytLayoutSeq || S.ytChanId !== menuId) return;
+      const cur = (S.ytLayout && S.ytLayout.menuId === menuId) ? S.ytLayout : L;
+      S.ytLayout = {
+        menuId: menuId, pageNo: Number(r && r.pageNo) || next,
+        modules: (cur.modules || []).concat((r && r.modules) || []),
+        total: Number(r && r.total) || cur.total || 0,
+        hasMore: !!(r && r.hasMore), loading: false, err: '', more: false
+      };
+      if (S.lastPage === 'ycat') repaint(true);
+    }, function (e) {
+      if (seq !== ytLayoutSeq || S.ytChanId !== menuId) return;
+      const cur = (S.ytLayout && S.ytLayout.menuId === menuId) ? S.ytLayout : L;
+      S.ytLayout = Object.assign({}, cur, { more: false });
+      toast(errMsg(e), 'warn');
+      if (S.lastPage === 'ycat') repaint(true);
+    });
+  }
+  function newYtSeriesState(id, subjectId) {
+    return {
+      id: id, subjectId: subjectId || '', info: null, infoErr: '', infoLoading: false,
+      subjects: null, subjectsErr: '', subjectsLoading: false,
+      items: [], total: 0, hasMore: false, page: 1, itemsErr: '', itemsLoading: false
+    };
+  }
+  function ensureYtSeries(id, subjectId) {
+    if (!X || !id) return;
+    if (!S.ytSeries || S.ytSeries.id !== id) S.ytSeries = newYtSeriesState(id, subjectId);
+    const st = S.ytSeries;
+    if (st.subjectId !== (subjectId || '')) {
+      st.subjectId = subjectId || ''; st.items = []; st.total = 0; st.hasMore = false; st.page = 1; st.itemsErr = ''; st.itemsLoading = false;
+    }
+    if (!st.info && !st.infoLoading && !st.infoErr) {
+      st.infoLoading = true;
+      X.series(id).then(function (r) {
+        if (S.ytSeries !== st) return;
+        st.info = r || { id: id }; st.infoLoading = false; st.infoErr = '';
+        if (S.lastPage === 'yseries') repaint(true);
+      }, function (e) {
+        if (S.ytSeries !== st) return;
+        st.infoLoading = false; st.infoErr = errMsg(e);
+        if (S.lastPage === 'yseries') repaint(true);
+      });
+    }
+    if (!st.subjects && !st.subjectsLoading && !st.subjectsErr) {
+      st.subjectsLoading = true;
+      X.seriesSubjects(id).then(function (r) {
+        if (S.ytSeries !== st) return;
+        st.subjects = Array.isArray(r) ? r : []; st.subjectsLoading = false; st.subjectsErr = '';
+        if (S.lastPage === 'yseries') repaint(true);
+      }, function () {
+        if (S.ytSeries !== st) return;
+        /* 子分类失败不阻塞合集内专辑列表 */
+        st.subjects = []; st.subjectsLoading = false; st.subjectsErr = '';
+        if (S.lastPage === 'yseries') repaint(true);
+      });
+    }
+    if (!st.items.length && !st.itemsLoading && !st.itemsErr) loadYtSeriesItems(st, false);
+  }
+  function loadYtSeriesItems(st, append) {
+    if (!X || !st || st.itemsLoading) return;
+    if (append && (!st.hasMore || st.items.length >= 300)) return;
+    const page = append ? st.page + 1 : 1;
+    const subjectId = st.subjectId;
+    st.itemsLoading = true; st.itemsErr = '';
+    if (append && S.lastPage === 'yseries') repaint(true);
+    const p = { page: page };
+    if (subjectId) p.firstSubjectId = subjectId;
+    X.seriesItems(st.id, p).then(function (r) {
+      if (S.ytSeries !== st || st.subjectId !== subjectId) return;
+      const list = (r && r.items) || [];
+      st.items = append ? st.items.concat(list) : list;
+      st.page = page;
+      st.total = Number(r && r.total) || st.items.length;
+      st.hasMore = !!(r && r.hasMore) && st.items.length < 300;
+      st.itemsLoading = false; st.itemsErr = '';
+      if (S.lastPage === 'yseries') repaint(true);
+    }, function (e) {
+      if (S.ytSeries !== st || st.subjectId !== subjectId) return;
+      st.itemsLoading = false;
+      if (append && st.items.length) toast(errMsg(e), 'warn');
+      else st.itemsErr = errMsg(e);
+      if (S.lastPage === 'yseries') repaint(true);
+    });
+  }
+  function doYtResolve() {
+    if (!X || typeof X.resolveAlbum !== 'function' || S.ytResolveLoading) return;
+    const input = String(S.ytResolveInput || '').trim();
+    S.ytResolveErr = '';
+    if (!input) {
+      S.ytResolveErr = '请输入云听专辑 ID 或官方分享链接';
+      if (S.lastPage === 'ysearch') repaint(true);
+      return;
+    }
+    S.ytResolveLoading = true;
+    if (S.lastPage === 'ysearch') repaint(true);
+    X.resolveAlbum(input).then(function (r) {
+      S.ytResolveLoading = false;
+      const aid = r && (r.albumId || r.id);
+      if (!aid) { S.ytResolveErr = '请输入云听专辑 ID 或官方分享链接'; if (S.lastPage === 'ysearch') repaint(true); return; }
+      S.ytResolved = [r].concat((S.ytResolved || []).filter(function (x) { return String(x.albumId || x.id) !== String(aid); })).slice(0, 20);
+      S.ytResolveInput = '';
+      hashTo('#/audiobook/online/yting/album/' + encodeURIComponent(String(aid)));
+    }, function (e) {
+      S.ytResolveLoading = false;
+      S.ytResolveErr = errMsg(e) || '请输入云听专辑 ID 或官方分享链接';
+      if (S.lastPage === 'ysearch') repaint(true);
+    });
+  }
+  const YT_OFFICIAL = 'https://www.radio.cn/';
+  function openYtOfficial() {
+    const url = YT_OFFICIAL;
+    if (window.fmNative && typeof window.fmNative.openExternal === 'function') {
+      try { window.fmNative.openExternal(url); return; } catch (e) {}
+    }
+    try { window.open(url, '_blank', 'noopener'); } catch (e) {}
   }
 
   /* ── 数据加载 ── */
@@ -265,6 +526,7 @@
     });
     ensureCats();
     ensureContinue();
+    ensureYtStatus();
   }
   function ensureCats() {
     if (!X || S.cats || S.catsLoading || S.catsErr) return;
@@ -739,10 +1001,11 @@
       if (S.lastPage === 'search') repaint(true);
     });
   }
-  function ensureAlbum(id) {
+  function ensureAlbum(id, yt) {
     if (!X || !id) return;
-    if (S.albumId !== id) {
-      S.albumId = id; S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false;
+    const isYt = !!yt;
+    if (S.albumId !== id || !!S.albumYt !== isYt) {
+      S.albumId = id; S.albumYt = isYt; S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false;
       S.albumTrackErr = ''; S.albumHasMore = false; S.albumTotal = 0; S.albumPage = 1;
       S.albumDescOpen = false; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumOpen = 0;
       S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false;
@@ -752,14 +1015,16 @@
     }
     if (!S.progressShown) {
       S.progressShown = true;
-      X.loadProgress().then(function () { if (S.lastPage === 'album') repaint(true); }, function () {});
+      const lp = isYt ? X.loadProgress(false, 'yting') : X.loadProgress();
+      lp.then(function () { if (S.lastPage === 'album' || S.lastPage === 'yalbum') repaint(true); }, function () {});
     }
     if (!S.album && !S.albumInfoLoading && !S.albumErr) {
       S.albumInfoLoading = true;
-      X.album(id).then(function (a) {
+      X.album(id, isYt ? { source: 'yting' } : undefined).then(function (a) {
         S.album = a || { id: id };
         S.albumInfoLoading = false; S.albumErr = '';
         repaint(true);
+        if (isYt) return;
         /* 关注态：等状态就绪（直链进入时 S.status 可能还没拿到），已登录且有主播 uid 时查一下（失败忽略，按钮仍可点击切换） */
         const an = S.album && S.album.anchor;
         const anUid = anchorIdOf((an && an.uid) || (S.album && S.album.uid));
@@ -786,7 +1051,8 @@
         repaint(true);
       });
     }
-    if (!S.albumTracks.length && !S.albumLoading && !S.albumTrackErr) loadAlbumTracks(false);
+    if (!S.albumTracks.length && !S.albumLoading && !S.albumTrackErr) loadAlbumTracks(false, isYt);
+    if (isYt) return;
     /* 找相似 / 评价按页签懒加载；专辑自带评分时不预取评价，仅缺评分时拉第一页补头部统计 */
     if (S.albumTab === 'similar' && !S.related && !S.relatedLoading && !S.relatedErr) {
       S.relatedLoading = true;
@@ -834,17 +1100,20 @@
       if (S.lastPage === 'album') repaint(true);
     });
   }
-  function loadAlbumTracks(append) {
+  function loadAlbumTracks(append, yt) {
     if (!X || !S.albumId || S.albumLoading) return;
-    if (append && (!S.albumHasMore || S.albumTracks.length >= 400)) return;
+    const isYt = yt != null ? !!yt : !!S.albumYt;
+    const cap = isYt ? 100 : 400;
+    if (append && (!S.albumHasMore || S.albumTracks.length >= cap)) return;
     const page = append ? S.albumPage + 1 : 1;
+    const pageSize = isYt ? 5 : 50;
     S.albumLoading = true; S.albumTrackErr = '';
-    X.albumTracks(S.albumId, { asc: S.albumAsc, page: page, pageSize: 50 }).then(function (r) {
+    X.albumTracks(S.albumId, { asc: S.albumAsc, page: page, pageSize: pageSize, source: isYt ? 'yting' : 'xmly' }).then(function (r) {
       const list = (r && r.tracks) || [];
       S.albumTracks = append ? S.albumTracks.concat(list) : list;
       S.albumPage = page;
       S.albumTotal = (r && r.total) || S.albumTracks.length;
-      S.albumHasMore = !!(r && r.hasMore) && S.albumTracks.length < 400;
+      S.albumHasMore = !!(r && r.hasMore) && list.length > 0 && S.albumTracks.length < cap;
       S.albumLoading = false; S.albumTrackErr = '';
       repaint(true);
     }, function (e) {
@@ -919,31 +1188,51 @@
   }
 
   /* ── 播放 ── */
+  function ytTrackBlocked(it) {
+    return !!(it && it.source === 'yting' && (it.isPaid || it.free === false));
+  }
   function playItems(items, idx) {
     if (!X || !Array.isArray(items) || !items.length) return;
-    const list = items.map(function (it) { return X.buildTrack(it); }).filter(function (t) { return t.trackId; });
+    const picked = idx != null ? items[idx] : null;
+    if (ytTrackBlocked(picked)) { toast('该内容为付费或 VIP 内容，请前往云听官方 App 收听', 'warn'); return; }
+    /* 云听付费章节不进播放队列 */
+    const safe = items.filter(function (it) { return !ytTrackBlocked(it); });
+    if (!safe.length) { toast('没有可播放的免费章节', 'warn'); return; }
+    const list = safe.map(function (it) { return X.buildTrack(it); }).filter(function (t) { return t.trackId; });
     if (!list.length) return;
-    const i = Math.max(0, Math.min(list.length - 1, Number(idx) || 0));
-    const want = list[i];
+    let wantIdx = safe.indexOf(picked);
+    if (wantIdx < 0) wantIdx = Math.max(0, Math.min(list.length - 1, Number(idx) || 0));
+    const want = list[wantIdx];
     const cur = P.current;
-    const same = !!(cur && cur.xmly && String(cur.trackId) === String(want.trackId) && P.media && P.media.src && !P.media.error);
+    const same = !!(cur && (cur.xmly || cur.yting) && String(cur.id) === String(want.id) && P.media && P.media.src && !P.media.error);
     if (same) { P.toggle(); return; }
     try { X.pushRecent(want); } catch (e) {}
     S.continueAt = 0;
-    P.setQueue(list, i, { autoplay: true });
+    if (want.yting) S.ytContinueAt = 0;
+    P.setQueue(list, wantIdx, { autoplay: true });
     syncPlaying();
     if (isPhone() && FM.ui.openSheet) { try { FM.ui.openSheet(); } catch (e) {} }
-    setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'me' || S.lastPage === 'anchor') repaint(true); }, 600);
+    setTimeout(function () { if (S.lastPage === 'home' || S.lastPage === 'album' || S.lastPage === 'yhome' || S.lastPage === 'yalbum' || S.lastPage === 'me' || S.lastPage === 'anchor') repaint(true); }, 600);
   }
   function openTrackMenu(t, list, fallbackAlbumId) {
     if (!t) return;
+    if (ytTrackBlocked(t)) { toast('该内容为付费或 VIP 内容，请前往云听官方 App 收听', 'warn'); return; }
     const tid = normId(t.trackId != null ? t.trackId : t.id);
-    const arr = Array.isArray(list) && list.length ? list : [t];
+    const isYt = !!(t.yting || t.source === 'yting');
+    const arr = Array.isArray(list) && list.length ? list.filter(function (x) { return !ytTrackBlocked(x); }) : [t];
     let idx = arr.indexOf(t);
     if (idx < 0) {
       idx = arr.findIndex(function (x) { return normId(x.trackId != null ? x.trackId : x.id) === tid; });
     }
     if (idx < 0) idx = 0;
+    if (isYt) {
+      openSheetMenu(t.title || '章节', [
+        { label: '播放', icon: 'play', onClick: function () { playItems(arr, idx); } },
+        { label: '下一首播放', icon: 'list', onClick: function () { P.playNext([X.buildTrack(t)]); toast('已设为下一首播放'); } },
+        { label: '加入播放队列', icon: 'plus', onClick: function () { P.addToQueue([X.buildTrack(t)]); toast('已加入播放队列'); } }
+      ]);
+      return;
+    }
     const liked = S.me.likes && S.me.likes.some(function (x) { return normId(x.trackId) === tid; });
     openSheetMenu(t.title || '章节', [
       { label: '播放', icon: 'play', onClick: function () { playItems(arr, idx); } },
@@ -962,17 +1251,24 @@
     const refs = FM.ui && FM.ui.refs;
     const root = refs && refs.view && refs.view.querySelector ? refs.view : document;
     const cur = P.current;
-    const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
-    const playing = !!(cur && cur.xmly && P.playing);
+    const curTid = (cur && (cur.xmly || cur.yting)) ? String(cur.trackId) : '';
+    const curSrc = cur && cur.yting ? 'yting' : 'xmly';
+    const playing = !!(cur && (cur.xmly || cur.yting) && P.playing);
+    const isOn = function (el) {
+      if (!curTid || String(el.getAttribute('data-xa-tid')) !== curTid) return false;
+      const src = el.getAttribute('data-xa-src') || 'xmly';
+      return src === curSrc;
+    };
     Array.prototype.forEach.call(root.querySelectorAll('[data-xa-tid]'), function (el) {
-      const on = curTid && String(el.getAttribute('data-xa-tid')) === curTid;
+      if (el.classList.contains('xa-ch')) return;
+      const on = isOn(el);
       el.classList.toggle('on', !!on);
       const btn = el.querySelector('.xa-row-play');
       if (btn) btn.innerHTML = icon(on && playing ? 'pause' : 'play');
     });
     const chs = root.querySelectorAll('.xa-ch[data-xa-tid]');
     Array.prototype.forEach.call(chs, function (el) {
-      const on = curTid && String(el.getAttribute('data-xa-tid')) === curTid;
+      const on = isOn(el);
       const idx = el.querySelector('.xa-ch-idx');
       if (!idx) return;
       if (on) {
@@ -1503,41 +1799,54 @@
     return avatar || XA_AVATAR_FALLBACK;
   }
   function channelHead(mode, sub) {
-    mode = mode === 'local' ? 'local' : 'online';
+    mode = mode === 'local' ? 'local' : (mode === 'yting' ? 'yting' : 'online');
+    if (!S.ytStatusLoaded && X && typeof X.ytingStatus === 'function' && !S.ytStatusLoading) {
+      setImmediateSafe(function () { ensureYtStatus(); });
+    }
     const page = pageOf(sub || []);
-    const tabs = [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
+    const isYt = mode === 'yting';
+    const tabs = isYt ? [['', '精选'], ['cat', '分类']] : [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
     const avatarSrc = avatarSrcOf(S.status, S.me && S.me.profile);
     /* 本地右上角直接复用首页动态品牌标记（.eq-mark 五根声波柱 + 星点） */
     const tabHtml = tabs.map(function (t) {
-      const on = mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page);
-      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="tab" data-to="' + t[0] + '">' + t[1] + '</button>';
+      const on = isYt
+        ? ((t[0] === '' && page === 'yhome') || (t[0] !== '' && page === 'y' + t[0]))
+        : (mode === 'online' && ((t[0] === '' && page === 'home') || t[0] === page));
+      return '<button type="button" class="' + (on ? 'on' : '') + '" data-xa="' + (isYt ? 'yt-tab' : 'tab') + '" data-to="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
     const rightIcon = mode === 'online'
       ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的"><img src="' + esc(avatarSrc) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '"></button>'
-      : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><span class="brand-mark eq-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span></span>';
+      : (isYt ? '' : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><span class="brand-mark eq-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span></span>');
+    const headTabs = (mode === 'online' || isYt)
+      ? '<nav class="xa-seg" aria-label="有声书频道">' + tabHtml + '</nav>' : '';
+    const note = isYt
+      ? (S.ytEnabled ? '免费内容 · 来自云听' : '云听内容已关闭')
+      : (mode === 'online'
+        ? (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅')
+        : '本地文件 · 收藏与下载');
     const wrapOpen = '<div class="xa-view xa-view-embed">';
     return wrapOpen + '<div class="xa-head">' +
-      /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 本地有声书 */
+      /* 一级切换参考广播频道「中央台 / 地方台」：喜马拉雅 / 云听 / 本地有声书 */
       '<nav class="xa-scope" aria-label="有声书频道">' +
         '<button type="button" class="' + (mode === 'online' ? 'on' : '') + '" data-xa="lv1" data-to="online">喜马拉雅</button>' +
+        ((S.ytEnabled || isYt)
+          ? '<button type="button" class="' + (isYt ? 'on' : '') + '" data-xa="lv1" data-to="yting">云听</button>' : '') +
         '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地有声书</button>' +
       '</nav>' +
-      (mode === 'online' ? '<nav class="xa-seg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
-      (mode === 'online'
-        ? '<span class="xa-head-note">' + (S.status && S.status.enabled === false ? '在线内容已关闭' : '免费内容 · 来自喜马拉雅') + '</span>'
-        : '<span class="xa-head-note">本地文件 · 收藏与下载</span>') +
+      headTabs +
+      '<span class="xa-head-note">' + note + '</span>' +
       '<span class="xa-hacts">' +
         '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
         rightIcon +
       '</span>' +
     '</div>' +
-    (mode === 'online' ? '<nav class="xa-mseg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
+    (mode === 'online' || isYt ? '<nav class="xa-mseg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
     '</div>';
   }
   function subHead(title, right, opts) {
     const o = opts || {};
     return '<div class="xa-subhead">' +
-      '<button type="button" class="xa-ico dark" data-xa="back" aria-label="返回" title="返回">' + icon('arr-back') + '</button>' +
+      '<button type="button" class="xa-ico dark" data-xa="' + (o.backAct || 'back') + '" aria-label="返回" title="返回">' + icon('arr-back') + '</button>' +
       '<span class="xa-title">' + esc(title) + '</span>' +
       (right || '') +
       '</div>';
@@ -2054,27 +2363,329 @@
     return head + searchResultsHtml();
   }
 
+  /* ── 云听（第二来源）页面 ── */
+  function ytErrHtml(e, retryAct) {
+    return emptyHtml('refresh', '加载失败', e || '网络异常，请稍后重试',
+      '<button type="button" class="xa-btn pri sm" data-xa="' + (retryAct || 'yt-retry-home') + '">' + icon('refresh') + '重试</button>' +
+      '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>' +
+      '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="online">继续用喜马拉雅</button>');
+  }
+  function ytDisabledHtml() {
+    return channelHead('yting') + emptyHtml('headphones', '云听内容已关闭',
+      '管理员可在设置中开启云听来源；喜马拉雅与本地有声书不受影响。',
+      '<button type="button" class="xa-btn sec" data-xa="lv1" data-to="local">去本地资源库</button>' +
+      '<button type="button" class="xa-btn pri" data-xa="lv1" data-to="online">继续用喜马拉雅</button>');
+  }
+  function ytSrcHtml() {
+    return '<div class="yt-src"><span>内容来自云听，版权归原权利人所有</span>' +
+      '<a href="' + YT_OFFICIAL + '" target="_blank" rel="noopener noreferrer" data-xa="yt-official">前往云听官方 App</a></div>';
+  }
+  function ytAlbumCardHtml(a) {
+    const id = String(a.id || '');
+    return '<button type="button" class="xa-card" data-xa="yt-album" data-id="' + esc(id) + '">' +
+      coverHtml(a, '', { title: a.title || '' }) +
+      '<span class="xa-name">' + esc(a.title || '') + '</span>' +
+      '<span class="xa-meta">' + esc([a.artist, (a.total ? a.total + ' 集' : (a.playCount ? fmtCount(a.playCount) + ' 播放' : ''))].filter(Boolean).join(' · ')) + '</span>' +
+    '</button>';
+  }
+  function ytSearchCard(a) {
+    const play = a.playCount ? fmtCount(a.playCount).replace(/\s+/g, '') : '';
+    return '<button type="button" class="xa-scard" data-xa="yt-album" data-id="' + esc(String(a.id || '')) + '">' +
+      '<span class="xa-scard-cov">' + coverHtml(a, '', { title: a.title || '' }) +
+        (play ? '<span class="xa-scard-play">' + icon('play') + esc(play) + '</span>' : '') + '</span>' +
+      '<span class="xa-scard-t">' + (a.isPaid ? '<span class="xa-scard-paid">付费</span>' : '') + esc(a.title || '') + '</span>' +
+    '</button>';
+  }
+  function ytHCard(it) {
+    return '<button type="button" class="yt-alb" data-xa="yt-album" data-id="' + esc(String(it.id || '')) + '">' +
+      coverHtml({ id: it.id, title: it.title, cover: it.image }, 'yt-alb-cov', { title: it.title || '' }) +
+      '<span class="yt-alb-t">' + esc(it.title || '') + '</span>' +
+      '<span class="yt-alb-s">' + esc(it.sub || '') + '</span>' +
+      '<span class="yt-alb-m">' + esc([it.total ? it.total + ' 集' : '', it.playCount ? fmtCompact(it.playCount) + ' 播放' : ''].filter(Boolean).join(' · ')) + '</span>' +
+    '</button>';
+  }
+  function ytGridCard(it) {
+    if (it.kind === 'single') {
+      const dur = Number(it.duration) || 0;
+      return '<button type="button" class="xa-card" data-xa="yt-single" data-id="' + esc(String(it.id || '')) + '">' +
+        coverHtml({ id: it.id, title: it.title, cover: it.image }, '', { title: it.title || '' }) +
+        '<span class="xa-name">' + esc(it.title || '') + '</span>' +
+        '<span class="xa-meta">' + esc([it.albumTitle || '', dur ? fmtDur(dur) : ''].filter(Boolean).join(' · ')) + '</span>' +
+      '</button>';
+    }
+    return ytHCard(it);
+  }
+  function ytHEntry(it) {
+    if (it.kind === 'single') {
+      const dur = Number(it.duration) || 0;
+      const sub = [it.albumTitle || '', dur ? fmtDur(dur) : ''].filter(Boolean).join(' · ');
+      return '<button type="button" class="yt-hentry" data-xa="yt-single" data-id="' + esc(String(it.id || '')) + '">' +
+        coverHtml({ id: it.id, title: it.title, cover: it.image }, 'yt-hentry-cov', { title: it.title || '' }) +
+        '<span class="yt-hentry-info"><span class="yt-hentry-t">' + esc(it.title || '') + '</span>' +
+          '<span class="yt-hentry-s">' + esc(sub) + '</span></span>' +
+      '</button>';
+    }
+    const sub = it.sub || [it.total ? it.total + ' 集' : '', it.playCount ? fmtCompact(it.playCount) + ' 播放' : ''].filter(Boolean).join(' · ');
+    return '<button type="button" class="yt-hentry" data-xa="yt-album" data-id="' + esc(String(it.id || '')) + '">' +
+      coverHtml({ id: it.id, title: it.title, cover: it.image }, 'yt-hentry-cov', { title: it.title || '' }) +
+      '<span class="yt-hentry-info"><span class="yt-hentry-t">' + esc(it.title || '') + '</span>' +
+        '<span class="yt-hentry-s">' + esc(sub) + '</span></span>' +
+    '</button>';
+  }
+  function ytCircleHtml(it) {
+    const act = it.kind === 'series' ? 'yt-series' : (it.kind === 'single' ? 'yt-single' : 'yt-album');
+    return '<button type="button" class="yt-circle" data-xa="' + act + '" data-id="' + esc(String(it.id || '')) + '">' +
+      coverHtml({ id: it.id, title: it.title, cover: it.image }, 'yt-circle-cov', { title: it.title || '' }) +
+      '<b>' + esc(it.title || '') + '</b></button>';
+  }
+  function ytModuleHtml(m) {
+    if (!m || !Array.isArray(m.items) || !m.items.length) return '';
+    const head = '<div class="yt-modhead"><h3>' + esc(m.title || '') + '</h3></div>';
+    if (m.kind === 'circles') {
+      return '<section class="yt-mod">' + head + '<div class="yt-circles">' + m.items.map(ytCircleHtml).join('') + '</div></section>';
+    }
+    if (m.kind === 'row1') {
+      return '<section class="yt-mod">' + head + '<div class="yt-hrow">' + m.items.map(ytHEntry).join('') + '</div></section>';
+    }
+    if (m.kind === 'row2') {
+      return '<section class="yt-mod">' + head + '<div class="yt-hrowgrid">' + m.items.map(ytHEntry).join('') + '</div></section>';
+    }
+    if (m.kind === 'banner') {
+      const items = m.items.slice(0, 6);
+      return '<section class="yt-mod">' + head + '<div class="yt-hrowgrid">' + items.map(ytHEntry).join('') + '</div></section>';
+    }
+    return '<section class="yt-mod">' + head + '<div class="yt-modgrid">' + m.items.map(ytGridCard).join('') + '</div></section>';
+  }
+  function ytContinueItems() {
+    const out = [];
+    let recent = [];
+    try { recent = X.recent ? X.recent() : []; } catch (e) { recent = []; }
+    recent.forEach(function (r) {
+      if (!r || r.source !== 'yting') return;
+      const tid = normId(r.trackId);
+      if (!tid) return;
+      const p = X.progressOf ? X.progressOf('yting:' + tid) : null;
+      out.push({
+        trackId: tid, albumId: normId(r.albumId), title: r.title || '未命名',
+        artist: r.artist || '', albumTitle: r.album || '', cover: r.cover || '',
+        duration: Number((p && p.d) || r.duration) || 0,
+        position: p ? Number(p.p) || 0 : 0, done: !!(p && p.done),
+        updatedAt: Number(r.at) || 0, source: 'yting'
+      });
+    });
+    return out.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+  }
+  function ytContinueCardHtml(it) {
+    const pct = it.duration > 0 ? Math.max(0, Math.min(100, Math.round(it.position * 100 / it.duration))) : 0;
+    const sub = it.done ? '已听完 · 共 ' + (it.duration ? fmtDur(it.duration) : '—')
+      : (it.position > 0 ? '已听 ' + pct + '% · 上次听到 ' + fmtDur(it.position) : (it.artist || it.albumTitle || '云听有声书'));
+    return '<button type="button" class="xa-cont" data-xa="yt-play-history" data-tid="' + esc(it.trackId) + '">' +
+      coverHtml(it, 's48', { title: it.title }) +
+      '<span class="xa-cont-info"><span class="xa-cont-t">' + esc(it.title) + '</span>' +
+        '<span class="xa-cont-s">' + esc(sub) + '</span>' +
+        '<span class="xa-bar"><i style="width:' + pct + '%"></i></span></span>' +
+      '<span class="xa-pbtn sm" aria-hidden="true">' + icon('play') + '</span></button>';
+  }
+  function viewYtHome() {
+    if (S.ytStatusLoaded && !S.ytEnabled) return ytDisabledHtml();
+    if (!S.ytStatusLoaded && !S.ytEnabled) return channelHead('yting') + loadingHtml('正在检查云听来源…');
+    let body = '';
+    const cont = ytContinueItems();
+    if (cont.length) {
+      body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">继续收听</h2></div>' +
+        '<div class="xa-scroll">' + cont.slice(0, 12).map(ytContinueCardHtml).join('') + '</div></section>';
+    }
+    if (!S.ytFeatured && S.ytFeaturedLoading) body += loadingHtml('正在加载云听精选专辑…');
+    else if (!S.ytFeatured && S.ytFeaturedErr) body += ytErrHtml(S.ytFeaturedErr, 'yt-retry-home');
+    else if (!S.ytFeatured) body += loadingHtml('正在加载云听精选专辑…');
+    else {
+      const albums = S.ytFeatured || [];
+      if (albums.length) {
+        body += '<section class="xa-sec"><div class="xa-sech"><h2 class="xa-h">精选专辑</h2>' +
+          '<button type="button" class="xa-more" data-xa="yt-featured-refresh" aria-label="刷新" title="刷新">' + icon('refresh') + '换一批</button></div>' +
+          '<div class="xa-grid">' + albums.map(ytAlbumCardHtml).join('') + '</div></section>';
+      } else if (!cont.length) {
+        body += emptyHtml('headphones', '暂无云听精选内容', '管理员可在设置中配置精选专辑白名单，或稍后再试。',
+          '<button type="button" class="xa-btn pri sm" data-xa="yt-retry-home">' + icon('refresh') + '重新加载</button>');
+      }
+    }
+    return channelHead('yting') + body + ytSrcHtml();
+  }
+  function viewYtCat(sub) {
+    if (S.ytStatusLoaded && !S.ytEnabled) return ytDisabledHtml();
+    if (!S.ytChannels && S.ytChannelsLoading) return channelHead('yting', sub) + loadingHtml('正在加载云听频道…');
+    if (!S.ytChannels && S.ytChannelsErr) return channelHead('yting', sub) + ytErrHtml(S.ytChannelsErr, 'yt-retry-cat');
+    const chans = S.ytChannels || [];
+    if (!chans.length) {
+      return channelHead('yting', sub) + emptyHtml('list', '暂无云听频道', '频道列表暂时不可用，请稍后重试。',
+        '<button type="button" class="xa-btn pri sm" data-xa="yt-retry-cat">重试</button>');
+    }
+    const cur = chans.filter(function (c) { return String(c.id) === String(S.ytChanId); })[0] || chans[0];
+    const tabs = '<div class="yt-chans">' + chans.map(function (c) {
+      const on = String(c.id) === String(cur.id);
+      return '<button type="button" class="yt-chan' + (on ? ' on' : '') + '" data-xa="yt-chan" data-id="' + esc(String(c.id)) + '">' + esc(c.title || '') + '</button>';
+    }).join('') + '</div>';
+    const head = '<div class="yt-chhead"><h2>' + esc((cur.title || '频道') + '频道') + '</h2><span>按频道模块组织 · 实时布局</span></div>';
+    let content;
+    const L = S.ytLayout && S.ytLayout.menuId === S.ytChanId ? S.ytLayout : null;
+    if (!L || (L.loading && !L.modules.length)) content = loadingHtml('正在加载频道内容…');
+    else if (L.err && !L.modules.length) content = ytErrHtml(L.err, 'yt-retry-layout');
+    else if (!L.modules.length) content = emptyHtml('list', '这个频道暂时没有内容', '换一个频道或稍后再试。');
+    else {
+      content = L.modules.map(ytModuleHtml).join('') +
+        (L.hasMore
+          ? '<button type="button" class="xa-btn sec" data-xa="yt-layout-more" style="width:100%;margin-top:16px"' + (L.more ? ' disabled' : '') + '>' + (L.more ? '加载中…' : '加载更多') + '</button>'
+          : '');
+    }
+    return channelHead('yting', sub) + tabs + head + content + ytSrcHtml();
+  }
+  function viewYtSeries(sub) {
+    if (S.ytStatusLoaded && !S.ytEnabled) return ytDisabledHtml();
+    const st = S.ytSeries;
+    const searchBtn = '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>';
+    const title = (st && st.info && st.info.title) || '云听合集';
+    if (!st || st.infoErr) {
+      const stInfo = st ? st.infoLoading && !st.infoErr : true;
+      const head = subHead('云听合集', searchBtn, { backAct: 'yt-back' }) +
+        (stInfo ? loadingHtml('正在加载合集…') : ytErrHtml((st && st.infoErr) || '合集不存在或已下架', 'yt-retry-series'));
+      return head + ytSrcHtml();
+    }
+    if (!st.info) return subHead('云听合集', searchBtn, { backAct: 'yt-back' }) + loadingHtml('正在加载合集…');
+    const info = st.info;
+    const subs = '<button type="button" class="xa-chip' + (!st.subjectId ? ' on' : '') + '" data-xa="yt-subject" data-id="">全部</button>' +
+      (st.subjects || []).map(function (s) {
+        return '<button type="button" class="xa-chip' + (String(st.subjectId) === String(s.id) ? ' on' : '') + '" data-xa="yt-subject" data-id="' + esc(String(s.id)) + '">' + esc(s.name || '') + '</button>';
+      }).join('');
+    const meta = '<span>合集' + (info.finished ? ' · 已完结' : '') + '</span>' +
+      (info.listenCount ? '<span>播放 <b>' + esc(fmtCompact(info.listenCount)) + '</b></span>' : '') +
+      (st.total ? '<span>共 <b>' + esc(fmtCompact(st.total)) + '</b> 部专辑</span>' : '');
+    const hero = '<div class="yt-series-hero">' +
+        ((info.coverBack || info.cover) ? '<img loading="lazy" decoding="async" src="' + esc(info.coverBack || info.cover) + '" alt="">' : '') +
+        '<div class="yt-series-in"><div class="yt-series-n">' + esc(info.title || '云听合集') + '</div>' +
+          '<div class="yt-series-meta">' + meta + '</div></div>' +
+      '</div>';
+    let content;
+    if (st.itemsLoading && !st.items.length) content = loadingHtml('正在加载合集内专辑…');
+    else if (st.itemsErr && !st.items.length) content = ytErrHtml(st.itemsErr, 'yt-retry-series-items');
+    else if (!st.items.length) content = emptyHtml('headphones', '这个合集还没有专辑', '换一个子分类或稍后再试。');
+    else {
+      content = '<div class="yt-albgrid">' + st.items.map(function (a) {
+        const sub2 = a.intro || '';
+        const meta2 = [a.total ? a.total + ' 集' : '', a.playCount ? fmtCompact(a.playCount) + ' 播放' : ''].filter(Boolean).join(' · ');
+        return '<button type="button" class="yt-alb" data-xa="yt-album" data-id="' + esc(String(a.id || '')) + '">' +
+          coverHtml(a, 'yt-alb-cov', { title: a.title || '' }) +
+          '<span class="yt-alb-t">' + esc(a.title || '') + '</span>' +
+          (sub2 ? '<span class="yt-alb-s">' + esc(sub2) + '</span>' : '') +
+          '<span class="yt-alb-m">' + esc(meta2) + '</span>' +
+        '</button>';
+      }).join('') + '</div>' +
+        (st.hasMore
+          ? '<button type="button" class="xa-btn sec" data-xa="yt-series-more" style="width:100%;margin-top:16px"' + (st.itemsLoading ? ' disabled' : '') + '>' + (st.itemsLoading ? '加载中…' : '加载更多') + '</button>'
+          : '');
+    }
+    return subHead(title, searchBtn, { backAct: 'yt-back' }) + hero +
+      '<div class="yt-subs">' + subs + '</div>' +
+      '<div class="xa-sech" style="margin-top:14px"><h2 class="xa-h">合集内专辑</h2>' +
+        (st.total ? '<span class="xa-sub">共 ' + esc(fmtCompact(st.total)) + ' 部</span>' : '') + '</div>' +
+      content + ytSrcHtml();
+  }
+  function ytLoadedSectionHtml() {
+    const q = String(S.ytQ || '').trim();
+    const all = S.ytFeatured || [];
+    const kw = q.toLowerCase();
+    const list = kw ? all.filter(function (a) {
+      return String(a.title || '').toLowerCase().indexOf(kw) >= 0 || String(a.artist || '').toLowerCase().indexOf(kw) >= 0;
+    }) : all;
+    let loaded;
+    if (!S.ytFeatured && S.ytFeaturedLoading) loaded = loadingHtml('正在加载云听专辑…');
+    else if (!S.ytFeatured && S.ytFeaturedErr) loaded = ytErrHtml(S.ytFeaturedErr, 'yt-retry-home');
+    else if (!list.length) {
+      loaded = emptyHtml('search', q ? '没有匹配的云听专辑' : '还没有已加载的云听专辑',
+        q ? '只能按已加载的精选专辑名筛选；也可以粘贴云听专辑 ID 或官方分享链接解析打开。' : '先到精选页加载专辑，或直接粘贴专辑 ID 解析打开。');
+    } else {
+      loaded = '<div class="xa-sgrid">' + list.map(ytSearchCard).join('') + '</div>';
+    }
+    return '<div class="xa-search-sech"><h2 class="xa-search-h">已加载的云听专辑</h2><span class="xa-search-more">共 ' + list.length + ' 部</span></div>' + loaded;
+  }
+  function viewYtSearch(sub) {
+    if (S.ytStatusLoaded && !S.ytEnabled) return ytDisabledHtml();
+    const head = '<div class="xa-search-top">' +
+      '<button type="button" class="xa-ico dark" data-xa="yt-back" aria-label="返回" title="返回">' + icon('arr-back') + '</button>' +
+      '<h1 class="xa-search-title">云听专辑</h1>' +
+    '</div>' +
+    '<form class="xa-search-bar" data-xa-form="ytsearch" role="search">' +
+      '<button type="submit" class="xa-search-ico" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
+      '<input type="search" name="q" data-xa-yt-input value="' + esc(S.ytQ) + '" placeholder="按专辑名筛选或输入云听专辑 ID" autocomplete="off" enterkeyhint="search">' +
+      '<button type="button" class="xa-search-clear" data-xa="yt-q-clear" aria-label="清除" title="清除">' + icon('close') + '</button>' +
+    '</form>';
+    const note = '<div class="yt-note" style="margin-top:12px"><b>云听暂不支持全站搜索</b>：只能按已加载的专辑名筛选，或粘贴云听专辑 ID / 官方链接解析打开。</div>';
+    const idRow = '<section class="xa-search-sec">' +
+      '<div class="xa-search-sech"><h2 class="xa-search-h">打开专辑 ID / 链接</h2></div>' +
+      '<div class="yt-idrow">' +
+        '<div class="yt-idin">' + icon('key') + '<input type="text" data-xa-yt-idin value="' + esc(S.ytResolveInput) + '" placeholder="专辑 ID（纯数字）或 radio.cn 官方链接" aria-label="云听专辑 ID 或官方链接" autocomplete="off" spellcheck="false"></div>' +
+        '<button type="button" class="yt-idbtn" data-xa="yt-resolve"' + (S.ytResolveLoading ? ' disabled' : '') + '>' + (S.ytResolveLoading ? '解析中…' : '打开') + '</button>' +
+      '</div>' +
+      (S.ytResolveErr ? '<div class="xa-msg">' + esc(S.ytResolveErr) + '</div>' : '') +
+      '<div class="yt-sub">仅接受纯数字专辑 ID 或 radio.cn 官方链接，非法内容会被拒绝；解析结果只在本次会话生效，不写入公共推荐。</div>' +
+    '</section>';
+    let resolved = '';
+    if (S.ytResolved && S.ytResolved.length) {
+      resolved = '<section class="xa-search-sec">' +
+        '<div class="xa-search-sech"><h2 class="xa-search-h">本次会话已解析</h2><span class="xa-search-more">共 ' + S.ytResolved.length + ' 部</span></div>' +
+        '<div class="xa-sgrid">' + S.ytResolved.map(ytSearchCard).join('') + '</div></section>';
+    }
+    /* 首次进入搜索页时精选还没拉取：先给加载态，避免闪现「还没有已加载的云听专辑」 */
+    const pending = !S.ytFeatured && !S.ytFeaturedErr;
+    const loadedSec = '<section class="xa-search-sec" data-xa-yt-loaded>' +
+      (pending ? loadingHtml('正在加载云听专辑…') : ytLoadedSectionHtml()) + '</section>';
+    return head + note + idRow + resolved + loadedSec;
+  }
+  function playYtSingle(id) {
+    if (!X || !id) return;
+    const cur = P.current;
+    if (cur && cur.yting && String(cur.trackId) === String(id) && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
+    X.track(id, { source: 'yting' }).then(function (t) {
+      if (!t) return;
+      if (t.isPaid || t.free === false) { toast('该内容为付费或 VIP 内容，请前往云听官方 App 收听', 'warn'); return; }
+      playItems([t], 0);
+    }, function (e) { toast(errMsg(e), 'warn'); });
+  }
+
   /* ── 专辑详情 ── */
   function viewAlbum(sub, id) {
     const a = S.album;
-    const menuBtn = '<button type="button" class="xa-ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>';
-    if (S.albumErr && !a) return subHead('专辑详情', menuBtn) + errStateHtml(S.albumErr, 'retry-album');
-    if (!a) return subHead('专辑详情', menuBtn) + loadingHtml('正在加载专辑…');
-    const head = subHead(a.title || '专辑详情', menuBtn);
-    const subscribed = !!S.subscribed[String(a.id || id)];
+    const yt = !!S.albumYt;
+    if (yt && S.ytStatusLoaded && !S.ytEnabled) {
+      return subHead('云听专辑', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '云听内容已关闭',
+        '管理员可在设置中开启云听来源；本地有声书与喜马拉雅不受影响。',
+        '<button type="button" class="xa-btn pri sm" data-xa="yt-retry-album">重试</button>' +
+        '<button type="button" class="xa-btn sec sm" data-xa="lv1" data-to="local">去本地资源库</button>');
+    }
+    const menuBtn = yt
+      ? '<button type="button" class="xa-ico" data-xa="yt-album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>'
+      : '<button type="button" class="xa-ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>';
+    if (S.albumErr && !a) {
+      return subHead(yt ? '云听专辑' : '专辑详情', yt ? '' : menuBtn, yt ? { backAct: 'yt-back' } : null) +
+        (yt ? ytErrHtml(S.albumErr, 'retry-album') : errStateHtml(S.albumErr, 'retry-album'));
+    }
+    if (!a) return subHead(yt ? '云听专辑' : '专辑详情', yt ? '' : menuBtn, yt ? { backAct: 'yt-back' } : null) + loadingHtml(yt ? '正在加载云听专辑…' : '正在加载专辑…');
+    const head = subHead(a.title || (yt ? '云听专辑' : '专辑详情'), menuBtn, yt ? { backAct: 'yt-back' } : null);
+    const subscribed = !yt && !!S.subscribed[String(a.id || id)];
     const desc = plainText(a.intro || a.richIntro || '');
     const anchor = (a.anchor && typeof a.anchor === 'object') ? a.anchor : null;
-    const anchorUid = anchorIdOf((anchor && anchor.uid) || a.uid);
+    const anchorUid = yt ? '' : anchorIdOf((anchor && anchor.uid) || a.uid);
     const anchorName = (anchor && anchor.nickname) || a.artist || '';
     const anchorBio = anchor ? String(anchor.bio || anchor.intro || '').trim() : '';
     const anchorAva = anchor && anchor.avatar ? String(anchor.avatar) : '';
     const followed = S.anchorFollowed != null ? !!S.anchorFollowed : !!(anchor && anchor.followed);
-    const showFollow = !!anchorUid && !S.anchorSelf;
+    const showFollow = !yt && !!anchorUid && !S.anchorSelf;
     const total = Number(a.total || S.albumTotal || S.albumTracks.length) || 0;
 
-    const anchorNameHtml = anchorUid
-      ? '<button type="button" class="xa-anchor-name" data-xa="anchor" data-id="' + esc(anchorUid) + '">' + esc(anchorName || '喜马拉雅主播') + '</button>'
-      : '<span class="xa-anchor-n">' + esc(anchorName || '喜马拉雅主播') + '</span>';
+    const anchorNameHtml = yt
+      ? '<span class="xa-anchor-n">' + esc(anchorName || '云听') + '</span>'
+      : (anchorUid
+        ? '<button type="button" class="xa-anchor-name" data-xa="anchor" data-id="' + esc(anchorUid) + '">' + esc(anchorName || '喜马拉雅主播') + '</button>'
+        : '<span class="xa-anchor-n">' + esc(anchorName || '喜马拉雅主播') + '</span>');
     const avaHtml = anchorUid || anchorAva
       ? '<span class="xa-anchor-ava">' +
           (anchorAva
@@ -2100,14 +2711,18 @@
             : '') +
         '</div>'
       : '';
-    const dacts = '<div class="xa-dactions">' +
-      '<button type="button" class="xa-dbtn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
-      '<button type="button" class="xa-dbtn sub' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
-      '<button type="button" class="xa-dbtn sec" data-xa="album-download-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '下载</button>' +
-      '<button type="button" class="xa-dbtn sec' + (S.multi ? ' on' : '') + '" data-xa="album-multi">' + icon('list') + '多选</button>' +
-      '<button type="button" class="xa-dbtn ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>' +
-    '</div>';
-    const crumb = '<div class="xa-crumb"><button type="button" data-xa="back">有声书</button><span>/</span><b>专辑详情</b></div>';
+    const dacts = yt
+      ? '<div class="xa-dactions">' +
+          '<button type="button" class="xa-dbtn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+        '</div>'
+      : '<div class="xa-dactions">' +
+          '<button type="button" class="xa-dbtn pri" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+          '<button type="button" class="xa-dbtn sub' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
+          '<button type="button" class="xa-dbtn sec" data-xa="album-download-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '下载</button>' +
+          '<button type="button" class="xa-dbtn sec' + (S.multi ? ' on' : '') + '" data-xa="album-multi">' + icon('list') + '多选</button>' +
+          '<button type="button" class="xa-dbtn ico" data-xa="album-menu" aria-label="更多" title="更多">' + icon('more') + '</button>' +
+        '</div>';
+    const crumb = '<div class="xa-crumb"><button type="button" data-xa="' + (yt ? 'yt-back' : 'back') + '">有声书</button><span>/</span><b>专辑详情</b></div>';
     const hero =
       '<div class="xa-ahero">' + coverHtml(a, 'a112', { title: a.title || '' }) +
         '<div class="xa-ahead">' +
@@ -2116,26 +2731,37 @@
           (anchorBio ? '<div class="xa-anchor-b">' + esc(anchorBio) + '</div>' : '') +
         '</div>' +
       '</div>';
-    const details = '<div class="xa-aintro">' + tagsHtml + introHtml + dacts + '</div>';
+    const details = '<div class="xa-aintro">' + tagsHtml + introHtml + dacts +
+      (yt ? ytSrcHtml() : '') + '</div>';
 
     const score = Number(a.score) > 0 ? Number(a.score) : (S.albumCommentsAvg || 0);
     const scoreText = score > 0 ? (Math.round(score * 10) / 10 + '').replace(/\.0$/, '') : '暂无';
     const scoreSub = score > 0 ? fmtScoreLabel(score) : '评分';
-    const statsHtml = '<div class="xa-astats">' +
-      '<div class="xa-astat"><b>' + esc(scoreText) + '</b><span>' + esc(scoreSub) + '</span></div>' +
-      '<div class="xa-astat"><b>' + esc(a.subscribeCount ? fmtCompact(a.subscribeCount) : '0') + '</b><span>订阅</span></div>' +
-      '<div class="xa-astat"><b>' + esc(a.playCount ? fmtCompact(a.playCount) : '0') + '</b><span>播放量</span></div>' +
-      '<div class="xa-astat"><b>' + esc(fmtCompact(total) + '集') + '</b><span>' + esc(a.finished ? '已完结' : '连载中') + '</span></div>' +
-    '</div>';
+    const statsHtml = yt
+      ? '<div class="xa-astats">' +
+          '<div class="xa-astat"><b>' + esc(a.playCount ? fmtCompact(a.playCount) : '0') + '</b><span>播放量</span></div>' +
+          '<div class="xa-astat"><b>' + esc(fmtCompact(total) + '集') + '</b><span>' + esc(a.finished ? '已完结' : '连载中') + '</span></div>' +
+          '<div class="xa-astat"><b>' + esc(a.isPaid ? '付费' : '免费') + '</b><span>内容类型</span></div>' +
+        '</div>'
+      : '<div class="xa-astats">' +
+          '<div class="xa-astat"><b>' + esc(scoreText) + '</b><span>' + esc(scoreSub) + '</span></div>' +
+          '<div class="xa-astat"><b>' + esc(a.subscribeCount ? fmtCompact(a.subscribeCount) : '0') + '</b><span>订阅</span></div>' +
+          '<div class="xa-astat"><b>' + esc(a.playCount ? fmtCompact(a.playCount) : '0') + '</b><span>播放量</span></div>' +
+          '<div class="xa-astat"><b>' + esc(fmtCompact(total) + '集') + '</b><span>' + esc(a.finished ? '已完结' : '连载中') + '</span></div>' +
+        '</div>';
 
-    const tab = S.albumTab || 'list';
-    const tabsHtml = '<div class="xa-atabs" role="tablist">' +
-      '<button type="button" role="tab" aria-selected="' + (tab === 'list' ? 'true' : 'false') + '" class="' + (tab === 'list' ? 'on' : '') + '" data-xa="album-tab" data-id="list">节目列表</button>' +
-      '<button type="button" role="tab" aria-selected="' + (tab === 'similar' ? 'true' : 'false') + '" class="' + (tab === 'similar' ? 'on' : '') + '" data-xa="album-tab" data-id="similar">找相似</button>' +
-      '<button type="button" role="tab" aria-selected="' + (tab === 'comments' ? 'true' : 'false') + '" class="' + (tab === 'comments' ? 'on' : '') + '" data-xa="album-tab" data-id="comments">评价' +
-        (S.albumCommentsTotal ? '<span class="xa-atab-c">' + esc(fmtCompact(S.albumCommentsTotal)) + '</span>' : '') +
-      '</button>' +
-    '</div>';
+    const tab = yt ? 'list' : (S.albumTab || 'list');
+    const tabsHtml = yt
+      ? '<div class="xa-atabs" role="tablist">' +
+          '<button type="button" role="tab" aria-selected="true" class="on" data-xa="album-tab" data-id="list">节目列表</button>' +
+        '</div>'
+      : '<div class="xa-atabs" role="tablist">' +
+          '<button type="button" role="tab" aria-selected="' + (tab === 'list' ? 'true' : 'false') + '" class="' + (tab === 'list' ? 'on' : '') + '" data-xa="album-tab" data-id="list">节目列表</button>' +
+          '<button type="button" role="tab" aria-selected="' + (tab === 'similar' ? 'true' : 'false') + '" class="' + (tab === 'similar' ? 'on' : '') + '" data-xa="album-tab" data-id="similar">找相似</button>' +
+          '<button type="button" role="tab" aria-selected="' + (tab === 'comments' ? 'true' : 'false') + '" class="' + (tab === 'comments' ? 'on' : '') + '" data-xa="album-tab" data-id="comments">评价' +
+            (S.albumCommentsTotal ? '<span class="xa-atab-c">' + esc(fmtCompact(S.albumCommentsTotal)) + '</span>' : '') +
+          '</button>' +
+        '</div>';
 
     let panelHtml = '';
     if (tab === 'similar') {
@@ -2194,23 +2820,25 @@
       const toolsHtml = '<div class="xa-atools">' +
         '<button type="button" class="xa-cnt-ico" data-xa="album-asc" aria-label="切换排序">' + icon('sort') + '<span>' + ascLabel + '</span></button>' +
         '<span class="xa-r">' +
-          '<button type="button" class="xa-iconbtn xa-tool-m" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>' +
-          '<button type="button" class="xa-iconbtn xa-tool-m' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>' +
+          (yt ? '' : '<button type="button" class="xa-iconbtn xa-tool-m" data-xa="album-download-all" aria-label="下载全部" title="下载全部"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('download') + '</button>') +
+          (yt ? '' : '<button type="button" class="xa-iconbtn xa-tool-m' + (S.multi ? ' on' : '') + '" data-xa="album-multi" aria-label="多选" title="多选">' + icon('list') + '</button>') +
           '<span class="xa-total">共 ' + esc(fmtCompact(total)) + ' 集</span>' +
         '</span>' +
-      '</div>';
+      '</div>' +
+        (yt ? '<div class="yt-tip">' + icon('key') + '<span>云听付费内容仅置灰展示，请前往云听官方 App 收听；本页不提供下载</span></div>' : '');
       let tracksHtml;
       if (!S.albumTracks.length && S.albumLoading) tracksHtml = loadingHtml('正在加载章节…');
-      else if (S.albumTrackErr && !S.albumTracks.length) tracksHtml = errStateHtml(S.albumTrackErr, 'retry-tracks');
+      else if (S.albumTrackErr && !S.albumTracks.length) tracksHtml = yt ? ytErrHtml(S.albumTrackErr, 'retry-tracks') : errStateHtml(S.albumTrackErr, 'retry-tracks');
       else if (!S.albumTracks.length) tracksHtml = emptyHtml('list', '暂无章节', '这张专辑暂时没有可播放的声音。');
       else {
         const cur = P.current;
-        const curTid = (cur && cur.xmly) ? String(cur.trackId) : '';
+        const curTid = (cur && (cur.xmly || cur.yting) && ((cur.yting ? 'yting' : 'xmly') === (yt ? 'yting' : 'xmly'))) ? String(cur.trackId) : '';
         tracksHtml = S.albumTracks.map(function (t, i) {
           const tid = normId(t.trackId != null ? t.trackId : t.id);
-          const on = curTid && curTid === tid;
+          const paid = yt && (t.isPaid || t.free === false);
+          const on = !!curTid && curTid === tid;
           const idxNo = S.albumAsc ? (i + 1) : Math.max(1, (Number(S.albumTotal) || S.albumTracks.length) - i);
-          const p = (X.progressOf && X.progressOf(tid)) || null;
+          const p = (X.progressOf && X.progressOf(yt ? ('yting:' + tid) : tid)) || null;
           const pct = (p && p.d > 0 && p.p > 0) ? Math.min(100, Math.round(p.p * 100 / p.d)) : 0;
           const done = !!(p && p.done);
           const date = fmtMonthDay(t.createdAt);
@@ -2220,18 +2848,21 @@
           if (t.duration) subBits.push('<span>' + fmtDur(t.duration) + '</span>');
           if (date) subBits.push('<span>' + esc(date) + '</span>');
           if (t.playCount) subBits.push('<span class="xa-ch-play">' + icon('play') + esc(fmtCompact(t.playCount)) + '</span>');
-          subBits.push('<span>' + (t.isPaid ? '付费' : '免费') + '</span>');
-          if (done) subBits.push('<span class="xa-ch-prog">已听完</span>');
-          else if (pct > 0) subBits.push('<span class="xa-ch-prog">已听 ' + pct + '%</span>');
-          return '<div class="xa-ch' + (on ? ' on' : '') + '" data-xa-tid="' + esc(tid) + '" data-xa-idx="' + idxNo + '" data-xa="album-track" data-id="' + esc(tid) + '">' +
+          subBits.push('<span>' + (paid || t.isPaid ? '付费' : '免费') + '</span>');
+          if (!paid && done) subBits.push('<span class="xa-ch-prog">已听完</span>');
+          else if (!paid && pct > 0) subBits.push('<span class="xa-ch-prog">已听 ' + pct + '%</span>');
+          const attrs = paid
+            ? 'data-xa-tid="' + esc(tid) + '"'
+            : 'data-xa-tid="' + esc(tid) + '" data-xa-src="' + (yt ? 'yting' : 'xmly') + '" data-xa-idx="' + idxNo + '" data-xa="album-track" data-id="' + esc(tid) + '"';
+          return '<div class="xa-ch' + (on ? ' on' : '') + (paid ? ' is-paid' : '') + '" ' + attrs + '>' +
             (S.multi
               ? '<span class="xa-ch-multi' + (multiOn ? ' on' : '') + '">' + icon('check') + '</span>'
               : '<span class="xa-ch-idx">' + (on ? '<span class="xa-eqbars"><i></i><i></i><i></i></span>' : idxNo) + '</span>') +
             '<span class="xa-ch-info"><span class="xa-ch-t">' + esc(t.title || ('第 ' + idxNo + ' 集')) + '</span>' +
               '<span class="xa-ch-s">' + subBits.join(sep) + '</span></span>' +
             '<span class="xa-ch-r">' +
-              (done ? '<span class="ok" title="已听完">' + icon('check') + '</span>' : '') +
-              (S.multi ? '' : '<button type="button" class="xa-iconbtn" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>') +
+              (paid ? '' : (done ? '<span class="ok" title="已听完">' + icon('check') + '</span>' : '') +
+                (S.multi ? '' : '<button type="button" class="xa-iconbtn" data-xa="track-menu" data-id="' + esc(tid) + '" aria-label="更多操作" title="更多操作">' + icon('more') + '</button>')) +
             '</span>' +
           '</div>';
         }).join('') +
@@ -2242,13 +2873,17 @@
       panelHtml = toolsHtml + tracksHtml;
     }
 
-    const actbar = '<div class="xa-actbar">' +
-      '<button type="button" class="xa-subbtn' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
-      '<button type="button" class="xa-playbtn" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
-    '</div>';
+    const actbar = yt
+      ? '<div class="xa-actbar">' +
+          '<button type="button" class="xa-playbtn" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+        '</div>'
+      : '<div class="xa-actbar">' +
+          '<button type="button" class="xa-subbtn' + (subscribed ? ' on' : '') + '" data-xa="album-sub">' + icon(subscribed ? 'check' : 'plus') + (subscribed ? '已订阅' : '订阅') + '</button>' +
+          '<button type="button" class="xa-playbtn" data-xa="album-play-all"' + (S.albumTracks.length ? '' : ' disabled') + '>' + icon('play') + '播放全部</button>' +
+        '</div>';
 
     let multiHtml = '';
-    if (S.multi) {
+    if (!yt && S.multi) {
       const all = S.albumTracks.map(function (t) { return normId(t.trackId != null ? t.trackId : t.id); });
       const picked = Object.keys(S.multi.picked).filter(function (k) { return S.multi.picked[k]; });
       const allOn = all.length > 0 && all.every(function (id2) { return !!S.multi.picked[id2]; });
@@ -2968,6 +3603,14 @@
   function pageOf(sub) {
     sub = sub || [];
     const p = sub[0] || '';
+    if (p === 'yting') {
+      const q = sub[1] || '';
+      if (q === 'cat') return 'ycat';
+      if (q === 'series') return 'yseries';
+      if (q === 'album') return 'yalbum';
+      if (q === 'search') return 'ysearch';
+      return 'yhome';
+    }
     if (p === 'cat') return 'cat';
     if (p === 'rank') return 'rank';
     if (p === 'search') return 'search';
@@ -2982,6 +3625,10 @@
     let seg = [];
     try { seg = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/').filter(Boolean); } catch (e) { return false; }
     const p = seg[2] || '';
+    if (p === 'yting') {
+      const q = seg[3] || '';
+      return q === '' || q === 'cat';
+    }
     return p === '' || p === 'cat' || p === 'rank' || p === 'me';
   }
 
@@ -2996,7 +3643,116 @@
       /* 播放按钮在行内部：优先处理 */
       if (act === 'lv1') {
         const to = el.getAttribute('data-to');
-        hashTo(to === 'local' ? '#/audiobook' : '#/audiobook/online');
+        hashTo(to === 'local' ? '#/audiobook' : (to === 'yting' ? '#/audiobook/online/yting' : '#/audiobook/online'));
+        return;
+      }
+      if (act === 'yt-tab') {
+        const to = el.getAttribute('data-to');
+        hashTo('#/audiobook/online/yting' + (to ? '/' + to : ''));
+        return;
+      }
+      if (act === 'yt-album') {
+        if (!id) return;
+        hashTo('#/audiobook/online/yting/album/' + encodeURIComponent(id));
+        return;
+      }
+      if (act === 'yt-album-menu') {
+        openSheetMenu('云听专辑', [
+          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.albumHasMore = false; S.albumPage = 1; repaint(true); } },
+          { label: '前往云听官方 App', icon: 'share-box', onClick: function () { openYtOfficial(); } }
+        ]);
+        return;
+      }
+      if (act === 'yt-chan') {
+        if (!id || id === String(S.ytChanId)) return;
+        ytLayoutSeq++;
+        S.ytChanId = id; S.ytLayout = null;
+        const h = '#/audiobook/online/yting/cat/' + encodeURIComponent(id);
+        if (String(location.hash || '') !== h) hashTo(h); else repaint(true);
+        return;
+      }
+      if (act === 'yt-layout-more') { loadYtLayoutMore(); return; }
+      if (act === 'yt-series') {
+        if (!id) return;
+        hashTo('#/audiobook/online/yting/series/' + encodeURIComponent(id));
+        return;
+      }
+      if (act === 'yt-subject') {
+        const st = S.ytSeries;
+        if (!st) return;
+        const subj = id || '';
+        if (String(st.subjectId || '') === String(subj)) return;
+        st.subjectId = subj;
+        st.items = []; st.total = 0; st.hasMore = false; st.page = 1; st.itemsErr = ''; st.itemsLoading = false;
+        const h = '#/audiobook/online/yting/series/' + encodeURIComponent(st.id) + (subj ? '/' + encodeURIComponent(subj) : '');
+        if (String(location.hash || '') !== h) hashTo(h); else repaint(true);
+        return;
+      }
+      if (act === 'yt-series-more') {
+        if (S.ytSeries) loadYtSeriesItems(S.ytSeries, true);
+        return;
+      }
+      if (act === 'yt-single') { if (id) playYtSingle(id); return; }
+      if (act === 'yt-play-history') {
+        const tid = normId(el.getAttribute('data-tid') || id);
+        const items = ytContinueItems();
+        const it = items.filter(function (x) { return String(x.trackId) === tid; })[0];
+        if (!it) return;
+        const cur = P.current;
+        if (cur && cur.yting && String(cur.trackId) === tid && P.media && P.media.src && !P.media.error) { P.toggle(); return; }
+        playItems([it], 0);
+        return;
+      }
+      if (act === 'yt-featured-refresh') {
+        S.ytFeatured = null; S.ytFeaturedErr = ''; S.ytFeaturedLoading = false;
+        ensureYtFeatured(true);
+        repaintIfYt(true);
+        return;
+      }
+      if (act === 'yt-retry-home' || act === 'yt-retry-cat') {
+        /* 重试前重新探开关：开启/关闭在服务端改了（或上次加载失败）时，页面才能从禁用/错误态恢复 */
+        const retryCat = act === 'yt-retry-cat';
+        if (retryCat) {
+          S.ytChannels = null; S.ytChannelsErr = ''; S.ytChannelsLoading = false;
+          S.ytLayout = null;
+        } else {
+          S.ytFeatured = null; S.ytFeaturedErr = ''; S.ytFeaturedLoading = false;
+        }
+        loadYtStatus(true).then(function () {
+          /* 重绘后由 view() 按当前页补拉对应数据（yhome→精选/继续，ycat→频道/布局） */
+          repaint(true);
+        });
+        return;
+      }
+      if (act === 'yt-retry-layout') { ensureYtLayout(true); repaint(true); return; }
+      if (act === 'yt-retry-album') {
+        loadYtStatus(true).then(function () {
+          if (S.ytEnabled) { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; }
+          repaint(true);
+        });
+        return;
+      }
+      if (act === 'yt-retry-series') {
+        if (S.ytSeries) { S.ytSeries.info = null; S.ytSeries.infoErr = ''; S.ytSeries.infoLoading = false; }
+        repaint(true);
+        return;
+      }
+      if (act === 'yt-retry-series-items') {
+        const st = S.ytSeries;
+        if (st) { st.itemsErr = ''; st.itemsLoading = false; loadYtSeriesItems(st, false); }
+        repaint(true);
+        return;
+      }
+      if (act === 'yt-official') { e.preventDefault(); openYtOfficial(); return; }
+      if (act === 'yt-resolve') { doYtResolve(); return; }
+      if (act === 'yt-back') { hashTo('#/audiobook/online/yting'); return; }
+      if (act === 'yt-q-clear') {
+        S.ytQ = '';
+        const inp = wrap.querySelector('[data-xa-yt-input]');
+        if (inp) inp.value = '';
+        const box = wrap.querySelector('[data-xa-yt-loaded]');
+        if (box) { box.innerHTML = ytLoadedSectionHtml(); return; }
+        repaint(true);
         return;
       }
       if (act === 'tab') {
@@ -3010,7 +3766,7 @@
         return;
       }
       if (act === 'back') { hashTo('#/audiobook/online'); return; }
-      if (act === 'open-search') { hashTo('#/audiobook/online/search'); return; }
+      if (act === 'open-search') { hashTo(page.charAt(0) === 'y' ? '#/audiobook/online/yting/search' : '#/audiobook/online/search'); return; }
       if (act === 'open-login') { if (!canLogin()) { toast('只有管理员可以登录喜马拉雅'); return; } openLoginModal(); return; }
       if (act === 'retry-status') { S.status = null; S.statusErr = ''; S.homeErr = ''; S.homeLoading = false; repaint(true); return; }
       if (act === 'retry-home') { S.home = null; S.homeErr = ''; S.homeLoading = false; S.homeRank = null; S.homeRankLoading = false; repaint(true); return; }
@@ -3435,6 +4191,12 @@
 
     /* 声音行是 div[role=button]，补键盘激活（Enter / 空格） */
     wrap.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.matches && e.target.matches('[data-xa-yt-idin]')) {
+        e.preventDefault();
+        S.ytResolveInput = String(e.target.value || '');
+        doYtResolve();
+        return;
+      }
       if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
       const el = e.target && e.target.closest ? e.target.closest('[data-xa="anchor-track"]') : null;
       if (!el || e.target !== el || !wrap.contains(el)) return;
@@ -3443,6 +4205,18 @@
     });
 
     wrap.addEventListener('input', function (e) {
+      const yti = e.target && e.target.closest ? e.target.closest('[data-xa-yt-input],[data-xa-yt-idin]') : null;
+      if (yti) {
+        if (yti.hasAttribute('data-xa-yt-idin')) {
+          S.ytResolveInput = String(yti.value || '');
+          if (S.ytResolveErr) { S.ytResolveErr = ''; repaint(true); }
+          return;
+        }
+        S.ytQ = String(yti.value || '');
+        const box = wrap.querySelector('[data-xa-yt-loaded]');
+        if (box) box.innerHTML = ytLoadedSectionHtml();
+        return;
+      }
       const inp = e.target && e.target.closest ? e.target.closest('[data-xa-me-input],[data-xa-hist-input]') : null;
       if (!inp) return;
       S.me.histQ = String(inp.value || '');
@@ -3457,6 +4231,15 @@
     });
 
     wrap.addEventListener('submit', function (e) {
+      const ytf = e.target.closest('[data-xa-form="ytsearch"]');
+      if (ytf) {
+        e.preventDefault();
+        const yi = ytf.querySelector('input[name="q"]');
+        S.ytQ = yi ? String(yi.value || '') : String(S.ytQ || '');
+        const box = wrap.querySelector('[data-xa-yt-loaded]');
+        if (box) box.innerHTML = ytLoadedSectionHtml(); else repaint(true);
+        return;
+      }
       const f = e.target.closest('[data-xa-form="search"]');
       if (!f) return;
       e.preventDefault();
@@ -3519,6 +4302,42 @@
       } else if (page === 'search') {
         html = viewSearch(sub);
         getStatus().then(function () {});
+      } else if (page === 'yhome') {
+        html = viewYtHome();
+        syncYtStatusForView();
+        if (S.ytStatusLoaded && S.ytEnabled) { ensureYtFeatured(); ensureYtContinue(); }
+      } else if (page === 'ycat') {
+        if (sub[2] && String(sub[2]) !== String(S.ytChanId)) {
+          ytLayoutSeq++;
+          S.ytChanId = String(sub[2]); S.ytLayout = null;
+        }
+        html = viewYtCat(sub);
+        syncYtStatusForView();
+        if (S.ytStatusLoaded && S.ytEnabled) {
+          ensureYtChannels();
+          if (S.ytChannels && S.ytChanId) setImmediateSafe(ensureYtLayout);
+        }
+      } else if (page === 'yseries') {
+        const sid = normId(sub[2] || '');
+        const subj = sub[3] ? String(sub[3]) : '';
+        if (!sid) { html = subHead('云听合集', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '缺少合集编号', '返回频道重新进入。'); }
+        else {
+          html = viewYtSeries(sub);
+          syncYtStatusForView();
+          if (S.ytStatusLoaded && S.ytEnabled) ensureYtSeries(sid, subj);
+        }
+      } else if (page === 'ysearch') {
+        html = viewYtSearch(sub);
+        syncYtStatusForView();
+        if (S.ytStatusLoaded && S.ytEnabled) ensureYtFeatured();
+      } else if (page === 'yalbum') {
+        const aid = sub[2] ? String(sub[2]) : '';
+        if (!aid) { html = subHead('云听专辑', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
+        else {
+          html = viewAlbum(sub, aid);
+          syncYtStatusForView();
+          if (S.ytStatusLoaded && S.ytEnabled) ensureAlbum(aid, true);
+        }
       } else if (page === 'album') {
         const aid = sub[1] ? String(sub[1]) : '';
         if (!aid) { html = subHead('专辑详情') + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
@@ -3567,7 +4386,11 @@
       if (!embed || el.closest('.xa-view:not(.xa-view-embed)')) return;
       const act = el.getAttribute('data-xa');
       if (act === 'lv1') {
-        hashTo(el.getAttribute('data-to') === 'local' ? '#/audiobook' : '#/audiobook/online');
+        const to = el.getAttribute('data-to');
+        hashTo(to === 'local' ? '#/audiobook' : (to === 'yting' ? '#/audiobook/online/yting' : '#/audiobook/online'));
+      } else if (act === 'yt-tab') {
+        const to = el.getAttribute('data-to');
+        hashTo('#/audiobook/online/yting' + (to ? '/' + to : ''));
       } else if (act === 'tab') {
         const to = el.getAttribute('data-to');
         hashTo('#/audiobook/online' + (to ? '/' + to : ''));
@@ -3627,7 +4450,11 @@
       anchorTrackRowHtml: anchorTrackRowHtml, ANCHOR_ORDERS: ANCHOR_ORDERS,
       loadRanking: loadRanking, ensureRankPage: ensureRankPage, viewRank: viewRank,
       rankDefaults: rankDefaults, rankExpect: rankExpect, rankHasCurrent: rankHasCurrent,
-      viewCat: viewCat, loadCatalogue: loadCatalogue, refreshCats: refreshCats, showTabbarFromHash: function (hash) {
+      viewCat: viewCat, loadCatalogue: loadCatalogue, refreshCats: refreshCats,
+      ytContinueItems: ytContinueItems, ytLoadedSectionHtml: ytLoadedSectionHtml, ytTrackBlocked: ytTrackBlocked,
+      viewYtHome: viewYtHome, viewYtCat: viewYtCat, viewYtSeries: viewYtSeries, viewYtSearch: viewYtSearch,
+      ytAlbumCardHtml: ytAlbumCardHtml, ytModuleHtml: ytModuleHtml, ytSeriesState: newYtSeriesState,
+      showTabbarFromHash: function (hash) {
         const old = location.hash;
         try { location.hash = hash; return showTabbar(); } finally { location.hash = old; }
       }

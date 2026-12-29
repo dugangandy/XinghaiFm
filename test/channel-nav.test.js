@@ -211,3 +211,15 @@ test('hasMusicLib：没有音乐库 = 没有本地音乐权限', function () {
     { id: 'b', name: '我的音乐', path: '', shared: true, musicRank: 3 }
   ]), true);
 });
+
+test('云听：YTING_HOME / ofTrack 归有声书 / backHash 回云听首页', function () {
+  const C = load();
+  assert.strictEqual(C.YTING_HOME, '#/audiobook/online/yting');
+  assert.strictEqual(C.XMLY_HOME, '#/audiobook/online');
+  assert.strictEqual(C.ofView('xmly', ''), 'audiobook');
+  assert.strictEqual(C.ofTrack({ track: { yting: true, kind: 'audio' }, view: 'music' }), 'audiobook');
+  assert.strictEqual(C.backHash({ track: { yting: true }, channel: 'audiobook' }), '#/audiobook/online/yting');
+  assert.strictEqual(C.backHash({ track: { yting: true }, view: 'home' }), '#/audiobook/online/yting');
+  assert.strictEqual(C.backHash({ source: 'yting', view: 'xmly' }), '#/audiobook/online/yting');
+  assert.strictEqual(C.backHash({ view: 'xmly' }), '#/audiobook/online');
+});

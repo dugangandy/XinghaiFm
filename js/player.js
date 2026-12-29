@@ -303,7 +303,8 @@
     const isRadio = !!(track && track.radio);
     const isMusic = !!(track && track.music);
     const isXmly = !!(track && track.xmly);
-    const hasArt = isRadio || isMusic || isXmly;
+    const isYting = !!(track && track.yting);
+    const hasArt = isRadio || isMusic || isXmly || isYting;
     try {
       /* 广播/在线音乐没有本地专辑封面：直接用自带图片当 artwork；artist 用台名/歌手。
          在线音乐取 500y500 缩略图，避免媒体会话 / 锁屏拉几 MB 原图 */
@@ -312,8 +313,8 @@
       const art = thumbed ? FM.online.picFor(rawArt, '500y500') : rawArt;
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track ? track.title : '星海 FM',
-        artist: isRadio ? (track.sub || '广播') : (isXmly ? (track.sub || '有声书') : (isMusic ? (track.sub || '音乐') : (album ? album.title : ''))),
-        album: isXmly ? (track.album || '喜马拉雅有声书') : (isMusic ? '网易云音乐' : (FM.lib.rootName || '本地资源库')),
+        artist: isRadio ? (track.sub || '广播') : ((isXmly || isYting) ? (track.sub || '有声书') : (isMusic ? (track.sub || '音乐') : (album ? album.title : ''))),
+        album: isYting ? (track.album || '云听有声书') : (isXmly ? (track.album || '喜马拉雅有声书') : (isMusic ? '网易云音乐' : (FM.lib.rootName || '本地资源库'))),
         artwork: art ? [{ src: art, sizes: thumbed ? '500x500' : '512x512', type: /\.png(?:[?#]|$)/i.test(art) ? 'image/png' : 'image/jpeg' }] : []
       });
     } catch (e) {}
@@ -424,7 +425,7 @@
       /* flv 交给后端先重封装成 mp4：首次要等一会儿，之后同一文件走缓存；
          传 { prepare:true } 是因为时长探测也会调 src()，
          不能让它顺手把整张专辑都转一遍。 */
-      const needTc = !track.radio && !track.music && !track.xmly && FM.media.needsTranscode(track.ext);
+      const needTc = !track.radio && !track.music && !track.xmly && !track.yting && FM.media.needsTranscode(track.ext);
       let s;
       if (needTc) {
         if (!sameTc) { prepareCtrl = new AbortController(); prepareRel = track.rel; }
@@ -517,6 +518,32 @@
           if (my !== loadToken) return;
           if (!xurl) throw xmlyErr('该声音暂无可用音频');
           s = { url: xurl, revoke: null, cors: false, noCors: true, urls: [xurl] };
+        } else if (track.yting) {
+          /* 云听有声书：按需现取直链（带时效，10 分钟内复用），失败抛中文提示；一期不开放离线下载 */
+          let yurl = track.directUrl || (track.urls && track.urls[0]) || '';
+          const yFresh = !!yurl && track.urlAt && (Date.now() - track.urlAt < 10 * 60 * 1000);
+          if ((!yurl || o.refresh || !yFresh) && FM.xmly && FM.xmly.songUrl && track.trackId) {
+            let yr = null;
+            try {
+              yr = await FM.xmly.songUrl(track.trackId, { quality: 'auto', source: 'yting' });
+            } catch (e) {
+              if (my !== loadToken) return;
+              throw ytingErr((e && e.message) || '获取云听播放地址失败');
+            }
+            if (my !== loadToken) return;
+            if (yr && yr.url) {
+              yurl = yr.url;
+              track.directUrl = yurl;
+              track.urls = [yurl];
+              track.urlAt = Date.now();
+              track.quality = yr.quality || '';
+            } else {
+              throw ytingErr('该节目暂无可用音频');
+            }
+          }
+          if (my !== loadToken) return;
+          if (!yurl) throw ytingErr('该节目暂无可用音频');
+          s = { url: yurl, revoke: null, cors: false, noCors: true, urls: [yurl] };
         } else {
           s = await FM.fs.src(track.rel, {
             prepare: true,
@@ -663,8 +690,8 @@
          asAudio 时用的一定是 <audio>，videoWidth 恒为 0，别拿它把 kind 改掉。 */
       if (!asAudio) setKind(el.videoWidth > 0 ? 'video' : 'audio');
       const dur = isFinite(el.duration) ? el.duration : (track.duration || 0);
-      if (dur > 0 && !track.music && !track.xmly) FM.lib.setDuration(track.id, dur);
-      const p = track.music ? null : (track.xmly ? ((FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(track.id) : null) : FM.lib.progressOf(track.id));
+      if (dur > 0 && !track.music && !track.xmly && !track.yting) FM.lib.setDuration(track.id, dur);
+      const p = track.music ? null : ((track.xmly || track.yting) ? ((FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(track.id) : null) : FM.lib.progressOf(track.id));
       let start = o.seek;
       if (start == null && p && p.p > 3 && (!p.d || p.p < p.d - 8)) start = p.p;
       /* 安卓原生已经在放这一集（页面重载/Activity 重建后接管）：原生位置才是活的，
@@ -689,7 +716,7 @@
       /* 在线曲目取链失败：切到这一集之前旧曲目一直没停（cur 还是旧的），
          别再动旧曲目的媒体与状态，只把 loading 收掉并报错；若是当前这一集
          自身重载失败，才清掉元素上的旧源并把按钮态回到未播放 */
-      if (e && (e.code === 'online' || e.code === 'xmly')) {
+      if (e && (e.code === 'online' || e.code === 'xmly' || e.code === 'yting')) {
         if (sameCur) {
           try { if (media) stopEl(media); } catch (err) {}
           mediaTrackId = null;
@@ -732,6 +759,21 @@
         ev.emit('error', xmlyErr('有声书加载失败，可能直链已过期，请稍后重试'));
         return;
       }
+      /* 云听直链同理：CDN 403/过期时丢掉直链重取一次 */
+      if (track.yting && e && e.code === 'media') {
+        track.urlAt = 0;
+        if (!o.ytingRetry) {
+          load(track, {
+            seek: o.seek, autoplay: o.autoplay, restored: !!o.restored,
+            refresh: true, ytingRetry: true, queue: o.queue, index: o.index, emitQueue: o.emitQueue, tail: o.tail
+          });
+          return;
+        }
+        ev.emit('loading', false);
+        ev.emit('state', false);
+        ev.emit('error', ytingErr('云听有声书加载失败，可能直链已过期，请稍后重试'));
+        return;
+      }
       /* 直播自动重连的这一次也失败了：继续退避重试，重试用尽再报错 */
       if (isRadioLive(track) && o.radioRetry) {
         if (scheduleRadioRecover()) return;
@@ -754,9 +796,14 @@
     e.code = 'xmly';
     return e;
   }
+  function ytingErr(msg) {
+    const e = new Error(msg || '云听有声书播放失败');
+    e.code = 'yting';
+    return e;
+  }
   function trackProgressOf(t) {
     if (!t) return null;
-    if (t.xmly) return (FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(t.id) : null;
+    if (t.xmly || t.yting) return (FM.xmly && FM.xmly.progressOf) ? FM.xmly.progressOf(t.id) : null;
     return FM.lib.progressOf(t.id);
   }
 
@@ -810,14 +857,16 @@
     const n = pickNext(false);
     if (n < 0) return;
     const t = queue[n];
-    if (!t || t === cur || !t.xmly || !t.trackId || t._prefetching) return;
-    if (FM.android && typeof FM.android.xmlyLocalUrl === 'function' && FM.android.xmlyLocalUrl(t.trackId)) return;
+    if (!t || t === cur || !(t.xmly || t.yting) || !t.trackId || t._prefetching) return;
+    if (t.xmly && FM.android && typeof FM.android.xmlyLocalUrl === 'function' && FM.android.xmlyLocalUrl(t.trackId)) return;
     const xurl = t.directUrl || (t.urls && t.urls[0]) || '';
     if (xurl && t.urlAt && Date.now() - t.urlAt < 9 * 60 * 1000) return;
     t._prefetching = true;
     let p;
     try {
-      p = FM.xmly.songUrl(t.trackId, { quality: FM.xmly.quality ? FM.xmly.quality() : 'auto' });
+      p = t.yting
+        ? FM.xmly.songUrl(t.trackId, { quality: 'auto', source: 'yting' })
+        : FM.xmly.songUrl(t.trackId, { quality: FM.xmly.quality ? FM.xmly.quality() : 'auto' });
     } catch (e) { t._prefetching = false; return; }
     Promise.resolve(p).then(function (r) {
       t._prefetching = false;
@@ -956,7 +1005,7 @@
      电台直播要顺手刷新线路（旧 URL 的签名可能已经过期）。 */
   function reloadAt(pos) {
     if (!cur) return;
-    load(cur, { seek: pos, autoplay: true, restored: true, refresh: isRadioLive(cur) || !!(cur && (cur.music || cur.xmly)) });
+    load(cur, { seek: pos, autoplay: true, restored: true, refresh: isRadioLive(cur) || !!(cur && (cur.music || cur.xmly || cur.yting)) });
   }
 
   /* 播放服务被系统/省电策略掐掉后再恢复：<audio> 里的 src 还在，但元素已经
@@ -1092,7 +1141,7 @@
       if (!queue.length) return;
       /* 在线音乐队列不在资源库里：别把它的曲目号写进活动库的持久化队列（重启后也恢复不了，
          还会把原来的有声书队列顶掉） */
-      if (queue.some(function (t) { return t && (t.music || t.xmly); })) return;
+      if (queue.some(function (t) { return t && (t.music || t.xmly || t.yting); })) return;
       try {
         if (FM.fs && FM.fs.pushMeta) {
           FM.fs.pushMeta({ queue: { tracks: queue.map(function (t) { return t.id; }), position: index } });
@@ -1266,7 +1315,7 @@
     if (qi >= 0) {
       load(queue[qi], { autoplay: true, index: qi, emitQueue: true });
     } else {
-      const list = track.xmly ? [] : FM.lib.albumTracks(track.albumId);
+      const list = (track.xmly || track.yting) ? [] : FM.lib.albumTracks(track.albumId);
       const i = Math.max(0, list.findIndex(t => t.id === track.id));
       setQueue(list.length ? list : [track], i, { autoplay: true });
     }
@@ -1291,6 +1340,17 @@
     if (!force && now - saveAt < 4000) return;
     const d = isFinite(media.duration) ? media.duration : (cur.duration || 0);
     const p = media.currentTime || 0;
+    /* 云听在线章节：进度写 user_progress(lib_root='yting')，不进本地库；不同步云端历史 */
+    if (cur.yting) {
+      const prevY = trackProgressOf(cur);
+      const doneY = (d > 0 && p / d > 0.965) || !!(prevY && prevY.done);
+      const sigY = cur.id + '|' + Math.round(p * 10) + '|' + Math.round(d) + '|' + (doneY ? 1 : 0);
+      if (sigY === savedSig) return;
+      savedSig = sigY;
+      saveAt = now;
+      if (FM.xmly && FM.xmly.saveProgress) FM.xmly.saveProgress('yting:' + (cur.trackId || cur.id), p, d, doneY, 'yting');
+      return;
+    }
     /* 喜马拉雅在线章节：进度写 user_progress(lib_root='xmly')，不进本地库 */
     if (cur.xmly) {
       const prevX = trackProgressOf(cur);
@@ -1636,14 +1696,14 @@
     el.addEventListener('ended', function () {
       if (el !== media) return;
       saveProgress(true);
-      if (cur && !cur.music && !cur.xmly) FM.lib.setProgress(cur.id, el.duration || cur.duration || 0, el.duration || cur.duration || 0, true);
+      if (cur && !cur.music && !cur.xmly && !cur.yting) FM.lib.setProgress(cur.id, el.duration || cur.duration || 0, el.duration || cur.duration || 0, true);
       if (sleepMode === 'chapter') { endSleep(); return; }
       next(true);
     });
     el.addEventListener('error', function () {
       if (el !== media || !el.src) return;
       /* 在线曲目加载阶段的失败由 load() 的 catch 统一重试与提示，这里别重复弹 */
-      if (cur && (cur.music || cur.xmly) && mediaTrackId !== cur.id) return;
+      if (cur && (cur.music || cur.xmly || cur.yting) && mediaTrackId !== cur.id) return;
       if (isRadioLive(cur)) {
         /* 载入阶段（含自动重连的探测）由 once()/load 的 catch 统一处理，别重复报错 */
         if (mediaTrackId !== cur.id) return;
@@ -1664,6 +1724,13 @@
         ev.emit('loading', false);
         ev.emit('state', false);
         ev.emit('error', xmlyErr('有声书播放中断，可能直链已过期，请重新播放'));
+        return;
+      }
+      if (cur && cur.yting) {
+        cur.urlAt = 0;
+        ev.emit('loading', false);
+        ev.emit('state', false);
+        ev.emit('error', ytingErr('云听有声书播放中断，可能直链已过期，请重新播放'));
         return;
       }
       ev.emit('error', new Error('音频无法播放'));
@@ -1728,7 +1795,7 @@
     if (!track) return;
     /* 广播 / 在线音乐曲目不在资源库里（radio:* / music:* 查不到 track）：记了会把上次听的
        本地书顶掉，还把这枚假 id 推到服务端覆盖其他设备的上次收听 */
-    if (track.radio || track.music || track.xmly) return;
+    if (track.radio || track.music || track.xmly || track.yting) return;
     const patch = { lastTrackId: track.id, lastAlbumId: track.albumId };
     /* 按库记一份：切库会清空播放器（stop），切回来时靠它把底栏放回来 */
     const libId = FM.lib.libId;
