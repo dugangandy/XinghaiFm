@@ -132,7 +132,7 @@
     albumId: '', album: null, albumErr: '', albumLoading: false, albumInfoLoading: false, progressShown: false,
     albumTracks: [], albumTotal: 0, albumHasMore: false, albumAsc: true, albumLoading: false, albumTrackErr: '', albumPage: 1, albumDescOpen: false, albumOpen: 0,
     albumTab: 'list', albumComments: null, albumCommentsErr: '', albumCommentsLoading: false, albumCommentsHasMore: false,
-    albumCommentsPage: 1, albumCommentsTotal: 0, albumCommentsAvg: 0, albumCommentsSeq: 0,
+    albumCommentsPage: 1, albumCommentsTotal: 0, albumCommentsAvg: 0, albumCommentsScoreSum: 0, albumCommentsScoreCount: 0, albumCommentsSeq: 0,
     anchorFollowed: null, anchorSelf: false, albumFollowBusy: false,
     related: null, relatedErr: '', relatedLoading: false,
     me: { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null,
@@ -156,6 +156,7 @@
   let updSeq = 0;
   let statusSeq = 0;
   let likesSeq = 0;
+  let histSeq = 0;
   let avatarTriedFor = '';
   function resetXmlyData() {
     homeSeq++;
@@ -173,7 +174,7 @@
     S.hot = null; S.hotErr = ''; S.hotLoading = false;
     S.album = null; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
     S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false;
-    S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++;
+    S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; S.albumCommentsSeq++;
     S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
     S.me = { loaded: false, loading: false, err: '', profile: null, subs: null, likes: null, history: null,
       updates: null, updatesLoading: false, updatesErr: '', tab: S.me.tab || 'upd',
@@ -181,7 +182,8 @@
       histQ: '', histBusy: false, likeBusy: false };
     updSeq++;
     S.anchor = null;
-    S.cloudHistory = null; S.cloudMore = false; S.cloudPage = 1; S.continueAt = 0; S.subscribed = {};
+    histSeq++;
+    S.cloudHistory = null; S.cloudMore = false; S.cloudPage = 1; S.continueAt = 0; S.continueLoading = false; S.subscribed = {};
     quotaSeq++;
     S.quota = null; S.quotaLoading = false; S.quotaErr = ''; S.claiming = false; S.claimUncertain = false;
     avatarTriedFor = '';
@@ -290,20 +292,28 @@
     if (!X || S.continueLoading) return;
     const now = Date.now();
     if (S.continueAt && now - S.continueAt < 30000) return;
+    const seq = histSeq;
     S.continueLoading = true;
     X.loadProgress().then(function () {
+      if (seq !== histSeq) return;
       if (S.status && S.status.loggedIn) {
         return X.history({ page: 1, pageSize: 20 }).then(function (r) {
+          if (seq !== histSeq) return;
           S.cloudHistory = (r && r.items) || [];
           S.cloudMore = !!(r && r.hasMore);
           S.cloudPage = 1;
-        }, function () { if (!S.cloudHistory) { S.cloudHistory = []; S.cloudMore = false; } });
+        }, function () {
+          if (seq !== histSeq) return;
+          if (!S.cloudHistory) { S.cloudHistory = []; S.cloudMore = false; }
+        });
       }
     }).then(function () {
+      if (seq !== histSeq) return;
       S.continueLoading = false; S.continueAt = Date.now();
       if (S.lastPage === 'me') repaintMeSoft();
       else if (S.lastPage === 'home') repaint(true);
     }, function () {
+      if (seq !== histSeq) return;
       S.continueLoading = false;
       if (S.lastPage === 'me') repaintMeSoft();
       else if (S.lastPage === 'home') repaint(true);
@@ -335,10 +345,13 @@
   /* 我的页刷新：重拉本地进度 + 听更新 + 订阅第 1 页 + 云端历史第 1 页 + 收藏第 1 页 */
   function refreshHistory() {
     if (!X || S.me.histBusy) return Promise.resolve(null);
+    const seq = ++histSeq;
     S.me.histBusy = true;
     if (S.lastPage === 'me') repaint(true);
     const finish = function () {
-      S.me.histBusy = false; S.continueAt = Date.now();
+      if (seq !== histSeq) return;
+      S.me.histBusy = false; S.me.moreLoading = false; S.continueLoading = false;
+      S.continueAt = Date.now();
       if (S.lastPage === 'me') repaint(true);
     };
     const logged = !!(S.status && S.status.loggedIn);
@@ -347,44 +360,48 @@
       const lseq = ++likesSeq;
       tasks.push(
         X.history({ page: 1, pageSize: 20 }).then(function (r) {
+          if (seq !== histSeq) return;
           S.cloudHistory = (r && r.items) || [];
           S.cloudMore = !!(r && r.hasMore);
           S.cloudPage = 1;
           S.me.history = S.cloudHistory; S.me.historyMore = S.cloudMore; S.me.historyPage = 1;
-        }, function (e) { toast(errMsg(e), 'warn'); }),
+        }, function (e) { if (seq === histSeq) toast(errMsg(e), 'warn'); }),
         X.updates ? (function () {
-          const seq = ++updSeq;
+          const us = ++updSeq;
           S.me.updatesLoading = false;
           return X.updates({ limit: 24 }).then(function (r) {
-            if (seq !== updSeq) return;
+            if (seq !== histSeq || us !== updSeq) return;
             S.me.updates = (r && r.items) || [];
             S.me.updatesErr = '';
           }, function (e) {
-            if (seq !== updSeq) return;
+            if (seq !== histSeq || us !== updSeq) return;
             S.me.updatesErr = errMsg(e);
             toast('刷新失败：' + errMsg(e), 'warn');
           });
         })() : null,
         X.subscriptions ? X.subscriptions({ page: 1, pageSize: 30 }).then(function (r) {
+          if (seq !== histSeq) return;
           S.me.subs = (r && r.items) || []; S.me.subsMore = !!(r && r.hasMore); S.me.subsPage = 1;
           (S.me.subs || []).forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
-        }, function (e) { toast(errMsg(e), 'warn'); }) : null,
+        }, function (e) { if (seq === histSeq) toast(errMsg(e), 'warn'); }) : null,
         X.likes ? X.likes({ page: 1, pageSize: 30 }).then(function (r) {
-          if (lseq !== likesSeq) return;
+          if (seq !== histSeq || lseq !== likesSeq) return;
           S.me.likes = (r && r.items) || []; S.me.likesMore = !!(r && r.hasMore); S.me.likesPage = 1;
-        }, function (e) { toast(errMsg(e), 'warn'); }) : null
+        }, function (e) { if (seq === histSeq) toast(errMsg(e), 'warn'); }) : null
       );
     }
     return Promise.all(tasks).then(finish, finish);
   }
   /* 历史页加载更多：续拉云端历史下一页并与已加载记录合并去重 */
   function loadMoreHistory() {
-    if (!X || S.me.moreLoading) return;
+    if (!X || S.me.moreLoading || S.me.histBusy) return;
     if (!(S.status && S.status.loggedIn)) return;
+    const seq = histSeq;
     const p = (Number(S.cloudPage) || 1) + 1;
     S.me.moreLoading = true;
     if (S.lastPage === 'me') repaint(true);
     X.history({ page: p, pageSize: 20 }).then(function (r) {
+      if (seq !== histSeq) return;
       const seen = {};
       (S.cloudHistory || []).forEach(function (x) { if (x) seen[String(x.trackId)] = true; });
       const add = ((r && r.items) || []).filter(function (x) { return x && !seen[String(x.trackId)]; });
@@ -394,6 +411,7 @@
       S.me.moreLoading = false;
       if (S.lastPage === 'me') repaint(true);
     }, function (e) {
+      if (seq !== histSeq) return;
       S.me.moreLoading = false;
       toast(errMsg(e), 'warn');
       if (S.lastPage === 'me') repaint(true);
@@ -728,7 +746,7 @@
       S.albumTrackErr = ''; S.albumHasMore = false; S.albumTotal = 0; S.albumPage = 1;
       S.albumDescOpen = false; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumOpen = 0;
       S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false;
-      S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++;
+      S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; S.albumCommentsSeq++;
       S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
       if (S.multi) S.multi = null;
     }
@@ -742,31 +760,35 @@
         S.album = a || { id: id };
         S.albumInfoLoading = false; S.albumErr = '';
         repaint(true);
-        /* 关注态：已登录且有主播 uid 时查一下（失败忽略，按钮仍可点击切换） */
+        /* 关注态：等状态就绪（直链进入时 S.status 可能还没拿到），已登录且有主播 uid 时查一下（失败忽略，按钮仍可点击切换） */
         const an = S.album && S.album.anchor;
-        const anUid = an && an.uid ? String(an.uid) : '';
-        if (anUid && S.status && S.status.loggedIn) {
-          X.anchorFollowState(anUid).then(function (r) {
-            if (S.albumId !== id) return;
-            S.anchorSelf = !!(r && r.self);
-            S.anchorFollowed = !!(r && r.following);
-            if (S.lastPage === 'album') repaint(true);
-          }, function () {});
-        }
-        /* 订阅态：已登录时看订阅列表是否包含本专辑（失败忽略） */
-        if (S.status && S.status.loggedIn && !Object.keys(S.subscribed).length) {
-          X.subscriptions({ page: 1, pageSize: 50 }).then(function (r) {
-            ((r && r.items) || []).forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
-            if (S.lastPage === 'album') repaint(true);
-          }, function () {});
-        }
+        const anUid = anchorIdOf((an && an.uid) || (S.album && S.album.uid));
+        getStatus().then(function (st) {
+          if (S.albumId !== id || !(st && st.loggedIn)) return;
+          if (anUid) {
+            X.anchorFollowState(anUid).then(function (r) {
+              if (S.albumId !== id) return;
+              S.anchorSelf = !!(r && r.self);
+              S.anchorFollowed = !!(r && r.following);
+              if (S.lastPage === 'album') repaint(true);
+            }, function () {});
+          }
+          /* 订阅态：看订阅列表是否包含本专辑（失败忽略） */
+          if (!Object.keys(S.subscribed).length) {
+            X.subscriptions({ page: 1, pageSize: 50 }).then(function (r) {
+              ((r && r.items) || []).forEach(function (it) { if (it && it.album) S.subscribed[String(it.album.id)] = true; });
+              if (S.lastPage === 'album') repaint(true);
+            }, function () {});
+          }
+        });
       }, function (e) {
         S.albumInfoLoading = false; S.albumErr = errMsg(e);
         repaint(true);
       });
     }
     if (!S.albumTracks.length && !S.albumLoading && !S.albumTrackErr) loadAlbumTracks(false);
-    if (!S.related && !S.relatedLoading && !S.relatedErr) {
+    /* 找相似 / 评价按页签懒加载；专辑自带评分时不预取评价，仅缺评分时拉第一页补头部统计 */
+    if (S.albumTab === 'similar' && !S.related && !S.relatedLoading && !S.relatedErr) {
       S.relatedLoading = true;
       X.related(id).then(function (r) {
         S.related = r || { recommendations: [], anchorAlbums: [] };
@@ -774,9 +796,11 @@
         if (S.lastPage === 'album') repaint(true);
       }, function (e) {
         S.relatedLoading = false; S.relatedErr = errMsg(e);
+        if (S.lastPage === 'album') repaint(true);
       });
     }
-    if (!S.albumComments && !S.albumCommentsLoading && !S.albumCommentsErr) loadAlbumComments(false);
+    if ((S.albumTab === 'comments' || (S.album && !(Number(S.album.score) > 0))) &&
+        !S.albumComments && !S.albumCommentsLoading && !S.albumCommentsErr) loadAlbumComments(false);
   }
   function loadAlbumComments(append) {
     if (!X || !S.albumId || S.albumCommentsLoading) return;
@@ -792,7 +816,13 @@
       S.albumCommentsPage = page;
       const total = Number(r && (r.total != null ? r.total : r.totalCount)) || 0;
       S.albumCommentsTotal = total;
-      S.albumCommentsAvg = (r && r.avgScore) || 0;
+      if (!append) { S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; }
+      const rc = Number(r && r.scoreCount) || 0;
+      const ra = Number(r && r.avgScore) || 0;
+      if (rc > 0) { S.albumCommentsScoreSum += ra * rc; S.albumCommentsScoreCount += rc; }
+      S.albumCommentsAvg = S.albumCommentsScoreCount > 0
+        ? Math.round((S.albumCommentsScoreSum / S.albumCommentsScoreCount) * 10) / 10
+        : 0;
       S.albumCommentsHasMore = !!(r && r.hasMore) && S.albumComments.length < 100;
       S.albumCommentsLoading = false; S.albumCommentsErr = '';
       if (S.lastPage === 'album') repaint(true);
@@ -849,10 +879,7 @@
         X.likes({ page: 1, pageSize: 30 }).then(function (r) {
           if (lseq !== likesSeq) return;
           S.me.likes = (r && r.items) || []; S.me.likesMore = !!(r && r.hasMore);
-        }, function (e) { if (!S.me.likes) S.me.likes = []; if (!S.me.err) S.me.err = errMsg(e); }),
-        X.history({ page: 1, pageSize: 20 }).then(function (r) {
-          S.me.history = (r && r.items) || []; S.me.historyMore = !!(r && r.hasMore);
-        }, function (e) { if (!S.me.history) S.me.history = []; if (!S.me.err) S.me.err = errMsg(e); })
+        }, function (e) { if (!S.me.likes) S.me.likes = []; if (!S.me.err) S.me.err = errMsg(e); })
       ]);
     }).then(function () {
       S.me.loading = false; S.me.loaded = true;
@@ -1096,15 +1123,17 @@
     if (!S.status || !S.status.loggedIn) { if (canLogin()) openLoginModal(); else toast('由管理员统一登录后共享收藏'); return; }
     X.like(tid, albumId, on).then(function () {
       if (on) {
+        if (Array.isArray(S.me.likes) && !S.me.likes.some(function (x) { return normId(x.trackId) === tid; })) {
+          S.me.likes = [Object.assign({}, t, { trackId: tid, albumId: albumId || (t && t.albumId) || '' })].concat(S.me.likes);
+        }
         toast('已收藏');
       } else {
-        if (source === 'likes' && Array.isArray(S.me.likes)) {
+        if (Array.isArray(S.me.likes)) {
           S.me.likes = S.me.likes.filter(function (x) { return normId(x.trackId) !== tid; });
         }
         toast('已取消收藏');
       }
-      S.me.loaded = false;
-      repaint(true);
+      if (S.lastPage === 'me') repaint(true);
     }, function (e) { toast(errMsg(e), 'warn'); });
   }
   /* 收藏 / 历史行尾菜单：播放 / 加入播放队列 / 下一集播放 / 下载 / 查看专辑 / 取消收藏（或收藏） */
@@ -2065,7 +2094,7 @@
       ? '<div class="xa-intro' + (S.albumDescOpen ? ' open' : '') + '">' +
           '<div class="xa-adesc' + (S.albumDescOpen ? '' : ' clamp') + '">简介：' + esc(desc) + '</div>' +
           (desc.length > 60
-            ? '<button type="button" class="xa-intro-more" data-xa="album-desc">' + icon(S.albumDescOpen ? 'up' : 'menu') + (S.albumDescOpen ? '收起' : '查看完整简介') + '</button>'
+            ? '<button type="button" class="xa-intro-more" data-xa="album-desc">' + icon(S.albumDescOpen ? 'up' : 'down') + (S.albumDescOpen ? '收起' : '查看完整简介') + '</button>'
             : '') +
         '</div>'
       : '';
@@ -2099,9 +2128,9 @@
 
     const tab = S.albumTab || 'list';
     const tabsHtml = '<div class="xa-atabs" role="tablist">' +
-      '<button type="button" role="tab" class="' + (tab === 'list' ? 'on' : '') + '" data-xa="album-tab" data-id="list">节目列表</button>' +
-      '<button type="button" role="tab" class="' + (tab === 'similar' ? 'on' : '') + '" data-xa="album-tab" data-id="similar">找相似</button>' +
-      '<button type="button" role="tab" class="' + (tab === 'comments' ? 'on' : '') + '" data-xa="album-tab" data-id="comments">评价' +
+      '<button type="button" role="tab" aria-selected="' + (tab === 'list' ? 'true' : 'false') + '" class="' + (tab === 'list' ? 'on' : '') + '" data-xa="album-tab" data-id="list">节目列表</button>' +
+      '<button type="button" role="tab" aria-selected="' + (tab === 'similar' ? 'true' : 'false') + '" class="' + (tab === 'similar' ? 'on' : '') + '" data-xa="album-tab" data-id="similar">找相似</button>' +
+      '<button type="button" role="tab" aria-selected="' + (tab === 'comments' ? 'true' : 'false') + '" class="' + (tab === 'comments' ? 'on' : '') + '" data-xa="album-tab" data-id="comments">评价' +
         (S.albumCommentsTotal ? '<span class="xa-atab-c">' + esc(fmtCompact(S.albumCommentsTotal)) + '</span>' : '') +
       '</button>' +
     '</div>';
@@ -2362,7 +2391,7 @@
     if (!S.anchor || S.anchor.uid !== id) S.anchor = newAnchorState(id, S.anchor);
     const st = S.anchor;
     if (!st.profile && !st.profileLoading && !st.profileErr) loadAnchorProfile(false);
-    ensureAnchorList('album');
+    if (st.tab !== 'track') ensureAnchorList('album');
     if (st.tab === 'track') ensureAnchorList('track');
     ensureAnchorFollow(false);
   }
@@ -2526,6 +2555,7 @@
         } else {
           st.follow = 'error';
           st.followErr = errMsg(e);
+          if (force) toast(errMsg(e), 'warn');
         }
         repaintAnchor();
       });
@@ -2541,6 +2571,11 @@
       return;
     }
     if (st.follow === 'self' || st.followBusy || st.followLoading) return;
+    if (st.follow === 'error' || st.follow === 'unknown' || st.follow === 'loading') {
+      /* 状态未知时先重查，避免已关注用户被误显示成「关注」重复写入 */
+      ensureAnchorFollow(true);
+      return;
+    }
     const on = st.follow !== 'following';
     const wasFollowing = st.follow === 'following';
     const uid = st.uid;
@@ -2583,6 +2618,7 @@
     let pressed = false;
     if (st.follow === 'following') { cls += ' on'; label = '已关注'; ico = 'check'; pressed = true; }
     else if (st.follow === 'logged_out') { cls += ' login'; label = '登录后关注'; ico = 'key'; }
+    else if (st.follow === 'error') { cls += ' login'; label = '重试关注'; ico = 'refresh'; }
     else if (st.follow === 'loading' || st.follow === 'unknown' || st.followLoading || st.followBusy) {
       disabled = true;
       if (st.follow === 'loading' || st.follow === 'unknown') cls += ' pending';
@@ -2595,9 +2631,10 @@
     const lines = [];
     if (p.verification) lines.push((p.verified ? '认证信息：' : '') + p.verification);
     if (p.intro) lines.push(p.intro);
-    if (st.expanded && p.location) lines.push(p.location);
+    if (p.location) lines.push(p.location);
     const bio = lines.map(esc).join('<br>');
-    const hasBio = !!(p.verification || p.intro || p.location);
+    const hasBio = !!bio;
+    const showExpand = st.expanded || lines.join(' ').length > 60;
     const avatar = p.avatar || XA_AVATAR_FALLBACK;
     return '<section class="xa-an-profile" aria-label="主播资料">' +
       '<div class="xa-an-prof-top">' +
@@ -2617,10 +2654,12 @@
       '</div>' +
       (hasBio
         ? '<div class="xa-an-bio-wrap">' +
-            (bio ? '<div class="xa-an-bio' + (st.expanded ? '' : ' clamp') + '">' + bio + '</div>' : '') +
-            '<button type="button" class="xa-an-expand" data-xa="anchor-expand" aria-expanded="' + (st.expanded ? 'true' : 'false') + '">' +
-              (st.expanded ? '收起简介' : '展开简介') + icon('down') +
-            '</button>' +
+            '<div class="xa-an-bio' + (st.expanded ? '' : ' clamp') + '">' + bio + '</div>' +
+            (showExpand
+              ? '<button type="button" class="xa-an-expand" data-xa="anchor-expand" aria-expanded="' + (st.expanded ? 'true' : 'false') + '">' +
+                  (st.expanded ? '收起简介' : '展开简介') + icon('down') +
+                '</button>'
+              : '') +
           '</div>'
         : '') +
       '<div class="xa-an-divider"></div>' +
@@ -2742,7 +2781,6 @@
       if (S.me.err) body += '<div class="xa-msg">' + esc(S.me.err) + '</div>';
     } else {
       if (!S.me.loaded && !S.me.loading) loadMe(false);
-      if (S.status.loggedIn) ensureContinue();
       if (!S.quota && !S.quotaLoading && !S.quotaErr) loadQuota();
       const tab = S.me.tab || 'upd';
       if (tab === 'upd' && !S.me.updates && !S.me.updatesLoading && !S.me.histBusy) loadUpdates(false);
@@ -3168,15 +3206,18 @@
         const uid = anchorIdOf((an && an.uid) || (S.album && S.album.uid));
         if (!uid) { toast('缺少主播信息', 'warn'); return; }
         const wantOn = el.getAttribute('data-on') === '1';
+        const aid = S.albumId;
         S.albumFollowBusy = true;
         repaint(true);
         X.anchorFollow(uid, wantOn).then(function () {
+          if (S.albumId !== aid) return;
           S.albumFollowBusy = false;
           S.anchorFollowed = wantOn;
           S.anchorSelf = false;
           toast(wantOn ? '已关注' : '已取消关注');
           repaint(true);
         }, function (e) {
+          if (S.albumId !== aid) return;
           S.albumFollowBusy = false;
           toast(errMsg(e), 'warn');
           repaint(true);
@@ -3190,7 +3231,7 @@
       if (act === 'album-more') { loadAlbumTracks(true); return; }
       if (act === 'album-menu') {
         openSheetMenu('专辑', [
-          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsSeq++; S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false; repaint(true); } },
+          { label: '刷新', icon: 'refresh', onClick: function () { S.album = null; S.albumErr = ''; S.albumInfoLoading = false; S.albumLoading = false; S.albumTracks = []; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.relatedLoading = false; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false; S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; S.albumCommentsSeq++; S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false; repaint(true); } },
           { label: '下载全部章节', icon: 'download', onClick: function () { if (S.albumTracks.length) downloadTracks(S.albumTracks); else toast('章节还没加载好', 'warn'); } },
           { label: '多选章节', icon: 'list', onClick: function () { S.multi = { picked: {} }; repaint(true); } }
         ]);
@@ -3388,6 +3429,15 @@
         });
         return;
       }
+    });
+
+    /* 声音行是 div[role=button]，补键盘激活（Enter / 空格） */
+    wrap.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      const el = e.target && e.target.closest ? e.target.closest('[data-xa="anchor-track"]') : null;
+      if (!el || e.target !== el || !wrap.contains(el)) return;
+      e.preventDefault();
+      el.click();
     });
 
     wrap.addEventListener('input', function (e) {

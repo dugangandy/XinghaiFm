@@ -657,7 +657,8 @@ button.xa-anchor-name:hover{color:var(--xa-txt)}
   .xa-ch-t{font-size:15px}
   .xa-ch-s{font-size:12px;line-height:18px}
   .xa-ch-r .xa-iconbtn{width:34px;height:34px}
-  .xa-view[data-xa-page="album"]{padding-bottom:calc(var(--tabbar-h,0px) + 84px)}
+  .xa-view[data-xa-page="album"]{padding-bottom:calc(var(--sab,0px) + 80px)}
+  body.has-player .xa-view[data-xa-page="album"]{padding-bottom:calc(var(--sab,0px) + var(--pb-h,62px) + 80px)}
   body.xmly-route .xa-actbar{display:flex;align-items:center;gap:10px;position:fixed;left:0;right:0;bottom:var(--sab,0px);z-index:40;padding:10px 16px;background:var(--xa-bg);border-top:1px solid var(--xa-line)}
   body.xmly-route.has-player .xa-actbar{bottom:calc(var(--pb-h,62px) + var(--sab,0px))}
   body.xmly-route.has-tabbar .xa-actbar{bottom:calc(var(--tabbar-h,56px) + var(--sab,0px))}
@@ -838,6 +839,8 @@ html.fm-light .xa-an-follow.on{color:#8F4C35}
 
 /* 吸顶页签 + 排序 */
 .xa-an-tabs-wrap{position:sticky;top:-8px;z-index:6;background:var(--xa-bg);padding-top:4px}
+/* 761–979px 断点 .view 上内边距为 6px（见 css/layout.css），吸顶偏移要跟着改，否则会裁掉 2px */
+@media (min-width:761px) and (max-width:979.98px){ .xa-an-tabs-wrap{top:-6px} }
 .xa-an-tabs{display:flex;align-items:center;gap:22px;height:46px;border-bottom:1px solid var(--xa-line)}
 .xa-an-tab{position:relative;height:100%;display:inline-flex;align-items:center;background:none;border:0;font-size:15px;line-height:20px;font-weight:500;color:var(--xa-sub);cursor:pointer}
 .xa-an-tab .cnt{font-size:12.5px;color:var(--xa-dim);margin-left:2px}

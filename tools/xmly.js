@@ -1431,8 +1431,8 @@ async function album(store, params, opts) {
         bio: text(an.ptitle || an.personDescribe || an.personalSignature || an.personalDescription || an.intro),
         verified: flag(an.isVerified),
         followers: nonNeg(an.followers)
-      };
-      else if (base.uid || base.avatarPath || base.nickname) anchor = { uid: posId(base.uid), nickname: text(base.nickname), avatar: coverOf(base), intro: '', bio: '', verified: false, followers: 0 };
+        };
+      } else if (base.uid || base.avatarPath || base.nickname) anchor = { uid: posId(base.uid), nickname: text(base.nickname), avatar: coverOf(base), intro: '', bio: '', verified: false, followers: 0 };
       if (!info.cover) info.cover = coverOf(base);
       if (!info.artist) info.artist = text(base.nickname);
       /* info 接口（/mobile/v1/album/info）字段比 rec/detail 少：订阅数、播放量、标签、连载状态、简介富文本以 rec/detail 补 */
@@ -1441,7 +1441,7 @@ async function album(store, params, opts) {
       if (!info.total) info.total = nonNeg(base.tracks != null ? base.tracks : (base.totalCount != null ? base.totalCount : base.trackCount));
       if (!info.finished && (base.isFinished === 2 || base.isFinished === true || base.finished === true)) info.finished = true;
       if (base.isPaid != null && !info.isPaid) info.isPaid = flag(base.isPaid);
-      const baseTags = Array.isArray(base.tags) ? base.tags : (typeof base.tags === 'string' ? base.tags.split(/[,，\s]+/) : []);
+      const baseTags = Array.isArray(base.tags) ? base.tags : (typeof base.tags === 'string' ? base.tags.split(/[,，;；]+/) : []);
       const tagList = baseTags.map(text).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 8);
       if ((!info.tags || !info.tags.length) && tagList.length) info.tags = tagList;
     } catch (e) { /* 详情失败不影响基础信息 */ }
@@ -1766,9 +1766,10 @@ async function albumComments(store, params, opts) {
       });
     });
     const total = nonNeg(data.totalCount != null ? data.totalCount : data.total);
+    const hasMore = total > 0 ? (page * pageSize < total) : (rows.length >= pageSize);
     return {
       albumId: albumId, page: page, pageSize: pageSize, total: total, totalCount: total,
-      hasMore: page * pageSize < total, comments: comments,
+      hasMore: hasMore, comments: comments,
       avgScore: scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 10) / 10 : 0,
       scoreCount: scoreCount
     };
@@ -2186,16 +2187,19 @@ async function anchorFollowState(store, params, opts) {
   const cards = Array.isArray(data.cards) ? data.cards : null;
   if (!cards) throw invalidAnchor();
   let row = null;
+  /* 上游可能给多张卡片/多行，遍历取 uid 匹配的那一行，避免结构变化直接失败 */
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i];
     if (!card || typeof card !== 'object' || card.cardType !== 'ArtistPageAnchorInfoModule') continue;
     const body = card.body;
-    if (!Array.isArray(body) || body.length !== 1) throw invalidAnchor();
-    const r = (body[0] && typeof body[0] === 'object') ? body[0] : {};
-    const ext = (r.anchorExt && typeof r.anchorExt === 'object') ? r.anchorExt : {};
-    if (String(r.id) !== uid || String(ext.anchorUid) !== uid) throw invalidAnchor();
-    row = r;
-    break;
+    if (!Array.isArray(body)) continue;
+    for (let j = 0; j < body.length; j++) {
+      const r = (body[j] && typeof body[j] === 'object') ? body[j] : null;
+      if (!r) continue;
+      const ext = (r.anchorExt && typeof r.anchorExt === 'object') ? r.anchorExt : {};
+      if (String(r.id) === uid && String(ext.anchorUid) === uid) { row = r; break; }
+    }
+    if (row) break;
   }
   if (!row) throw makeErr('follow_status_unavailable', '移动端未返回关注状态，请重试', 502);
   const interact = (row.interact && typeof row.interact === 'object') ? row.interact : {};
@@ -2212,11 +2216,16 @@ async function anchorFollow(store, params, opts) {
   const uid = requireId(p.uid != null ? p.uid : p.id, '主播');
   const creds = requireCreds(store, env);
   if (String(creds.uid) === uid) throw makeErr('invalid_anchor', '不能关注自己', 400);
-  const on = p.on !== false && p.on !== 0 && p.on !== '0' && p.on !== 'false';
+  let on;
+  if (p.on === true || p.on === 1 || p.on === '1' || p.on === 'true') on = true;
+  else if (p.on === false || p.on === 0 || p.on === '0' || p.on === 'false') on = false;
+  else throw makeErr('invalid_request', '关注参数无效', 400);
   await request(store, 'POST', 'mobile', '/fans/follow', {
     data: { isFollow: on, subBizType: 1, toUid: uid, bizType: 11 },
     form: true, signed: true, account: true
   }, o);
+  /* 关注态变化后粉丝数会变，清掉资料缓存，下次进入主播页拿到最新统计 */
+  caches.delete('anchorProfile\x00' + uid);
   return { uid: uid, following: on };
 }
 
@@ -2315,22 +2324,26 @@ async function anchorAlbumDate(store, uid, albumId, env, o) {
 async function fillAnchorAlbumDates(store, uid, list, env, o) {
   const out = list.map(function (a) { return Object.assign({}, a); });
   let cursor = 0;
-  let failed = false;
+  let failCount = 0;
+  let lastErr = null;
   async function worker() {
-    while (!failed && cursor < out.length) {
+    while (cursor < out.length) {
       const idx = cursor++;
       const a = out[idx];
       try {
         a.createdAt = await anchorAlbumDate(store, uid, a.id, env, o);
       } catch (e) {
-        failed = true;
-        throw e;
+        /* 单张失败不拖垮整体排序：缺日期的排在末尾，全部失败才报错 */
+        a.createdAt = 0;
+        failCount++;
+        lastErr = e;
       }
     }
   }
   const workers = [];
   for (let i = 0; i < 4; i++) workers.push(worker());
   await Promise.all(workers);
+  if (out.length && failCount === out.length) throw (lastErr || invalidAnchor());
   return out;
 }
 
@@ -2450,12 +2463,31 @@ async function anchorTracksAll(store, uid, env, o) {
   });
 }
 
-async function anchorAlbumTitles(store, uid, env, o) {
+const ANCHOR_TITLE_PAGES_MAX = 5;
+async function anchorAlbumTitles(store, uid, env, o, needIds) {
+  const want = {};
+  (needIds || []).forEach(function (id) {
+    const s = id == null ? '' : String(id);
+    if (s) want[s] = true;
+  });
   const map = {};
+  if (!(o && o.skipCache)) {
+    const hit = cacheGet(env.now(), 'anchorAlbumTitles', uid);
+    if (hit && typeof hit === 'object') Object.keys(hit).forEach(function (k) { map[k] = hit[k]; });
+  }
+  const missing = function () {
+    return Object.keys(want).some(function (id) { return !map[id]; });
+  };
+  if (!missing()) return map;
   try {
-    const all = await anchorAlbumsAll(store, uid, env, o);
-    all.forEach(function (a) { if (a && a.id) map[String(a.id)] = a.title || ''; });
+    /* 只为当前页缺标题的专辑补全，最多翻几页，避免每次拉声音都全量扫专辑 */
+    for (let page = 1; page <= ANCHOR_TITLE_PAGES_MAX; page++) {
+      const r = await fetchAnchorAlbumPage(store, uid, page, 100, env, o);
+      r.items.forEach(function (a) { if (a && a.id) map[String(a.id)] = a.title || ''; });
+      if (!missing() || !r.hasMore) break;
+    }
   } catch (e) { /* 取不到专辑名不影响声音列表 */ }
+  if (Object.keys(map).length) cacheSet(env.now(), 'anchorAlbumTitles', uid, TTL.album, map);
   return map;
 }
 
@@ -2484,7 +2516,10 @@ async function anchorTracks(store, params, opts) {
       page: page, pageSize: pageSize, total: total, hasMore: page * pageSize < total
     };
   }
-  const titles = await anchorAlbumTitles(store, uid, env, o);
+  /* 只有接口未带专辑名时才去补全专辑标题，且只补当前页涉及的专辑 */
+  const needIds = pageData.items.filter(function (t) { return !t.albumTitle && t.albumId; })
+    .map(function (t) { return t.albumId; });
+  const titles = needIds.length ? await anchorAlbumTitles(store, uid, env, o, needIds) : {};
   const items = pageData.items.map(function (t) {
     const c = Object.assign({}, t);
     if (!c.albumTitle && titles[String(c.albumId)]) c.albumTitle = titles[String(c.albumId)];

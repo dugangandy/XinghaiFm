@@ -1453,3 +1453,63 @@ test('related：兼容 anchorOtherAlbums.albums.list 嵌套结构（真实接口
   assert.equal(rel.anchorAlbums[0].title, '主播另一本');
   X._internals.resetState();
 });
+
+test('anchorTracks：接口已带专辑名时不再额外全量拉专辑', async () => {
+  X._internals.resetState();
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/queryAnchorTracksByPage') >= 0) {
+      return jsonRes({ ret: 0, data: { page: 1, pageSize: 20, totalCount: 1, trackDetailInfos: [
+        { id: 9101, trackInfo: { id: 9101, anchorId: 21, title: '有专辑名', albumId: 5, albumTitle: '自带专辑', duration: 60, createdTime: 1700000000000 }, statCountInfo: { playCount: 1 } }
+      ] } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r = await X.anchorTracks(memStore(), { uid: '21' }, { fetchImpl, now: NOW });
+  assert.equal(r.items[0].albumTitle, '自带专辑');
+  assert.ok(fetchImpl.calls.every((c) => c.url.indexOf('/queryAnchorTracksByPage') >= 0), '不应请求专辑列表');
+});
+
+test('anchorAlbums：单张专辑日期失败时降级排序，不整体失败', async () => {
+  X._internals.resetState();
+  const albums = [{ id: 31, title: 'A', anchorUid: 41 }, { id: 32, title: 'B', anchorUid: 41 }];
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/revision/user/pub') >= 0) {
+      return jsonRes({ ret: 200, data: { uid: 41, page: 1, pageSize: 100, totalCount: 2, albumList: albums } });
+    }
+    if (url.indexOf('/revision/album/v1/simple') >= 0) {
+      const u = new URL(url);
+      const id = u.searchParams.get('albumId');
+      if (id === '31') return jsonRes({ ret: 200, data: { albumId: 31, albumPageMainInfo: { anchorUid: 41, createDate: '2022-01-01' } } });
+      return jsonRes({ ret: 200, data: { albumId: 999, albumPageMainInfo: { anchorUid: 41, createDate: '2023-01-01' } } });
+    }
+    throw new Error('unexpected ' + url);
+  });
+  const r = await X.anchorAlbums(memStore(), { uid: '41', order: 'latest' }, { fetchImpl, now: NOW });
+  assert.equal(r.items.length, 2);
+  assert.equal(r.items[0].id, '31');
+  assert.equal(r.items[1].id, '32');
+  assert.equal(r.items[1].createdAt, 0, '失败条目降级为 0，排到末尾');
+});
+
+test('anchorFollowState：多卡片/多行时按 uid 匹配合法行；anchorFollow：非法 on 拒绝', async () => {
+  X._internals.resetState();
+  const store = memStore();
+  X._internals.saveCred(store, { uid: '555', token: 'tok5', deviceId: 'dev-5' }, { now: () => 1, secret: 's' });
+  const fetchImpl = makeFetch((url) => {
+    if (url.indexOf('/mobile-user/v3/artist/homepage/') >= 0) {
+      return jsonRes({ ret: 0, data: { cards: [
+        { cardType: 'ArtistPageAnchorInfoModule', body: [
+          { id: 999, anchorExt: { anchorUid: 999 }, interact: { isFollowed: false } },
+          { id: 7, anchorExt: { anchorUid: 7 }, interact: { isFollowed: true } }
+        ] }
+      ] } });
+    }
+    if (url.indexOf('/fans/follow') >= 0) return jsonRes({ ret: 0, data: {} });
+    throw new Error('unexpected ' + url);
+  });
+  const o = { fetchImpl, secret: 's', now: NOW };
+  const st = await X.anchorFollowState(store, { uid: '7' }, o);
+  assert.equal(st.following, true);
+  await assert.rejects(X.anchorFollow(store, { uid: '7' }, o), (e) => e.code === 'invalid_request');
+  await assert.rejects(X.anchorFollow(store, { uid: '7', on: 'maybe' }, o), (e) => e.code === 'invalid_request');
+});
