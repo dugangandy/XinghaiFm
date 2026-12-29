@@ -611,6 +611,26 @@ test('分类页：子分类选中态按 metaId 判断，未知 metaId 不高亮�
   assert.ok(html.indexOf('class="xa-chip on"') < 0, '未知 metaId 无任何子分类高亮');
 });
 
+test('分类导航吸顶：首页/分类/排行导航包进 .xa-navpin，样式用 sticky 实底', function () {
+  const CSS = fs.readFileSync(path.join(ROOT, 'css/xmly.css'), 'utf8');
+  assert.ok(/\.xa-navpin\{[^}]*position:sticky/.test(CSS), '吸顶导航使用 sticky');
+  assert.ok(/\.xa-navpin\{[^}]*background:var\(--xa-bg\)/.test(CSS), '吸顶导航使用实底背景');
+  const SRC2 = fs.readFileSync(path.join(ROOT, 'js/xmly-ui.js'), 'utf8');
+  assert.ok(SRC2.indexOf("'<div class=\"xa-navpin xa-navpin-home\">'") >= 0, '精选首页分类导航包进吸顶容器');
+  const UI = load();
+  const U = UI._internals;
+  U.S.cats = [{ id: 9, title: '相声小品', channels: [] }];
+  U.S.catId = '9'; U.S.catMeta = ''; U.S.catLoading = false; U.S.catErr = '';
+  U.S.catAlbums = []; U.S.catTotal = 0; U.S.catHasMore = false;
+  const cat = U.viewCat(['cat', '9']);
+  assert.ok(cat.indexOf('<div class="xa-navpin"><div class="xa-ctabs">') >= 0, '分类页导航包进吸顶容器');
+  U.S.rankCat = 1; U.S.rankSub = 0;
+  U.S.rankCats = [{ id: 1, title: '全站', tabs: [] }];
+  U.S.rank = null; U.S.rankErr = ''; U.S.rankLoading = false;
+  const rank = U.viewRank(['rank']);
+  assert.ok(rank.indexOf('<div class="xa-navpin"><div class="xa-rtabs">') >= 0, '排行页导航包进吸顶容器');
+});
+
 test('分类页：刷新同时重取分类，列表已有的失败改用 toast 提示', async function () {
   const toasts = [];
   const calls = [];

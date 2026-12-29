@@ -1787,13 +1787,15 @@
         '<button type="button" class="xa-more" data-xa="goto" data-to="me">全部' + icon('chevron') + '</button></div>' +
         '<div class="xa-scroll">' + cont.slice(0, 12).map(continueCardHtml).join('') + '</div></section>';
     }
-    /* 频道页签（喜马拉雅首页多个 subPage 时） */
+    /* 频道页签（喜马拉雅首页多个 subPage 时）+ 二级页签一起吸顶，切换分类后列表更新仍能直接看到导航 */
+    let homeNav = '';
     if (H.channels && H.channels.length > 1) {
-      body += '<div class="xa-chips">' + H.channels.map(function (c) {
+      homeNav += '<div class="xa-chips">' + H.channels.map(function (c) {
         return '<button type="button" class="xa-chip' + (String(c.pageId) === String(H.pageId) ? ' on' : '') + '" data-xa="home-page" data-id="' + esc(c.pageId) + '">' + esc(c.title || '推荐') + '</button>';
       }).join('') + '</div>';
     }
-    body += homeTabsHtml(H.tabs, H.tabId || S.homeTabId);
+    homeNav += homeTabsHtml(H.tabs, H.tabId || S.homeTabId);
+    if (homeNav) body += '<div class="xa-navpin xa-navpin-home">' + homeNav + '</div>';
     (H.sections || []).forEach(function (sec) {
       const albums = sec.albums || [];
       if (!albums.length) return;
@@ -1840,9 +1842,9 @@
       return channelHead('online', sub) + emptyHtml('list', '暂无分类', '喜马拉雅分类暂时不可用，请稍后重试。',
         '<button type="button" class="xa-btn pri sm" data-xa="retry-cats">重试</button>');
     }
-    const tabs = '<div class="xa-ctabs">' + cats.map(function (c) {
+    const tabs = '<div class="xa-navpin"><div class="xa-ctabs">' + cats.map(function (c) {
       return '<button type="button" class="' + (String(c.id) === String(S.catId) ? 'on' : '') + '" data-xa="cat" data-id="' + esc(c.id) + '">' + esc(c.title) + '</button>';
-    }).join('') + '</div>';
+    }).join('') + '</div></div>';
     const g = curGroup();
     const ch = curChannel();
     const gtitle = g ? (g.title + (ch ? ' · ' + ch.title : '')) : '分类';
@@ -1893,10 +1895,10 @@
     const subs = (cat && Array.isArray(cat.tabs)) ? cat.tabs : [];
     const curSub = exp.rankingId || (subs[0] ? Number(subs[0].rankingId) : 0);
     const tabs = cats.length
-      ? '<div class="xa-rtabs">' + cats.map(function (c) {
+      ? '<div class="xa-navpin"><div class="xa-rtabs">' + cats.map(function (c) {
         const cid = Number(c.id) || 0;
         return '<button type="button" class="' + (cid === curCat ? 'on' : '') + '" data-xa="rank-cat" data-id="' + esc(cid) + '">' + esc(c.title || ('分类 ' + cid)) + '</button>';
-      }).join('') + '</div>'
+      }).join('') + '</div></div>'
       : '';
     const subTabs = subs.length
       ? '<div class="xa-subchips xa-rsubs">' + subs.map(function (t) {
@@ -3033,14 +3035,14 @@
         if (pid === Number(S.homePageId || 0) && S.home) return;
         S.homePageId = pid; S.homeTabId = 0; S.homeExpanded = {};
         S.home = null; S.homeErr = ''; S.homeLoading = false;
-        repaint(true); return;
+        repaint(false); return;
       }
       if (act === 'home-tab') {
         const tid = Number(id) || 0;
         if (tid === Number(S.homeTabId || 0) && S.home) return;
         S.homeTabId = tid; S.homeExpanded = {};
         S.home = null; S.homeErr = ''; S.homeLoading = false;
-        repaint(true); return;
+        repaint(false); return;
       }
       if (act === 'cat') {
         const cid = id || S.catId;

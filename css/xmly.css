@@ -166,6 +166,21 @@
 .xa-tabs button,.xa-ctabs button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap;flex:none}
 .xa-tabs button.on,.xa-ctabs button.on{color:var(--xa-txt);font-weight:600}
 .xa-tabs button.on::after,.xa-ctabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:1px;background:var(--xa-accent)}
+/* 顶部分类导航吸顶：粘在滚动容器 .view 顶部（负 top 抵消 .view 的上内边距，与主播页页签一致），
+   实底背景 + 分隔线 + 轻投影把导航和滚动列表分层，列表内容从导航下方穿过不遮挡 */
+.xa-navpin{
+  position:sticky;top:-8px;z-index:20;
+  margin:0 -30px;padding:0 30px;
+  background:var(--xa-bg);
+  border-bottom:1px solid var(--xa-line);
+  box-shadow:0 12px 18px -16px rgba(0,0,0,.8);
+}
+/* 子导航保留原有 margin-top（与父级上边距折叠，不额外增加间距）；分隔线统一由 .xa-navpin 提供 */
+.xa-navpin > .xa-ctabs,
+.xa-navpin > .xa-tabs{border-bottom:0}
+@media (min-width:761px) and (max-width:979.98px){
+  .xa-navpin{top:-6px;margin-left:-16px;margin-right:-16px;padding-left:16px;padding-right:16px}
+}
 .xa-toolbar{display:flex;align-items:center;gap:8px;margin-top:12px;min-height:32px}
 .xa-toolbar .xa-grow{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
 .xa-toolbar .xa-grow::-webkit-scrollbar{display:none}
@@ -737,6 +752,7 @@ button.xa-anchor-name:hover{color:var(--xa-txt)}
   .xa-smore-btn{height:44px;font-size:14px;line-height:20px;border-radius:10px}
   .xa-chips.xa-hot-chips{gap:8px}
   .xa-chip.on,.xa-chip.on:hover,.xa-more:hover,.xa-cancel,.xa-btn.text,.xa-btn.on,.xa-tag.accent,.xa-fchip.on,.xa-adesc-wrap .xa-expand,.xa-ch.on .xa-ch-t,.xa-input .r,.xa-gee button{color:var(--xa-accent-ink)}
+  .xa-navpin{top:calc(-1 * (var(--sat,0px) + 8px));margin-left:-16px;margin-right:-16px;padding:var(--sat,0px) 16px 0}
   .xa-ctabs{height:44px;gap:18px;margin-top:2px}
   .xa-ctabs button{font-size:15px;line-height:20px;font-weight:500;min-height:44px}
   .xa-ctabs button.on{font-weight:600}
