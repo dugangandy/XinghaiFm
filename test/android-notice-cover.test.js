@@ -123,3 +123,52 @@ test('在线音乐没封面时推空串、副标题退回默认文案', () => {
   assert.equal(pushed[0].cover, '');
   assert.equal(pushed[0].sub, '网易云音乐');
 });
+
+test('喜马拉雅有声书：封面用 track.image、副标题用主播', () => {
+  pushed.length = 0;
+  cur = {
+    id: 'xmly:101', title: '第1集', xmly: true, sub: '主播小A', album: '某专辑',
+    image: 'https://imagev2.xmcdn.com/group1/M00/01.jpg', albumId: ''
+  };
+  FM.android.syncMedia(true);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].title, '第1集');
+  assert.equal(pushed[0].sub, '主播小A');
+  assert.equal(pushed[0].cover, 'https://imagev2.xmcdn.com/group1/M00/01.jpg');
+});
+
+test('喜马拉雅有声书没封面时不回落本地专辑（专辑 id 可能撞号）', () => {
+  pushed.length = 0;
+  /* 故意给一个本地存在的 albumId：有声书不该拿本地专辑封面顶替 */
+  cur = { id: 'xmly:102', title: '无图集', xmly: true, sub: '', album: '', image: '', albumId: 'alb1' };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, '', '有声书没封面应推空串，由壳退回默认占位图');
+  assert.equal(pushed[0].sub, '喜马拉雅有声书');
+});
+
+test('喜马拉雅有声书切章节：封面跟着换，副标题可回落到专辑名', () => {
+  pushed.length = 0;
+  cur = {
+    id: 'xmly:201', title: '第2集', xmly: true, sub: '', album: '三体广播剧',
+    image: 'https://imagev2.xmcdn.com/group2/M00/02.jpg'
+  };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[0].cover, 'https://imagev2.xmcdn.com/group2/M00/02.jpg');
+  assert.equal(pushed[0].sub, '三体广播剧');
+  /* 播放 / 暂停态变化时封面不变（同一首不该丢封面） */
+  const wasPlaying = FM.player.playing;
+  FM.player.playing = false;
+  try {
+    FM.android.syncMedia(true);
+    assert.equal(pushed[1].cover, 'https://imagev2.xmcdn.com/group2/M00/02.jpg');
+  } finally {
+    FM.player.playing = wasPlaying;
+  }
+  /* 切下一章：封面换成新地址 */
+  cur = {
+    id: 'xmly:202', title: '第3集', xmly: true, sub: '', album: '三体广播剧',
+    image: 'https://imagev2.xmcdn.com/group2/M00/03.jpg'
+  };
+  FM.android.syncMedia(true);
+  assert.equal(pushed[2].cover, 'https://imagev2.xmcdn.com/group2/M00/03.jpg');
+});

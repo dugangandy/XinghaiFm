@@ -86,6 +86,48 @@ class PlaybackService : Service() {
             return if (SystemClock.elapsedRealtime() - pendingAt < 60000) c else null
         }
 
+        /* 服务是异步建起来的：网页第一次 setTrack / setPlaying 时 current 还是 null，
+           这些值直接丢的话，startForeground 那条通知只有空标题 + 应用图标，
+           要等网页再推一次才补上（后台 WebView 被节流时可能很久）。
+           先存到服务侧，onCreate 起前台通知前一次性应用，保证前台通知与后续更新一致。
+           只在主线程读写（Bridge 的 runOnUiThread 与 onCreate 都在主线程） */
+        private class PendingTrack(val title: String, val sub: String, val cover: String)
+
+        @Volatile
+        private var pendingTrack: PendingTrack? = null
+
+        @Volatile
+        private var pendingPlaying: Boolean? = null
+
+        @Volatile
+        private var pendingPrev: Boolean? = null
+
+        @Volatile
+        private var pendingNext: Boolean? = null
+
+        fun rememberTrack(t: String, s: String, c: String) {
+            /* 空标题 = 网页把曲目清掉了（stop）：别把空壳留成 pending */
+            pendingTrack = if (t.isEmpty()) null else PendingTrack(t, s, c)
+        }
+
+        fun rememberPlaying(on: Boolean) {
+            pendingPlaying = on
+        }
+
+        fun rememberNav(prev: Boolean, next: Boolean) {
+            pendingPrev = prev
+            pendingNext = next
+        }
+
+        /* 服务销毁时把没来得及消费的 pending 清掉：下次服务若只被 setPlaying 拉起，
+           不能拿上一次会话残留的曲目 / 状态来发前台通知 */
+        fun clearPendingState() {
+            pendingTrack = null
+            pendingPlaying = null
+            pendingPrev = null
+            pendingNext = null
+        }
+
         /* 点通知 / 系统媒体控件之后回到哪儿（由 OpenActivity 转发，跑在前台不受后台启动限制）：
          *   视频播放页还在（含退到后台只听声音）→ 重排到前台，不碰 MainActivity
          *     （MainActivity 是 singleTask，拉它会把栈上的视频页清掉 = 播放器没了）
@@ -143,6 +185,9 @@ class PlaybackService : Service() {
     private var duration = 0L
     /* 封面已重试几次（换封面时归零） */
     private var artRetry = 0
+    /* 封面加载代次：每次换封面自增，迟到的下载 / 重试只认自己那一代。
+       只比 URL 不够：A→B→A 时上一轮 A 的迟到结果会被误当成当前 A 的 */
+    private var artGen = 0
 
     val isPlaying: Boolean get() = playing
 
@@ -183,6 +228,9 @@ class PlaybackService : Service() {
         }
         registered = true
 
+        /* 服务建好前网页已经推过的曲目 / 播放态先落地：前台通知一起手就是对的标题与状态，
+           封面 URL 也在这时开始异步加载，加载完刷新成同一张图 */
+        applyPendingState()
         startForegroundCompat()
         refresh()
         /* 服务是异步建起来的：网页第一次 setPlaying 时 current 还是 null，那条「正在播放」会丢掉，
@@ -202,6 +250,7 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         current = null
+        clearPendingState()
         /* 服务被收掉前把原生进度落盘，别让后台播放的进度随服务一起丢 */
         runCatching { AudioPlayer.current?.persistNow() }
         if (registered) runCatching { unregisterReceiver(noisy) }
@@ -230,14 +279,40 @@ class PlaybackService : Service() {
         refresh()
     }
 
-    fun updateTrack(t: String, s: String, cover: String) {
+    /* 服务建好前网页推过来的状态（见 companion 的 pending*）：先落地再起前台通知，
+       前台通知与后续的通知更新用同一份标题 / 封面（封面位图异步加载完成后刷新） */
+    private fun applyPendingState() {
+        pendingPlaying?.let { on ->
+            pendingPlaying = null
+            playing = on
+            if (on) acquireWake() else releaseWake()
+        }
+        pendingPrev?.let { hasPrev = it; pendingPrev = null }
+        pendingNext?.let { hasNext = it; pendingNext = null }
+        pendingTrack?.let { pt ->
+            pendingTrack = null
+            applyTrack(pt.title, pt.sub, pt.cover)
+        }
+    }
+
+    /* 写入曲目信息并加载封面。封面换了立刻清掉上一张的位图：
+       新图下载 / 解码完成前先显示默认占位图（应用图标），
+       不能切到新一集还挂着上一集的封面（下载失败时也不能一直错下去） */
+    private fun applyTrack(t: String, s: String, cover: String) {
         title = t
         sub = s
         if (cover != coverUrl) {
             coverUrl = cover
             artRetry = 0      /* 换封面了：上一张的重试计数作废 */
-            loadArtwork(cover)
+            artGen++          /* 上一代还没回来的下载 / 重试全部作废 */
+            artBitmap = null
+            metaBitmap = null
+            loadArtwork(cover, artGen)
         }
+    }
+
+    fun updateTrack(t: String, s: String, cover: String) {
+        applyTrack(t, s, cover)
         refresh()
     }
 
@@ -347,10 +422,10 @@ class PlaybackService : Service() {
      * 原生下载拿不到 WebView 的同源身份，所以这里要自己补绝对地址、带上 WebView 的 cookie；
      * 拉取失败或没有封面就回退到应用图标。
      * 图片统一走 Covers 的磁盘缓存：和网页里的 <img> 共用一份，切集不再重复下载。 */
-    private fun loadArtwork(url: String) {
+    private fun loadArtwork(url: String, gen: Int) {
         if (url.isEmpty()) { artBitmap = null; metaBitmap = null; artRetry = 0; return }
         val full = absoluteCoverUrl(url)
-        if (full.isEmpty()) { artBitmap = null; metaBitmap = null; return }
+        if (full.isEmpty()) { artBitmap = null; metaBitmap = null; artRetry = 0; return }
         /* cookie 只能发给自己的服务器。
            CookieManager.getCookie(url) 本来就按地址的域/路径取（第三方地址取不到我们的会话 cookie），
            这里直接用完整地址问一次即可：站内封面拿得到会话 cookie，
@@ -360,17 +435,20 @@ class PlaybackService : Service() {
         Thread {
             val bmp = runCatching {
                 val f = Covers.get(this, full, cookie, retry = true) ?: return@runCatching null
-                decodeArtwork(f.readBytes(), TARGET_ART)
+                val b = decodeArtwork(f.readBytes(), TARGET_ART)
+                /* 缓存文件解不出图（写坏 / 截断）：删掉这份缓存，下次重试走重新下载 */
+                if (b == null) Covers.drop(this, full)
+                b
             }.getOrNull()
-            /* 回到主线程应用；期间可能已切了别的封面，只应用仍是最新的那次 */
+            /* 回到主线程应用；期间可能已切了别的封面（代次变了），只应用仍是最新那一代 */
             mainHandler.post {
-                if (want != coverUrl) return@post
+                if (gen != artGen) return@post
                 if (bmp == null) {
                     /* 没拿到图：先退到应用图标，再排一次重试。
                        一次瞬时失败（切网、服务端刚起、CDN 抖动）不该把封面永久锁死成图标 */
                     artBitmap = null
                     metaBitmap = null
-                    scheduleArtworkRetry(want)
+                    scheduleArtworkRetry(want, gen)
                 } else {
                     artBitmap = bmp
                     metaBitmap = scaleArt(bmp, ART_META)
@@ -382,14 +460,14 @@ class PlaybackService : Service() {
     }
 
     /* 封面没拿到时的重试：间隔逐次拉长，最多试几次。
-       换封面（URL 变了）会重置计数，别让上一张的重试把新图也搅黄 */
-    private fun scheduleArtworkRetry(url: String) {
-        if (artRetry >= ART_RETRY_MAX) return
+       换封面（代次变了）会重置计数，迟到的那次重试直接作废 */
+    private fun scheduleArtworkRetry(url: String, gen: Int) {
+        if (gen != artGen || artRetry >= ART_RETRY_MAX) return
         artRetry++
         val delay = ART_RETRY_DELAYS[artRetry - 1]
         mainHandler.postDelayed({
-            if (url != coverUrl) return@postDelayed
-            loadArtwork(url)
+            if (gen != artGen) return@postDelayed
+            loadArtwork(url, gen)
         }, delay)
     }
 

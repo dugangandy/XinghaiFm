@@ -1226,7 +1226,11 @@ class MainActivity : Activity() {
                     runCatching { PlaybackService.start(this@MainActivity) }
                     /* 视频接管期间别覆盖它的播放态，但服务本身该拉活还得拉：
                        服务被系统收掉后通知栏会消失，回到前台要有能力重建 */
-                    if (!owned) PlaybackService.current?.updatePlaying(on)
+                    if (!owned) {
+                        val svc = PlaybackService.current
+                        if (svc != null) svc.updatePlaying(on)
+                        else PlaybackService.rememberPlaying(on)   /* 服务还在建，onCreate 时补上 */
+                    }
                 }
             }
         }
@@ -1241,14 +1245,21 @@ class MainActivity : Activity() {
                 VideoPlayerActivity.clearSession()
             }
             if (videoOwnsNotice()) return
+            val s = sub ?: ""
+            val c = cover ?: ""
             runOnUiThread {
                 /* 有曲目就把前台服务拉起来，哪怕没在播：冷启动后通知栏也要显示上一集，
                    否则界面底部有节目、通知栏却是空的（以前只有 setPlaying(true) 才建服务）。
                    后台起 FGS 会被系统拦，拦了就等下次真正播放时再说。 */
-                if (t.isNotEmpty() && PlaybackService.current == null) {
-                    runCatching { PlaybackService.start(this@MainActivity) }
+                val svc = PlaybackService.current
+                if (svc != null) {
+                    svc.updateTrack(t, s, c)
+                } else {
+                    /* 服务异步建：先把这条曲目存到服务侧，onCreate 发前台通知时就用上，
+                       别让 startForeground 那条先空着标题 / 封面等网页再推一次 */
+                    PlaybackService.rememberTrack(t, s, c)
+                    if (t.isNotEmpty()) runCatching { PlaybackService.start(this@MainActivity) }
                 }
-                PlaybackService.current?.updateTrack(t, sub ?: "", cover ?: "")
             }
         }
 
@@ -1294,7 +1305,11 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun setNav(hasPrev: Boolean, hasNext: Boolean) {
             if (videoOwnsNotice()) return
-            runOnUiThread { PlaybackService.current?.updateNav(hasPrev, hasNext) }
+            runOnUiThread {
+                val svc = PlaybackService.current
+                if (svc != null) svc.updateNav(hasPrev, hasNext)
+                else PlaybackService.rememberNav(hasPrev, hasNext)   /* 服务还在建，onCreate 时补上 */
+            }
         }
 
         @JavascriptInterface

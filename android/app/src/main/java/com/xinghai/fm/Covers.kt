@@ -174,8 +174,12 @@ object Covers {
     fun drop(ctx: Context, url: String) {
         val k = key(url)
         if (k.isEmpty()) return
-        failAt.remove(k)
-        runCatching { File(dir(ctx), k).delete() }
+        /* 和 get 共用同一把分段锁：删文件 / 清失败标记不能和下载写入并发，
+           否则可能删掉另一个线程刚 rename 好的文件，或让命中返回一个已被删掉的 File */
+        synchronized(lockOf(k)) {
+            failAt.remove(k)
+            runCatching { File(dir(ctx), k).delete() }
+        }
     }
 
     /* 记账 + 节流：正常情况只累加一个 Long，只有估算值超上限才真去扫目录淘汰，
