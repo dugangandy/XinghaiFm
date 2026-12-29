@@ -139,6 +139,9 @@
   display:grid;
   place-items:center;
 }
+#sheet.is-music .sheet-stage,
+#sheet.is-music .sheet-meta,
+#sheet.is-music .mp-credit{cursor:pointer}
 #sheet.is-music .sheet-cover{
   display:grid;
   width:100%;

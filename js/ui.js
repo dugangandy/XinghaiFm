@@ -15399,6 +15399,24 @@
   function mpBind() {
     mpLoadSavedQueues();
     if (refs.mpLyric) refs.mpLyric.addEventListener('click', mpOpenLyrics);
+    /* 收藏行以上的整块区域都可点进歌词页：顶栏空白、封面、歌曲信息、专辑行 / 歌词预览；
+       按钮、可交互控件与收藏行（含）以下不抢点击，面板 / 遮罩也不在内 */
+    if (refs.sheet) {
+      refs.sheet.addEventListener('click', function (e) {
+        if (!refs.sheet.classList.contains('open') || !refs.sheet.classList.contains('is-music')) return;
+        if (refs.sheet.classList.contains('mp-lrc-open')) return;
+        const inner = refs.sheet.querySelector('.sheet-inner');
+        if (!inner || !inner.contains(e.target)) return;
+        if (e.target.closest('button, a, input, select, textarea, [role="button"], [tabindex], [contenteditable="true"]')) return;
+        const actions = refs.mpActions;
+        if (!actions) return;
+        const rect = actions.getBoundingClientRect();
+        if (!rect.height || e.clientY >= rect.top) return;
+        const t = P.current;
+        if (!t || !mpIsMusicTrack(t)) return;
+        mpOpenLyrics();
+      });
+    }
     if (refs.sheetCover) {
       refs.sheetCover.addEventListener('click', function () {
         if (!refs.sheet || !refs.sheet.classList.contains('is-music')) return;

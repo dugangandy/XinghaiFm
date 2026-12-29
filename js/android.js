@@ -51,7 +51,7 @@
     };
   }
 
-  /* 通知栏 / 锁屏第二行（副标题）：在线音乐用歌手，其余沿用专辑名 */
+  /* 通知栏 / 锁屏第二行（副标题）：在线音乐用歌手，喜马拉雅有声书用主播 / 专辑，其余沿用专辑名 */
   function trackSubOf(t, a) {
     if (t && t.music) return String(t.sub || '网易云音乐');
     if (t && t.yting) return String([t.artist, t.album].filter(Boolean).join(' · ') || t.sub || '云听有声书');
