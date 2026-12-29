@@ -111,6 +111,35 @@
     return tab === 'featured' ? 'local' : 'online';
   }
 
+  /* 库的音乐分（0 = 不像音乐库，越小越优先）：与 tools/serve.js 的 musicRankOf 同一套规则。
+     网页版 / 安卓的前端拿不到资源库路径（/api/libs 出于安全不下发 path），分不清
+     「E:\Music」（音乐）和「喜马拉雅FM」（有声书），所以由服务端把 musicRank 一并下发；
+     服务端给了就用服务端的，桌面端本来就有 path，按本地规则算。
+     l: { id, name, path?, shared?, musicRank? } */
+  function musicRankOf(l) {
+    if (!l) return 0;
+    const srv = Number(l.musicRank) || 0;
+    if (srv) return srv;
+    const p = String(l.path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const base = p.split('/').pop() || '';
+    const name = String(l.name || '');
+    const shared = !!l.shared;
+    if (!shared && /^(music|音乐)$/i.test(base)) return 1;
+    if (/^(music|音乐)$/i.test(base)) return 2;
+    if (!shared && /音乐|music/i.test(name)) return 3;
+    if (/音乐|music/i.test(name)) return 4;
+    if (/(^|[\\\/])(music|音乐)([\\\/]|$)/i.test(p)) return 5;
+    return 0;
+  }
+  /* 库里有没有像音乐库的：没有 = 用户没有本地音乐权限（「精选」页签要藏起来） */
+  function hasMusicLib(libs) {
+    const list = Array.isArray(libs) ? libs : [];
+    for (let i = 0; i < list.length; i++) {
+      if (musicRankOf(list[i])) return true;
+    }
+    return false;
+  }
+
   root.FM = root.FM || {};
   root.FM.channelNav = {
     homeHash: homeHash,
@@ -121,6 +150,8 @@
     trailPush: trailPush,
     trailPrev: trailPrev,
     musicTabOfMode: musicTabOfMode,
-    musicModeOfTab: musicModeOfTab
+    musicModeOfTab: musicModeOfTab,
+    musicRankOf: musicRankOf,
+    hasMusicLib: hasMusicLib
   };
 })(window);

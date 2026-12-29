@@ -165,6 +165,22 @@ function reqLib(uid, req, u) {
 function alistOwnerId(lib) {
   return String((lib && (lib.shared_id || lib.id)) || '');
 }
+/* 音乐库识别（0 = 不像音乐库）：与前端 findMusicLibId 同一套打分。
+   /api/libs 出于安全不下发 path，前端只看得到库名，分不清「E:\Music」（音乐）
+   和「喜马拉雅FM」（有声书），所以由服务端给出这个标记：
+   普通用户的精选页签能不能显示、能不能浏览本地音乐，全靠它。 */
+function musicRankOf(l) {
+  const p = String((l && l.path) || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = p.split('/').pop() || '';
+  const name = String((l && l.name) || '');
+  const shared = !!(l && l.shared_id);
+  if (!shared && /^(music|音乐)$/i.test(base)) return 1;
+  if (/^(music|音乐)$/i.test(base)) return 2;
+  if (!shared && /音乐|music/i.test(name)) return 3;
+  if (/音乐|music/i.test(name)) return 4;
+  if (/(^|[\\\/])(music|音乐)([\\\/]|$)/i.test(p)) return 5;
+  return 0;
+}
 /* fixed = 前端不给改（没开 --allow-lib-edit，或者是别人共享来的只读库） */
 function libView(l) {
   const type = l.type === 'alist' ? 'alist' : 'local';
@@ -182,7 +198,10 @@ function libView(l) {
     dirGroup: DB.libDirGroup(db, l.path),
     watch: !!l.watch,
     type: type,
-    basePath: l.basePath || '/'
+    basePath: l.basePath || '/',
+    /* 音乐库打分（0 = 不像音乐库）：前端据此判断本地音乐（精选）可不可用。
+       共享副本沿用源库路径，打分与源库一致 */
+    musicRank: musicRankOf(l)
   };
   /* 只回布尔，不泄露 host / 凭据；本地库目录暂时不可用不代表「未配置」，所以只给网盘库 */
   if (type === 'alist') out.configured = !missing;

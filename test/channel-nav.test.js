@@ -178,3 +178,36 @@ test('顶层频道轨迹：首页 → 广播 → 返回首页', function () {
   for (let i = 0; i < 20; i++) C.trailPush(trail, i % 2 ? 'radio' : 'video', false);
   assert.ok(trail.length <= 12);
 });
+
+test('音乐库识别：路径末级叫 Music / 音乐 优先，其次库名含音乐', function () {
+  const C = load();
+  /* 本地库、末级目录正好叫 Music：最高优先级 */
+  assert.strictEqual(C.musicRankOf({ id: 'a', name: '音乐世界', path: 'E://Music', shared: false }), 1);
+  assert.strictEqual(C.musicRankOf({ id: 'b', name: '随便', path: '/data/音乐', shared: false }), 1);
+  /* 共享副本的末级目录同样算音乐库，但次一档 */
+  assert.strictEqual(C.musicRankOf({ id: 'c', name: '随便', path: 'E://Music', shared: true }), 2);
+  /* 拿不到路径时只能按库名认 */
+  assert.strictEqual(C.musicRankOf({ id: 'd', name: '我的音乐', path: '', shared: false }), 3);
+  assert.strictEqual(C.musicRankOf({ id: 'e', name: '我的音乐', path: '', shared: true }), 4);
+  /* 有声书库不算音乐库 */
+  assert.strictEqual(C.musicRankOf({ id: 'f', name: '喜马拉雅FM', path: 'E://迅雷下载//output', shared: true }), 0);
+  assert.strictEqual(C.musicRankOf({ id: 'g', name: '学习资料', path: 'E://学习资料', shared: false }), 0);
+});
+
+test('音乐库识别：服务端下发的 musicRank 优先于本地推断', function () {
+  const C = load();
+  /* 前端拿不到 path，服务端说它是音乐库（末级目录 Music）→ 认 */
+  assert.strictEqual(C.musicRankOf({ id: 'a', name: '音乐世界', path: '', shared: true, musicRank: 2 }), 2);
+  /* 服务端说不是音乐库（0），本地也没路径 → 不认 */
+  assert.strictEqual(C.musicRankOf({ id: 'b', name: '喜马拉雅FM', path: '', shared: true, musicRank: 0 }), 0);
+});
+
+test('hasMusicLib：没有音乐库 = 没有本地音乐权限', function () {
+  const C = load();
+  assert.strictEqual(C.hasMusicLib([]), false);
+  assert.strictEqual(C.hasMusicLib([{ id: 'a', name: '喜马拉雅FM', path: '', shared: true }]), false);
+  assert.strictEqual(C.hasMusicLib([
+    { id: 'a', name: '喜马拉雅FM', path: '', shared: true },
+    { id: 'b', name: '我的音乐', path: '', shared: true, musicRank: 3 }
+  ]), true);
+});

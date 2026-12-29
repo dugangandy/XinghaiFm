@@ -369,7 +369,9 @@
     /* 其余字段（temp / fixed …）原样带着：纯网页的临时目录靠 temp 走 files 模式 */
     return Object.assign({}, l, {
       id: l.id, name: l.name, path: l.path || '', missing: !!l.missing, fixed: !!l.fixed, shared: !!l.shared,
-      dirMode: dirMode, dirGroup: dirMode !== 'flat', watch: !!l.watch
+      dirMode: dirMode, dirGroup: dirMode !== 'flat', watch: !!l.watch,
+      /* 服务端给的音乐库打分（0 = 不像音乐库）：服务端知道真实路径，前端拿不到 path 时靠它认音乐库 */
+      musicRank: Number(l.musicRank) || 0
     });
   }
   function prevLib(id) { return libs.find(function (x) { return x.id === id; }) || null; }

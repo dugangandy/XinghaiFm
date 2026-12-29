@@ -1152,32 +1152,30 @@
     if (mem) { FM.store.write('tabLib.' + key, ''); FM.store.touch('tabLib.' + key); }
     return '';
   }
+  /* 库的音乐分（0 = 不像音乐库，越小越优先）：规则在 js/channel-nav.js 的 FM.channelNav.musicRankOf
+     （与 tools/serve.js 的 musicRankOf 同一套）。服务端能看到真实路径，会把 musicRank 一并下发；
+     网页版 / 安卓普通用户前端拿不到 path，只能靠它认音乐库。 */
+  function musicRankOf(l) {
+    return FM.channelNav.musicRankOf(l);
+  }
   /* 音乐 tab 的默认来源库：按优先级取最高分的库——末级目录正好叫 Music / 音乐 的本地库优先
      （避免误选「音乐世界」这类名字带音乐的共享库），其次按库名含音乐 / Music，最后按路径带 Music 目录；
      同档里本地库排在 shared 库前面 */
   function findMusicLibId() {
     const libs = (FM.fs && FM.fs.libs) ? FM.fs.libs() : [];
     if (!libs.length) return '';
-    function base(l) {
-      return String(l.path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop();
-    }
-    function rank(l) {
-      const b = base(l);
-      const name = String(l.name || '');
-      const path = String(l.path || '').replace(/\\/g, '/');
-      if (!l.shared && /^(music|音乐)$/i.test(b)) return 1;
-      if (/^(music|音乐)$/i.test(b)) return 2;
-      if (!l.shared && /音乐|music/i.test(name)) return 3;
-      if (/音乐|music/i.test(name)) return 4;
-      if (/(^|[\\\/])(music|音乐)([\\\/]|$)/i.test(path)) return 5;
-      return 0;
-    }
     let best = null, bestRank = 0;
     libs.forEach(function (l) {
-      const r = rank(l);
+      const r = musicRankOf(l);
       if (r && (!best || r < bestRank)) { best = l; bestRank = r; }
     });
     return best ? best.id : '';
+  }
+  /* 用户有没有可浏览的本地音乐库：没有就藏起「精选」页签（本地音乐）并给出提示。
+     判据是「存在一个像音乐库的库」，不是「当前固定的 tabLib.music 指向哪个库」——
+     后者被活动库兜底过，会把有声书库误当成音乐库。 */
+  function musicLibAvailable() {
+    return FM.channelNav.hasMusicLib((FM.fs && FM.fs.libs) ? FM.fs.libs() : []);
   }
   /* 专辑详情 / 播放器文案用哪套口径：浏览或播放的是音乐来源库 → 「音乐 / 首」，否则「有声书 / 集」 */
   function isMusicLib(id) {
@@ -1185,18 +1183,38 @@
     return !!mid && !!id && id === mid;
   }
   /* 首次固定三个来源库；只在键为空或库已删除时写默认，已有来源一律不动。
-     不能在 switchLib 里调用，否则切活动库又会把首页内容带跑。 */
+     不能在 switchLib 里调用，否则切活动库又会把首页内容带跑。
+     音乐是例外：没有音乐库时不许拿活动库兜底（旧版本会把有声书库兜成音乐来源库，
+     结果「精选」页列出有声书专辑）；有音乐库但固定的那库不像音乐库时，重新匹配一次。 */
   function pinTabLibs() {
     const libs = (FM.fs && FM.fs.libs) ? FM.fs.libs() : [];
     if (!libs.length) return;
     ['audiobook', 'video', 'music'].forEach(function (key) {
-      if (findLib(FM.store.read('tabLib.' + key, ''))) return;
+      const mem = FM.store.read('tabLib.' + key, '');
+      if (key === 'music') {
+        const def = findMusicLibId();
+        if (!def) {
+          /* 没有音乐库：清掉可能指错的记忆，别让有声书库顶着「音乐来源库」的名头 */
+          if (mem) { FM.store.write('tabLib.music', ''); FM.store.touch('tabLib.music'); }
+          return;
+        }
+        /* 已固定的那库不像音乐库（旧版本按活动库兜底留下的）：重新指向真正的音乐库 */
+        if (mem && mem !== def && !musicRankOf(findLib(mem))) {
+          FM.store.write('tabLib.music', def);
+          FM.store.touch('tabLib.music');
+        }
+        if (!mem) {
+          FM.store.write('tabLib.music', def);
+          FM.store.touch('tabLib.music');
+        }
+        return;
+      }
+      if (findLib(mem)) return;
       let def = '';
       if (key === 'video') {
         const movie = libByName('电影');
         if (findLib(movie)) def = movie;
       }
-      if (key === 'music') def = findMusicLibId();
       if (!def) def = FM.fs.activeId || (libs[0] && libs[0].id) || '';
       if (!def) return;
       FM.store.write('tabLib.' + key, def);
@@ -1206,6 +1224,11 @@
   /* tab 视图当前解析出的浏览库：{ key, libId, foreign, model, lib }；foreign 时 model 是只读快照，没缓存为 null */
   function kindBrowse(kind) {
     const key = kind === 'video' ? 'video' : (kind === 'music' ? 'music' : 'audiobook');
+    /* 音乐：没有音乐库就别拿活动库兜底（那是有声书库，列出来是错的）。
+       返回 model = null，各处按「没有音乐库」处理 */
+    if (key === 'music' && !musicLibAvailable()) {
+      return { key: key, libId: '', foreign: false, model: null, lib: null };
+    }
     const want = tabBrowseLibId(key);
     const active = FM.fs.activeId || '';
     const libId = want || active;
@@ -1341,6 +1364,11 @@
     if (mode === 'online' || mode === 'local') {
       onlineState.navTab = FM.channelNav.musicTabOfMode(mode);
       saveMusicSource(onlineState.navTab);
+    }
+    /* 没有本地音乐库时「精选」页签不存在：落到「推荐」，别停在一个看不见的页签上 */
+    if (onlineState.navTab === 'featured' && !musicLibAvailable()) {
+      onlineState.navTab = 'recommend';
+      saveMusicSource('recommend');
     }
     onlineState.playlistId = '';
     onlineState.playlist = null;
@@ -3643,6 +3671,11 @@
 
   function openLocalMusicSearch() {
     if (state.view !== 'music' || !musicLocalTab()) return;
+    /* 没有音乐库权限：直接说明，别把人带进搜不出东西的搜索页 */
+    if (!musicLibAvailable()) {
+      toast('暂无本地音乐库权限，请联系管理员', 'warn');
+      return;
+    }
     /* 来源库还没有索引时，留在空态页（页面上有「切到该库并扫描」），别把人带进搜不出东西的搜索页 */
     const B = kindBrowse('music');
     if (!B || !B.model) {
@@ -5072,7 +5105,8 @@
 
 
   /* 顶栏：5 个内容页签（推荐 / 发现 / 榜单 / 歌手 / 精选）+ 搜索胶囊（手机第二行）+ 账号
-     「精选」页签展示本地音乐页面，不再单独提供本地音乐按钮 */
+     「精选」页签展示本地音乐页面，不再单独提供本地音乐按钮。
+     没有本地音乐库（没权限）的账号不显示「精选」页签——本地音乐对他是空的。 */
   function onlineSearchPillHtml(local) {
     if (local) {
       return icon('search') + '<em>搜索本地音乐、专辑或歌曲</em>';
@@ -5080,10 +5114,24 @@
     const hot = (FM.online.RECOMMEND_WORDS || [])[0] || '晴天';
     return icon('search') + '<b>' + esc(hot) + '</b><i></i><em>为你推荐 · 热门搜索</em>';
   }
+  /* 音乐页签列表：没有音乐库时去掉「精选」（本地音乐） */
+  function onlineNavTabs() {
+    const tabs = [['recommend', '推荐'], ['discover', '发现'], ['charts', '排行榜'], ['artists', '歌手']];
+    if (musicLibAvailable()) tabs.push(['featured', '精选']);
+    return tabs;
+  }
+  /* 没有本地音乐库时的提示条：告诉用户「精选」为什么不见了、怎么开通 */
+  function onlineNoMusicNoticeHtml() {
+    if (musicLibAvailable()) return '';
+    return '<div class="oh-nomusic" role="status">' +
+      icon('music') +
+      '<span>本地音乐暂无权限，「精选」已隐藏。如需开通请联系管理员。</span>' +
+    '</div>';
+  }
   function onlineHeadHtml(searching) {
     const tab = onlineState.navTab || 'recommend';
     const local = tab === 'featured';
-    const tabs = [['recommend', '推荐'], ['discover', '发现'], ['charts', '排行榜'], ['artists', '歌手'], ['featured', '精选']].map(function (t) {
+    const tabs = onlineNavTabs().map(function (t) {
       const on = tab === t[0];
       return '<button type="button" class="oh-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-ol-nav="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
@@ -5156,6 +5204,12 @@
 
   function setOnlineNav(tab) {
     const next = ['recommend', 'discover', 'charts', 'artists', 'featured'].indexOf(tab) >= 0 ? tab : 'recommend';
+    /* 没有本地音乐库时「精选」页签不存在：点不进来，直接落回「推荐」 */
+    if (next === 'featured' && !musicLibAvailable()) {
+      toast('暂无本地音乐库权限，请联系管理员', 'warn');
+      if (onlineState.navTab === 'featured') { setOnlineNav('recommend'); return; }
+      return;
+    }
     const localSearchOn = !!state.musicSearch || !!state.musicInput || !!state.musicQ;
     const wasDaily = !!onlineState.dailyOpen;
     const wasChart = !!onlineState.chartOpen;
@@ -7458,6 +7512,13 @@
     const name = browseName(B);
     const foreign = !!(B && B.foreign);
     const browseAttr = (foreign && B.libId) ? ' data-browse="' + esc(B.libId) + '"' : '';
+    /* 没有音乐库权限：说明白，别把有声书库当音乐库列出来 */
+    if (!musicLibAvailable()) {
+      return '<div class="oh-page ml-local-page"><div class="empty"><div class="empty-art">' + icon('music') + '</div>' +
+        '<h3>暂无权限</h3>' +
+        '<p>你还没有本地音乐库的访问权限，请联系管理员开通。</p>' +
+      '</div></div>';
+    }
     if (state.musicSearch) {
       return '<div class="oh-page ml-local-page"' + browseAttr + '>' + localMusicSearchPageHtml(B) + '</div>';
     }
@@ -7563,6 +7624,12 @@
       }
       else if (nav === 'artists') body.innerHTML = onlineArtistsPageHtml();
       else { body.innerHTML = onlineHomeHtml(); onlineLoadHeartHome(); onlineLoadDailyHome(); }
+    }
+    /* 没有本地音乐库时给一条常驻说明：为什么没有「精选」页签、怎么开通 */
+    const notice = onlineNoMusicNoticeHtml();
+    if (notice) {
+      const holder = body.querySelector('[data-obody-inner]') || body;
+      holder.insertAdjacentHTML('afterbegin', notice);
     }
     syncOnlineRows(body);
     onlinePaintSheet();
@@ -8314,6 +8381,13 @@
     if (!onlineState.navTabReady) {
       onlineState.navTabReady = true;
       onlineState.navTab = FM.channelNav.musicTabOfMode(FM.store.read('music.mode', 'local'));
+    }
+    /* 没有本地音乐库的账号没有「精选」页签：别把人落在一个不存在的页签上
+       （权限是共享出来的，可能这次进来才拿到，也可能刚被收回，所以每次进频道都查一次） */
+    if (onlineState.navTab === 'featured' && !musicLibAvailable()) {
+      onlineState.navTab = 'recommend';
+      saveMusicSource('recommend');
+      toast('暂无本地音乐库权限，请联系管理员', 'warn');
     }
     const wrap = U.el('div', { class: 'online-view' });
     onlineState.wrap = wrap;
@@ -15056,11 +15130,13 @@
         return mpRowHtml(t, { kind: 'lib', idx: i, on: !!(P.current && P.current.id === t.id), inQueue: queue.some(function (x) { return x.id === t.id; }) });
       });
       if (!rows.length) {
-        if (missing) empty = { title: '当前音乐来源库还没有索引', desc: '切到该库扫描一次后，就能在这里选歌', act: '', label: '' };
+        if (!musicLibAvailable()) empty = { title: '暂无权限', desc: '你还没有本地音乐库的访问权限，请联系管理员开通', act: '', label: '' };
+        else if (missing) empty = { title: '当前音乐来源库还没有索引', desc: '切到该库扫描一次后，就能在这里选歌', act: '', label: '' };
         else if (filtered || mpFilter !== 'all') empty = { title: '没有符合条件的歌曲', desc: '换个关键词，或清空当前搜索与筛选条件', act: 'reset', label: '清空搜索与筛选' };
         else empty = { title: '本地曲库还没有歌曲', desc: '把音乐文件放进音乐来源库后重新扫描即可', act: '', label: '' };
       }
-      foot = missing ? '本地曲库不可用'
+      foot = !musicLibAvailable() ? '本地曲库不可用'
+        : missing ? '本地曲库不可用'
         : '本地曲库 · 共 ' + totalAll + ' 首' +
           ((filtered || mpFilter !== 'all') ? ' · 匹配 ' + matched.length + ' 首' : '') +
           (matched.length > shown.length ? ' · 仅显示前 ' + MP_LIB_RENDER_CAP + ' 首' : '');
