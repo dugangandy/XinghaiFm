@@ -279,7 +279,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 .xp{display:none}
 #sheet.is-xmly .xp{
-  --xp-cov:clamp(160px,min(calc(100vw - 84px),calc(100vh - 456px)),292px);
+  --xp-cov:clamp(150px,min(calc(100vw - 84px),calc(100vh - 520px)),292px);
   position:relative;z-index:2;
   flex:1;min-height:0;width:100%;max-width:520px;margin:0 auto;
   display:flex;flex-direction:column;
@@ -388,7 +388,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 .xp-progress{flex:none;margin-top:auto;padding-top:18px}
 .xp-prog-row{
   display:grid;width:100%;align-items:center;
-  grid-template-columns:38px minmax(0,1fr) 38px;
+  grid-template-columns:44px minmax(0,1fr) 44px;
   grid-template-areas:"back bar fwd" ". times .";
   column-gap:10px;
 }
@@ -403,7 +403,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 @media (hover:hover){
   .xp-cbtn:hover{background:var(--pg-hover);color:var(--pg-txt)}
 }
-.xp-skip{width:38px;height:38px}
+.xp-skip{width:44px;height:44px}
 .xp-skip.back{grid-area:back}
 .xp-skip.fwd{grid-area:fwd}
 .xp-skip .i{width:28px;height:28px}
@@ -448,7 +448,6 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
   font-variant-numeric:tabular-nums;letter-spacing:.01em;
 }
 .xp-times .tnum{color:var(--pg-sub)}
-html.fm-light .xp-times .tnum{color:var(--pg-sub)}
 
 /* 底部五项：倍速 / 定时 / 顺序 / 列表 / 更多 */
 .xp-bot{
@@ -480,6 +479,10 @@ html.fm-light .xp-times .tnum{color:var(--pg-sub)}
   .xp-progress{padding-top:12px}
   .xp-ctl{margin-top:12px}
   .xp-bot{margin-top:16px;padding-top:4px}
+}
+/* 极矮屏（分屏 / 小窗）：允许滚动，避免底部操作栏被裁切 */
+@media (max-height:600px){
+  #sheet.is-xmly .xp-main{overflow-y:auto;-webkit-overflow-scrolling:touch}
 }
 /* 横竖屏切换：矮屏横屏时标题区收窄限宽，避免整宽换行过长 */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
