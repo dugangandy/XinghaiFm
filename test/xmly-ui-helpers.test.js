@@ -104,6 +104,25 @@ test('pageOf：子路由判定', function () {
   assert.strictEqual(U.pageOf(['nope']), 'home');
 });
 
+test('albumEnterOf / albumKeyOf：喜马拉雅与云听专辑详情只在真正进入时播过渡', function () {
+  const U = load()._internals;
+  assert.strictEqual(U.albumKeyOf('album', ['album', '123']), '123');
+  assert.strictEqual(U.albumKeyOf('yalbum', ['yting', 'album', '456']), '456');
+  assert.strictEqual(U.albumKeyOf('album', ['album']), '');
+  assert.strictEqual(U.albumKeyOf('home', []), '');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'home', ''), true, '从列表进入');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'search', ''), true, '从搜索进入');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'album', '999'), true, '换到另一张专辑');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'home', '123'), true, '从列表再次进入同一张');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'album', '123'), false, '页内重绘不重播');
+  assert.strictEqual(U.albumEnterOf('yalbum', ['yting', 'album', '456'], 'yhome', ''), true, '云听列表进入');
+  assert.strictEqual(U.albumEnterOf('yalbum', ['yting', 'album', '456'], 'yalbum', '456'), false, '云听页内重绘不重播');
+  assert.strictEqual(U.albumEnterOf('yalbum', ['yting', 'album', '456'], 'yalbum', '789'), true, '云听换专辑');
+  assert.strictEqual(U.albumEnterOf('album', ['album', '123'], 'yalbum', '123'), true, '喜马拉雅 / 云听互换');
+  assert.strictEqual(U.albumEnterOf('home', [], 'album', '123'), false, '非专辑页');
+  assert.strictEqual(U.albumEnterOf('album', ['album'], 'home', ''), false, '缺专辑编号');
+});
+
 test('anchorIdOf：仅接受正整数主播 UID', function () {
   const U = load()._internals;
   assert.strictEqual(U.anchorIdOf('6364041'), '6364041');

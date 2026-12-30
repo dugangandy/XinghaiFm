@@ -145,7 +145,7 @@
     multi: null,
     anchor: null,
     dls: null,
-    lastPage: '', login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false, gt: null, gtReady: false, gtLoading: false },
+    lastPage: '', lastAlbumKey: '', albumEnterKey: '', albumEnterAt: 0, albumEnterPending: false, login: { modal: null, captcha: null, captchaId: '', cooldownUntil: 0, expiresAt: 0, challengeId: '', ticker: 0, busy: false, gt: null, gtReady: false, gtLoading: false },
     subscribed: {},
     ytEnabled: false, ytStatusLoaded: false, ytStatusLoading: false,
     ytFeatured: null, ytFeaturedErr: '', ytFeaturedLoading: false,
@@ -179,6 +179,7 @@
     S.searchKind = 'all'; S.searchPage = 1; S.searchHasMore = false; S.searchSeq++; S.hotSeq++;
     S.hot = null; S.hotErr = ''; S.hotLoading = false;
     S.album = null; S.albumYt = false; S.albumTracks = []; S.albumErr = ''; S.albumLoading = false; S.albumInfoLoading = false; S.albumTrackErr = ''; S.related = null; S.relatedErr = ''; S.progressShown = false;
+    S.albumEnterKey = ''; S.albumEnterAt = 0; S.albumEnterPending = false;
     S.albumTab = 'list'; S.albumComments = null; S.albumCommentsErr = ''; S.albumCommentsLoading = false; S.albumCommentsHasMore = false;
     S.albumCommentsPage = 1; S.albumCommentsTotal = 0; S.albumCommentsAvg = 0; S.albumCommentsScoreSum = 0; S.albumCommentsScoreCount = 0; S.albumCommentsSeq++;
     S.anchorFollowed = null; S.anchorSelf = false; S.albumFollowBusy = false;
@@ -2710,10 +2711,13 @@
     }, function (e) { toast(errMsg(e), 'warn'); });
   }
 
-  /* ── 专辑详情 ── */
-  function viewAlbum(sub, id) {
-    const a = S.album;
-    const yt = !!S.albumYt;
+  /* ── 专辑详情 ──
+     ytPage 由路由传入（album=false / yalbum=true），不依赖上一张专辑残留的 S.albumYt；
+     只展示当前 id + 来源对应的 S.album，换专辑时先出加载态，避免详情页短暂闪出上一张专辑。 */
+  function viewAlbum(sub, id, ytPage) {
+    const yt = typeof ytPage === 'boolean' ? ytPage : !!S.albumYt;
+    const sameAlbum = !!S.album && String(S.albumId || '') === String(id) && !!S.albumYt === yt;
+    const a = sameAlbum ? S.album : null;
     if (yt && S.ytStatusLoaded && !S.ytEnabled) {
       return subHead('云听专辑', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '云听内容已关闭',
         '管理员可在「设置 → 有声书来源」中开启云听；本地有声书与喜马拉雅不受影响。',
@@ -3694,6 +3698,21 @@
     if (p === 'downloads') return 'downloads';
     return 'home';
   }
+  /* 专辑详情页进入过渡的判定（喜马拉雅 album / 云听 yalbum）：
+     从别的页面或另一张专辑进入才算「进入」，数据回来后的重绘与页内换签不算。 */
+  const ALBUM_ENTER_MS = 340;   /* 与 css/xmly.css 里 .xa-enter-album 的 0.34s 动画时长一致；过渡中重绘按已过时间续播 */
+  function isAlbumPage(page) { return page === 'album' || page === 'yalbum'; }
+  function albumKeyOf(page, sub) {
+    sub = sub || [];
+    if (page === 'album') return sub[1] ? String(sub[1]) : '';
+    if (page === 'yalbum') return sub[2] ? String(sub[2]) : '';
+    return '';
+  }
+  function albumEnterOf(page, sub, lastPage, lastAlbumKey) {
+    if (!isAlbumPage(page)) return false;
+    const key = albumKeyOf(page, sub);
+    return !!key && (lastPage !== page || String(lastAlbumKey || '') !== key);
+  }
   function showTabbar() {
     if (!location.hash || location.hash.indexOf('#/audiobook/online') !== 0) return false;
     let seg = [];
@@ -4339,6 +4358,8 @@
   function view(sub) {
     sub = sub || [];
     const page = pageOf(sub);
+    const albumKey = albumKeyOf(page, sub);
+    const enterAlbum = albumEnterOf(page, sub, S.lastPage, S.lastAlbumKey);
     if (page !== 'album' && S.multi) S.multi = null;
     if (page !== 'rank') { rankSeq++; S.rankLoading = false; }
     const h = String(location.hash || '');
@@ -4413,14 +4434,14 @@
         const aid = sub[2] ? String(sub[2]) : '';
         if (!aid) { html = subHead('云听专辑', '', { backAct: 'yt-back' }) + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
         else {
-          html = viewAlbum(sub, aid);
+          html = viewAlbum(sub, aid, true);
           syncYtStatusForView();
           if (S.ytStatusLoaded && S.ytEnabled) ensureAlbum(aid, true);
         }
       } else if (page === 'album') {
         const aid = sub[1] ? String(sub[1]) : '';
         if (!aid) { html = subHead('专辑详情') + emptyHtml('headphones', '缺少专辑编号', '返回频道重新进入。'); }
-        else { html = viewAlbum(sub, aid); ensureAlbum(aid); }
+        else { html = viewAlbum(sub, aid, false); ensureAlbum(aid); }
       } else if (page === 'anchor') {
         const auid = anchorIdOf(sub[1]);
         if (!auid) { html = subHead('主播') + emptyHtml('users', '缺少主播编号', '返回上一页重新进入。'); }
@@ -4451,7 +4472,31 @@
         '<button type="button" class="xa-btn pri sm" data-xa="retry-home">重试</button>');
     }
     wrap.innerHTML = html;
+    const hasAlbum = isAlbumPage(page) && html.indexOf('class="xa-album') >= 0;
+    const enterKey = isAlbumPage(page) && albumKey ? page + ':' + albumKey : '';
+    const enterAge = enterKey && S.albumEnterKey === enterKey && S.albumEnterAt ? (Date.now() - S.albumEnterAt) : -1;
+    if (enterAlbum) {
+      S.albumEnterKey = enterKey;
+      S.albumEnterAt = Date.now();
+      S.albumEnterPending = true;
+    }
+    const continuing = !enterAlbum && enterAge >= 0 && enterAge < ALBUM_ENTER_MS;
+    if (enterAlbum || continuing) {
+      wrap.classList.add('xa-enter-album');
+      wrap.style.animation = 'none';   /* 接管全局 .view > * 的 viewIn，避免两层入场动画叠加 */
+      if (continuing && enterAge > 0) wrap.style.setProperty('--xa-enter-delay', '-' + enterAge + 'ms');
+      S.albumEnterPending = !hasAlbum;
+    } else if (isAlbumPage(page) && albumKey && S.albumEnterPending && hasAlbum) {
+      wrap.classList.add('xa-enter-content');
+      S.albumEnterPending = false;
+    }
+    if (!isAlbumPage(page) || !albumKey) {
+      S.albumEnterKey = '';
+      S.albumEnterAt = 0;
+      S.albumEnterPending = false;
+    }
     S.lastPage = page;
+    S.lastAlbumKey = albumKey;
     bind(wrap, sub);
     setTimeout(syncPlaying, 0);
     return wrap;
@@ -4534,6 +4579,7 @@
       likesFiltered: likesFiltered, likesRowHtml: likesRowHtml, likesListHtml: likesListHtml, refreshLikes: refreshLikes,
       openPopMenu: openPopMenu, openTrackPopMenu: openTrackPopMenu,
       pageOf: pageOf, startGeetest: startGeetest, homeTabsHtml: homeTabsHtml,
+      albumKeyOf: albumKeyOf, albumEnterOf: albumEnterOf, isAlbumPage: isAlbumPage,
       anchorIdOf: anchorIdOf, anchorShortAlbum: anchorShortAlbum, newAnchorState: newAnchorState,
       anchorListKeys: anchorListKeys, anchorFollowBtnHtml: anchorFollowBtnHtml,
       anchorTabsHtml: anchorTabsHtml, anchorAlbumRowHtml: anchorAlbumRowHtml,

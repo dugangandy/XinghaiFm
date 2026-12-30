@@ -998,3 +998,22 @@ html.fm-light .yt-series-meta b{color:#15171d}
 .yt-alb-s{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-top:2px;font-size:12px;line-height:17px;color:var(--xa-dim);word-break:break-word}
 .yt-alb-m{margin-top:4px;font-size:11px;line-height:16px;color:var(--xa-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .yt-alb.is-vip .yt-alb-cov{opacity:.82}
+
+/* ── 专辑详情进入过渡（喜马拉雅 / 云听共用）──
+   列表 → 专辑详情：桌面淡入 + 轻微上移/缩小，手机从右侧滑入；只动 opacity / transform。
+   动画只打在 .xa-view 的直接子节点上，不 transform .xa-view 本身，避免改变内部 fixed 底栏的包含块。 */
+@keyframes xaAlbumIn{from{opacity:0;transform:translate3d(0,12px,0) scale(.992)}to{opacity:1;transform:none}}
+@keyframes xaAlbumInMobile{from{opacity:0;transform:translate3d(22px,0,0)}to{opacity:1;transform:none}}
+@keyframes xaAlbumContentIn{from{opacity:0;transform:translate3d(0,8px,0)}to{opacity:1;transform:none}}
+@keyframes xaAlbumBarIn{from{opacity:0}to{opacity:1}}
+.xa-view.xa-enter-album > :not(.xa-actbar):not(.xa-drawer-mask){animation:xaAlbumIn .34s cubic-bezier(.22,.9,.24,1) backwards;animation-delay:var(--xa-enter-delay,0ms)}
+.xa-view.xa-enter-album > .xa-actbar{animation:xaAlbumBarIn .24s ease backwards;animation-delay:var(--xa-enter-delay,0ms)}
+.xa-view.xa-enter-content > .xa-album{animation:xaAlbumContentIn .28s cubic-bezier(.22,.9,.24,1) backwards}
+@media (max-width:760px){
+  .xa-view.xa-enter-album > :not(.xa-actbar):not(.xa-drawer-mask){animation-name:xaAlbumInMobile}
+}
+@media (prefers-reduced-motion:reduce){
+  .xa-view.xa-enter-album > :not(.xa-actbar):not(.xa-drawer-mask),
+  .xa-view.xa-enter-album > .xa-actbar,
+  .xa-view.xa-enter-content > .xa-album{animation:none}
+}
