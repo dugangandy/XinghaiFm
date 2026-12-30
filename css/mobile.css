@@ -966,12 +966,10 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   body.catalog-route #view .ab-search-box{height:40px}
   body.catalog-route #view .ab-search-cancel{height:40px}
 
-  /* 有声书频道：无页头分类区块（每块 2 行 6 张 + 查看全部） */
+  /* 有声书频道：页面区块间距与 3 列网格（分类标签页自带布局，见 .ab-local-page） */
   body.catalog-route #view .ab-page{gap:26px;padding:2px 0 4px}
   body.catalog-route #view .ab-sec-head{margin-bottom:12px;gap:10px}
   body.catalog-route #view .ab-sec-title{font-size:16px}
-  body.catalog-route #view .ab-sec-more{height:26px;padding:0 1px 0 6px;font-size:11.5px}
-  body.catalog-route #view .ab-sec-more .i{width:12px;height:12px}
   body.catalog-route #view .ab-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 12px}
   body.catalog-route #view .ab-grid .card{border-radius:10px}
   body.catalog-route #view .ab-grid .card-cover{border-radius:10px}
@@ -979,6 +977,26 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   body.catalog-route #view .ab-grid .card-title{font-size:12.5px;line-height:1.36;min-height:2.72em}
   body.catalog-route #view .ab-grid .card-play{width:36px;height:36px}
   body.catalog-route #view .ab-grid .card-play .i{width:15px;height:15px}
+
+  /* 本地有声书：分类标签横向滚动 / 紧凑继续收听卡片 */
+  body.catalog-route #view .ab-page.ab-local-page{gap:0;padding-top:0}
+  body.catalog-route #view .ab-tabs{gap:8px;margin:0 -12px;padding:2px 12px 4px}
+  body.catalog-route #view .ab-tab{height:36px;padding:0 14px;font-size:14px}
+  body.catalog-route #view .ab-continue{margin-top:12px;padding:12px;gap:12px}
+  body.catalog-route #view .ab-continue:hover{transform:none}
+  body.catalog-route #view .ab-cont-cov{width:62px;height:62px;border-radius:10px}
+  body.catalog-route #view .ab-cont-cov .card-char{font-size:26px}
+  body.catalog-route #view .ab-cont-cov .card-char.word{font-size:20px}
+  body.catalog-route #view .ab-cont-k{font-size:10.5px;line-height:15px}
+  body.catalog-route #view .ab-cont-t{font-size:15px;line-height:22px;margin-top:2px}
+  body.catalog-route #view .ab-cont-e{font-size:12.5px;line-height:18px;margin-top:2px}
+  body.catalog-route #view .ab-cont-p{gap:8px;margin-top:8px;max-width:none}
+  body.catalog-route #view .ab-cont-time{font-size:11px}
+  body.catalog-route #view .ab-cont-btn{width:40px;height:40px;padding:0;border-radius:50%;gap:0}
+  body.catalog-route #view .ab-cont-btn .i{width:15px;height:15px;margin-left:1px}
+  body.catalog-route #view .ab-cont-btn em{display:none}
+  body.catalog-route #view .ab-grid-wrap{margin-top:16px}
+  body.catalog-route #view [data-ab-cont]:empty + .ab-grid-wrap{margin-top:14px}
 
   /* 有声书分类全部页：头部交给壳层顶栏（返回 + 居中分类名），行=66px 封面 + 标题 + 胶囊 + 集数/时长 */
   body.abcat-route .topbar{position:relative}
@@ -1045,9 +1063,14 @@ html.fm-light .sheet .q-item.on{color:var(--txt)}
   }
 }
 
-/* 触屏：有声书卡片上浮、分类全部页行背景、查看全部变色都只在鼠标 hover 上成立，触屏取消 */
+/* 触屏：有声书卡片上浮、分类全部页行背景都只在鼠标 hover 上成立，触屏取消 */
 @media (hover:none){
   body.catalog-route #view .ab-grid .card:hover{transform:none}
   body.catalog-route #view .abcat-row:hover{background:transparent}
-  body.catalog-route #view .ab-sec-more:hover{color:var(--cat-dim)}
+}
+
+/* 320px 级窄屏：继续收听卡片的信息区很窄，进度条和时间改上下两行，避免顶到右侧按钮 */
+@media (max-width:359px){
+  body.catalog-route #view .ab-cont-p{flex-direction:column;align-items:stretch;gap:5px}
+  body.catalog-route #view .ab-cont-bar{flex:none;width:100%}
 }

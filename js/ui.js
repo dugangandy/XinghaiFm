@@ -1,10 +1,10 @@
 /* ── ui.js · 界面渲染与交互 ───────────────────────────── */
 (function (FM) {
   'use strict';
-  const U = FM.util, L = FM.lib, P = FM.player;
+  const U = FM.util, L = FM.lib, P = FM.player, ABV = FM.audiobookView;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '', abSearchOpen: false };
+  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '', abSearchOpen: false, abTab: '' };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -34,6 +34,7 @@
   let searchTail = null;      // 搜索结果当前标签下、还没画出来的条目（滚动加载用）
   let localSearchTimer = 0;   // 本地音乐搜索输入防抖
   let abSearchTimer = 0;      // 本地有声书搜索输入防抖
+  let abContLiveAt = 0;       // 本地有声书「继续收听」进度条实时刷新节流
   let searchTotal = 0;        // 当前标签的命中总数（副标题「当前显示 x / y」用）
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
   let statsViewTeardown = null;   // 统计页的实时订阅与定时器，换页时必须显式清掉
@@ -9192,22 +9193,179 @@
     '</div>' +
     '<div data-ab-results>' + abResultsInnerHtml(k) + '</div>';
   }
+  /* ── 本地有声书浏览态：顶部分类标签 + 分类继续收听 + 该分类专辑（分批） ── */
+  function abGroups(info) {
+    return ABV ? ABV.groups(info && info.secs) : [];
+  }
+  function abActiveGroup(groups) {
+    const g = ABV ? ABV.pickGroup(groups, state.abTab) : null;
+    if (g) state.abTab = g.id;
+    return g;
+  }
+  /* 分类下最近在听的专辑：与专辑详情页「继续播放」同一判定（ABV.resumeEntry） */
+  function abContinueOf(albums) {
+    if (!ABV) return null;
+    return ABV.pickContinue(albums, function (id) { return L.albumTracks(id); }, L.progressForLib());
+  }
+  function abCardOpts(B) { return { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' }; }
+  function abCardsHtml(list, B) {
+    const opts = abCardOpts(B);
+    return (list || []).map(function (a) { return albumCard(a, opts); }).join('');
+  }
+  function abContinueView(it, live) {
+    const a = it.a, t = it.t, p = it.p || {};
+    const here = !!(P.current && P.current.albumId === a.id && P.media && P.media.src);
+    const playing = here && P.playing;
+    const dur = live && live.dur > 0 ? live.dur : (Number(p.d) || 0);
+    const pos = live ? Math.max(0, Number(live.pos) || 0) : (Number(p.p) || 0);
+    const pct = dur > 0 ? Math.max(0, Math.min(100, Math.round(pos * 100 / dur))) : 0;
+    const prog = dur > 0 ? '已听 ' + fmtT(pos) + ' / ' + fmtT(dur) : (pos > 0 ? '已听 ' + fmtT(pos) : '');
+    const label = playing ? '暂停播放' : '继续播放';
+    const aria = label + '：' + (a.title || '') + (t.title ? '，' + t.title : '') + (prog ? '，' + prog : '');
+    return { playing: playing, label: label, aria: aria, pct: pct, prog: prog, hasProg: dur > 0 || pos > 0 };
+  }
+  function abContinueHtml(it) {
+    const a = it.a, t = it.t;
+    const v = abContinueView(it, null);
+    const initial = initialOf(a);
+    const art = a.cover
+      ? '<img class="cover-img" loading="lazy" decoding="async" src="' + esc(a.cover) + '" alt="">'
+      : '<span class="rings"><i></i><i></i><i></i></span><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span>';
+    return '<button type="button" class="ab-continue" data-act="ab-continue" data-id="' + esc(a.id) + '" data-tid="' + esc(t.id) + '" aria-label="' + esc(v.aria) + '">' +
+      '<span class="card-cover ab-cont-cov' + (a.cover ? ' has-photo' : '') + '" style="' + U.coverVars(a.seed) + '">' + art + '</span>' +
+      '<span class="ab-cont-in">' +
+        '<span class="ab-cont-k">' + icon('clock') + '继续收听</span>' +
+        '<span class="ab-cont-t">' + esc(a.title || '') + '</span>' +
+        '<span class="ab-cont-e">' + esc(t.title || '') + '</span>' +
+        (v.hasProg ? '<span class="ab-cont-p"><span class="ab-cont-bar"><i style="width:' + v.pct + '%"></i></span><span class="ab-cont-time">' + esc(v.prog) + '</span></span>' : '') +
+      '</span>' +
+      '<span class="ab-cont-btn">' + icon(v.playing ? 'pause' : 'play') + '<em>' + v.label + '</em></span>' +
+    '</button>';
+  }
+  /* 同一张专辑的卡片原地刷新：只改按钮图标/文案、aria-label 与进度，不替换外层按钮（保留键盘焦点） */
+  function abContinuePatch(btn, it) {
+    const v = abContinueView(it, null);
+    btn.setAttribute('aria-label', v.aria);
+    const act = btn.querySelector('.ab-cont-btn');
+    if (act) act.innerHTML = icon(v.playing ? 'pause' : 'play') + '<em>' + v.label + '</em>';
+    const row = btn.querySelector('.ab-cont-p');
+    if (row && v.hasProg) {
+      const bar = row.querySelector('.ab-cont-bar i');
+      const time = row.querySelector('.ab-cont-time');
+      if (bar) bar.style.width = v.pct + '%';
+      if (time) time.textContent = v.prog;
+      return true;
+    }
+    return !row && !v.hasProg;   /* 结构没变（一直无进度行）才原地刷；否则重建整卡 */
+  }
+  function abContinueInner(sel, B) {
+    if (!sel || !sel.albums || !B || B.foreign) return '';   /* 只读浏览别的库不借用当前库的播放进度 */
+    const it = abContinueOf(sel.albums);
+    return it ? abContinueHtml(it) : '';
+  }
+  function abTabsHtml(groups, sel) {
+    return '<div class="ab-tabs" role="tablist" aria-label="有声书分类">' +
+      groups.map(function (g) {
+        const on = !!sel && g.id === sel.id;
+        return '<button type="button" class="ab-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" tabindex="' + (on ? '0' : '-1') + '" data-act="ab-tab" data-id="' + esc(g.id) + '">' + esc(g.label) + '</button>';
+      }).join('') +
+    '</div>';
+  }
+  function abGridPartHtml(sel, B) {
+    const pg = ABV.batch(sel.albums, 0, GRID_BATCH);
+    return '<div class="ab-grid">' + abCardsHtml(pg.items, B) + '</div>' +
+      (pg.rest > 0 ? '<div class="grid-more" data-ab-more><button type="button" class="btn" data-act="ab-more">加载更多（还有 ' + pg.rest + ' 个）</button></div>' : '');
+  }
   function abBodyHtml(info, B) {
     const cols = homeCols(0);
     homeColsNow = cols;
-    const preview = cols * 2;
-    const cardOpts = { hideLib: true, hideFav: true, browseLib: B.foreign ? B.libId : '' };
-    return '<div class="ab-page" style="--ab-cols:' + cols + '">' +
-      info.secs.map(function (sec) {
-        return '<section class="ab-sec" data-sec="' + esc(sec.id) + '">' +
-          '<header class="ab-sec-head">' +
-            '<h2 class="ab-sec-title">' + esc(sec.name) + '</h2>' +
-            '<button type="button" class="ab-sec-more" data-act="ab-sec-more" data-id="' + esc(sec.id) + '" aria-label="查看' + esc(sec.name) + '全部专辑">查看全部' + icon('chevron') + '</button>' +
-          '</header>' +
-          '<div class="ab-grid">' + sec.albums.slice(0, preview).map(function (a) { return albumCard(a, cardOpts); }).join('') + '</div>' +
-        '</section>';
-      }).join('') +
+    const groups = abGroups(info);
+    const sel = abActiveGroup(groups);
+    if (!groups.length || !sel) {
+      return '<div class="empty"><div class="empty-art">' + icon('headphones') + '</div>' +
+        '<h3>这里还没有有声书</h3><p>把有声书专辑放进资源库后重新扫描，就会出现在这里。</p></div>';
+    }
+    return '<div class="ab-page ab-local-page" style="--ab-cols:' + cols + '">' +
+      abTabsHtml(groups, sel) +
+      '<div data-ab-cont>' + abContinueInner(sel, B) + '</div>' +
+      '<div class="ab-grid-wrap">' + abGridPartHtml(sel, B) + '</div>' +
     '</div>';
+  }
+  /* 切分类只改选中态 / 继续收听 / 网格；标签行 DOM 不重建，横向滚动位置和焦点都保留 */
+  function abTabSwitch(id) {
+    state.abTab = id;
+    const k = audiobookInfo();
+    const sel = abActiveGroup(abGroups(k.info));
+    const page = refs.view && refs.view.querySelector('.ab-local-page');
+    if (!sel || !page) { paintAbSearch(); return; }
+    U.$$('.ab-tab', page).forEach(function (btn) {
+      const on = btn.dataset.id === sel.id;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.tabIndex = on ? 0 : -1;
+    });
+    const ch = page.querySelector('[data-ab-cont]');
+    if (ch) ch.innerHTML = abContinueInner(sel, k.B);
+    const gw = page.querySelector('.ab-grid-wrap');
+    if (gw) {
+      gw.innerHTML = abGridPartHtml(sel, k.B);
+      observeCards(gw, true);
+      applyPlayingState(gw);
+    }
+    if (refs.view) refs.view.scrollTop = 0;
+  }
+  /* 大分类「加载更多」：续取下一批卡片追加到现有网格，不重建已画好的 */
+  function appendAbMore() {
+    const wrap = refs.view && refs.view.querySelector('.ab-grid-wrap');
+    const host = wrap && wrap.querySelector('.ab-grid');
+    if (!host) return;
+    const k = audiobookInfo();
+    const sel = abActiveGroup(abGroups(k.info));
+    if (!sel) return;
+    const pg = ABV.batch(sel.albums, host.children.length, GRID_BATCH);
+    if (!pg.items.length) return;
+    host.insertAdjacentHTML('beforeend', abCardsHtml(pg.items, k.B));
+    const more = wrap.querySelector('[data-ab-more]');
+    if (more) {
+      const btn = more.querySelector('button');
+      if (pg.rest > 0 && btn) btn.textContent = '加载更多（还有 ' + pg.rest + ' 个）';
+      else more.remove();
+    }
+    observeCards(host, true);
+    applyPlayingState(host);
+  }
+  /* 播放中每秒刷新进度：只有卡片正好对应当前播放的那一集，才用播放器的实时时间 */
+  function abContinueLivePaint(host) {
+    const btn = host && host.querySelector('.ab-continue');
+    if (!btn || !P.current || !P.media || !P.media.src) return;
+    if (btn.dataset.tid !== String(P.current.id)) return;
+    const row = btn.querySelector('.ab-cont-p');
+    if (!row) return;
+    const dur = Number(P.media.duration) > 0 ? Number(P.media.duration) : 0;
+    const pos = Math.max(0, Number(P.media.currentTime) || 0);
+    if (dur <= 0) return;
+    const pct = Math.max(0, Math.min(100, Math.round(pos * 100 / dur)));
+    const bar = row.querySelector('.ab-cont-bar i');
+    const time = row.querySelector('.ab-cont-time');
+    if (bar) bar.style.width = pct + '%';
+    if (time) time.textContent = '已听 ' + fmtT(pos) + ' / ' + fmtT(dur);
+  }
+  /* 播放状态 / 换集 / 进度刷新：只刷新继续收听卡片，不重绘整页；同一专辑走原地更新 */
+  function paintAbContinue(live) {
+    if (state.view !== 'audiobook' || state.q || state.abSearchOpen) return;
+    const host = refs.view && refs.view.querySelector('[data-ab-cont]');
+    if (!host) return;
+    if (live) { abContinueLivePaint(host); return; }
+    const k = audiobookInfo();
+    const sel = abActiveGroup(abGroups(k.info));
+    const it = sel && k.B && !k.B.foreign ? abContinueOf(sel.albums) : null;
+    if (!it) { if (host.firstChild) host.innerHTML = ''; return; }
+    const cur = host.querySelector('.ab-continue');
+    if (cur && cur.dataset.id === String(it.a.id)) {
+      if (abContinuePatch(cur, it)) { abContinueLivePaint(host); return; }
+    }
+    host.innerHTML = abContinueHtml(it);
+    abContinueLivePaint(host);
   }
   function abSearchResultsHtml(B) {
     const q = String(state.abQ || '').trim();
@@ -11538,19 +11696,16 @@
   }
 
   /* ── 列表工具 ── */
+  /* 专辑里最近一次没听完的那集及其进度记录；没有就返回 null。
+     all 可传入已取好的 progressForLib()，避免按专辑反复重建同一张进度表。 */
+  function resumeEntryOf(albumId, all) {
+    return ABV ? ABV.resumeEntry(L.albumTracks(albumId), all || L.progressForLib()) : null;
+  }
+
   /* 专辑的续播点：这张专辑里最近一次没听完的那集；没有就从头开始 */
   function resumeTrackOf(albumId) {
-    const all = L.progressForLib();
-    let best = null, bestAt = 0;
-    L.albumTracks(albumId).forEach(function (t) {
-      const p = all[t.id];
-      if (!p || p.done) return;
-      if (!p.p || p.p < 10) return;
-      if (p.d && p.p >= p.d - 12) return;
-      const at = p.t || 0;
-      if (at > bestAt) { bestAt = at; best = t; }
-    });
-    return best;
+    const e = resumeEntryOf(albumId);
+    return e ? e.t : null;
   }
 
   function playAlbumResume(albumId) {
@@ -12434,6 +12589,22 @@
         if (e.key === 'Enter') { e.preventDefault(); submitAbSearch(); }
         return;
       }
+      const abTab = e.target.closest && e.target.closest('.ab-tab');
+      if (abTab) {
+        const tabs = U.$$('.ab-tab', abTab.closest('.ab-tabs') || refs.view);
+        const i = tabs.indexOf(abTab);
+        let n = -1;
+        if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') n = 0;
+        else if (e.key === 'End') n = tabs.length - 1;
+        if (n >= 0 && tabs[n] && tabs[n] !== abTab) {
+          e.preventDefault();
+          tabs[n].focus();
+          tabs[n].click();
+        }
+        return;
+      }
       if (e.target.id === 'pageJump' && e.key === 'Enter') {
         e.preventDefault();
         const btn = refs.view.querySelector('[data-act="page-jump"]');
@@ -12627,9 +12798,19 @@
           if (id === '__video') openLibRoute(actEl.dataset.lib, '#/video');
           else if (id) openLibRoute(actEl.dataset.lib, '#/cat/' + id + '/audio');
           break;
-        case 'ab-sec-more':
-          if (id) go('#/audiobook/cat/' + encodeURIComponent(id));
+        case 'ab-tab':
+          abTabSwitch(id);
           break;
+        case 'ab-more':
+          appendAbMore();
+          break;
+        case 'ab-continue': {
+          const a = L.album(id);
+          if (!a) break;
+          if (P.current && P.current.albumId === id && P.media && P.media.src) P.toggle();
+          else playAlbumResume(id);
+          break;
+        }
         case 'ab-search-clear': clearAbSearch(); break;
         case 'ab-search-cancel': closeAbSearch(); break;
         case 'home-retry': {
@@ -15750,6 +15931,7 @@
       if (RP) RP.syncTrack(t);
       syncAlbumPlayBtn();
       syncLocateFab();
+      paintAbContinue();
       /* 用户主动点开视频集才展开播放页；启动恢复上次进度不弹。
          视频直接看画面：不自动弹选集列表，若之前开着（从音频队列过来）则关掉。 */
       if (t.kind === 'video' && !(opt && opt.restored)) {
@@ -15759,10 +15941,12 @@
       }
     });
     P.on('kind', applyKind);
-    P.on('state', function (playing) { paintState(playing); syncAlbumPlayBtn(); syncLocateFab(); onlineSyncHeartUI(); });
+    P.on('state', function (playing) { paintState(playing); syncAlbumPlayBtn(); syncLocateFab(); onlineSyncHeartUI(); paintAbContinue(); });
     P.on('time', paintTime);
     P.on('time', function () {
       if (refs.sheet && refs.sheet.classList.contains('is-music')) mpPaintLyric(P.media ? P.media.currentTime : 0);
+      const nowT = Date.now();
+      if (nowT - abContLiveAt >= 1000) { abContLiveAt = nowT; paintAbContinue(true); }
     });
     P.on('rate', paintRate);
     P.on('volume', paintVolume);
