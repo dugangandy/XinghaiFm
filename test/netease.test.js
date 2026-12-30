@@ -1066,3 +1066,172 @@ test('playlist：返回分享/评论/收藏数与更新时间、创建者，不�
   assert.equal(pl.pic, 'https://p/c.jpg');
   assert.equal(pl.tracks[0].pic, 'https://p/a.jpg');
 });
+
+test('playlistSquare：未登录只降级宝藏区，其他区块正常且缓存命中', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const calls = [];
+  const fetchImpl = async function (url) {
+    calls.push(url);
+    if (url.indexOf('/weapi/playlist/hottags') >= 0) {
+      return res({ tags: [{ name: '华语' }, { name: '流行' }, { name: '摇滚' }] });
+    }
+    if (url.indexOf('/eapi/personalized/playlist') >= 0) {
+      return res({ code: 200, result: [
+        { id: 21, name: '达人歌单', picUrl: 'http://p/p.jpg', playCount: 5, trackCount: 6 }
+      ] });
+    }
+    if (url.indexOf('/weapi/playlist/list') >= 0) {
+      return res({ code: 200, total: 100, more: true, playlists: [
+        { id: 31, name: '官方/热门', coverImgUrl: 'http://p/c.jpg', playCount: 9, trackCount: 12, creator: { nickname: '云音乐' } }
+      ] });
+    }
+    if (url.indexOf('/weapi/v1/discovery/recommend/resource') >= 0) {
+      return res({ code: 200, recommend: [{ id: 99, name: '不应请求' }] });
+    }
+    return res({ code: 500 });
+  };
+  const t0 = 1000000;
+  const a = await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(a.treasure.loggedIn, false);
+  assert.deepEqual(a.treasure.items, []);
+  assert.deepEqual(a.hotTags, ['华语', '流行', '摇滚']);
+  assert.equal(a.expert[0].id, '21');
+  assert.equal(a.discover[0].pic, 'https://p/c.jpg');
+  assert.equal(a.discover[0].creator, '云音乐');
+  assert.equal(a.guess.length, 1);
+  assert.deepEqual(a.failed, []);
+  assert.equal(calls.filter(function (u) { return u.indexOf('/v1/discovery/recommend/resource') >= 0; }).length, 0, '未登录不打宝藏接口');
+
+  const before = calls.length;
+  const b = await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return t0 + 4 * 60 * 1000; } });
+  assert.equal(calls.length, before, '5 分钟内命中缓存');
+  assert.equal(b, a);
+});
+
+test('playlistSquare：推荐资源 301 只坏宝藏区，部分失败不写缓存', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  N._internals.writeAuth(store, { cookies: { MUSIC_U: 'token' }, nickname: '小明', updatedAt: 1 });
+  let calls = 0;
+  let hotTagsFail = true;
+  const fetchImpl = async function (url) {
+    calls++;
+    if (url.indexOf('/weapi/v1/discovery/recommend/resource') >= 0) return res({ code: 301 });
+    if (url.indexOf('/weapi/playlist/hottags') >= 0) return hotTagsFail ? res({ code: 500 }) : res({ tags: [{ name: '华语' }] });
+    if (url.indexOf('/eapi/personalized/playlist') >= 0) {
+      return res({ code: 200, result: [{ id: 21, name: '达人歌单', picUrl: 'http://p/p.jpg' }] });
+    }
+    if (url.indexOf('/weapi/playlist/list') >= 0) {
+      return res({ code: 200, total: 10, more: false, playlists: [
+        { id: 31, name: '热歌', coverImgUrl: 'http://p/c.jpg', creator: { nickname: '云音乐' } }
+      ] });
+    }
+    return res({ code: 500 });
+  };
+  const t0 = 2000000;
+  const a = await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(a.treasure.loggedIn, false);
+  assert.match(a.treasure.error, /登录已失效/);
+  assert.ok(a.failed.indexOf('treasure') >= 0);
+  assert.ok(a.failed.indexOf('hotTags') >= 0);
+  assert.equal(a.expert.length, 1);
+  assert.equal(a.discover.length, 1);
+  const firstCalls = calls;
+  await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return t0 + 1000; } });
+  assert.ok(calls > firstCalls, '有失败区块时不缓存');
+
+  hotTagsFail = false;
+  const b = await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return t0 + 2000; } });
+  assert.deepEqual(b.failed, ['treasure']);
+  assert.deepEqual(b.hotTags, ['华语']);
+});
+
+test('squareCategory：普通分类走 playlist/list，精品走 highquality，均做缓存与归一化', async () => {
+  N._internals.clearCaches();
+  const store = memStore();
+  const calls = [];
+  const fetchImpl = async function (url) {
+    calls.push(url);
+    if (url.indexOf('/weapi/playlist/highquality/list') >= 0) {
+      return res({ code: 200, total: 40, playlists: [
+        { id: 41, name: '精品歌单', coverImgUrl: 'http://p/h.jpg', playCount: 8, creator: { nickname: '达人' } }
+      ] });
+    }
+    if (url.indexOf('/weapi/playlist/list') >= 0) {
+      return res({ code: 200, total: 200, more: true, playlists: [
+        { id: 51, name: '华语歌单', coverImgUrl: 'http://p/c.jpg', playCount: 7, trackCount: 9, creator: { nickname: '用户' } }
+      ] });
+    }
+    return res({ code: 500 });
+  };
+  const t0 = 3000000;
+  const list = await N.squareCategory(store, { cat: '华语', kind: 'list', limit: 30, offset: 0 }, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(list.items[0].id, '51');
+  assert.equal(list.items[0].pic, 'https://p/c.jpg');
+  assert.equal(list.items[0].creator, '用户');
+  assert.equal(list.more, true);
+  assert.match(calls[0], /\/weapi\/playlist\/list/);
+
+  const hq = await N.squareCategory(store, { cat: '全部', kind: 'highquality', limit: 30 }, { fetchImpl: fetchImpl, now: function () { return t0; } });
+  assert.equal(hq.items[0].id, '41');
+  assert.equal(hq.items[0].pic, 'https://p/h.jpg');
+  assert.equal(hq.more, false);
+  assert.match(calls[1], /\/weapi\/playlist\/highquality\/list/);
+
+  const before = calls.length;
+  const again = await N.squareCategory(store, { cat: '华语', kind: 'list', limit: 30, offset: 0 }, { fetchImpl: fetchImpl, now: function () { return t0 + 4 * 60 * 1000; } });
+  assert.equal(calls.length, before, '分类接口 5 分钟内缓存');
+  assert.equal(again, list);
+});
+
+
+test('热门歌单缓存：803 换号与登录失效（status 过期）都清掉宝藏/分类缓存', async () => {
+  N._internals.clearCaches();
+  const tagOk = function (url) {
+    if (url.indexOf('/weapi/playlist/hottags') >= 0) return res({ tags: [{ name: '华语' }] });
+    if (url.indexOf('/eapi/personalized/playlist') >= 0) return res({ code: 200, result: [{ id: 21, name: '达人歌单' }] });
+    if (url.indexOf('/weapi/playlist/list') >= 0) return res({ code: 200, total: 5, more: false, playlists: [{ id: 31, name: '歌单' }] });
+    if (url.indexOf('/weapi/v1/discovery/recommend/resource') >= 0) return res({ code: 200, recommend: [{ id: 61, name: '宝藏' }] });
+    return res({ code: 500 });
+  };
+  /* 1) 扫码换号 803：已有旧账号缓存必须清空 */
+  let authFetches = 0;
+  const store = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'old' }, nickname: '旧号', updatedAt: 1 }) });
+  let inQr = false;
+  const fetchImpl = async function (url) {
+    if (inQr && url.indexOf('/unikey') >= 0) return res({ code: 200, unikey: 'k-1' });
+    if (inQr && url.indexOf('/client/login') >= 0) return res({ code: 803, message: '登录成功' }, ['MUSIC_U=new; Path=/']);
+    if (inQr && url.indexOf('nuser/account/get') >= 0) {
+      authFetches++;
+      return res({ code: 200, account: { id: 2, vipType: 0 }, profile: { nickname: '新号', avatarUrl: '', userId: 2 } });
+    }
+    return tagOk(url);
+  };
+  const a = await N.playlistSquare(store, { fetchImpl: fetchImpl, now: function () { return 1000; } });
+  assert.equal(a.treasure.items[0].id, '61');
+  await N.squareCategory(store, { cat: '华语', kind: 'list', limit: 24, offset: 0 }, { fetchImpl: fetchImpl, now: function () { return 1000; } });
+  inQr = true;
+  const qr = await N.qrCreate(store, { fetchImpl: fetchImpl, now: function () { return 2000; } });
+  const r = await N.qrCheck(store, qr.key, { fetchImpl: fetchImpl, now: function () { return 2000; } });
+  assert.equal(r.code, 803);
+  assert.ok(authFetches >= 1);
+  inQr = false;
+  const calls = [];
+  const spy = async function (url) { calls.push(url); return tagOk(url); };
+  await N.squareCategory(store, { cat: '华语', kind: 'list', limit: 24, offset: 0 }, { fetchImpl: spy, now: function () { return 3000; } });
+  assert.equal(calls.length, 1, '换号后分类缓存已清');
+  assert.equal(N._internals.squareCache.value, null, '换号后总览缓存已清');
+  await N.playlistSquare(store, { fetchImpl: spy, now: function () { return 3000; } });
+  assert.ok(calls.length > 1, '换号后总览重新请求');
+
+  /* 2) 登录失效：status 返回 expired 时同样清空 */
+  const store2 = memStore({ [N.KEY_AUTH]: JSON.stringify({ cookies: { MUSIC_U: 'u1' }, nickname: '旧', avatar: '', updatedAt: 1 }) });
+  await N.squareCategory(store2, { cat: '华语', kind: 'list', limit: 24, offset: 0 }, { fetchImpl: spy, now: function () { return 4000; } });
+  const before = calls.length;
+  const st = await N.status(store2, { fetchImpl: async function () { return res({ code: 301 }); }, skipCache: true, now: function () { return 5000; } });
+  assert.equal(st.expired, true);
+  assert.equal(N._internals.squareCatCache.size, 0, '登录失效后分类缓存已清');
+  await N.squareCategory(store2, { cat: '华语', kind: 'list', limit: 24, offset: 0 }, { fetchImpl: spy, now: function () { return 6000; } });
+  assert.equal(calls.length, before + 1, '登录失效后重新请求分类');
+});

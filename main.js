@@ -1045,6 +1045,10 @@ function bindIpc() {
         case 'newsongs': data = await NETEASE.newsongs(store, { skipCache: !!P.refresh, limit: Number(P.limit) || 50 }); break;
         case 'simi': data = await NETEASE.simi(store, String(P.id || ''), Number(P.limit) || 8); break;
         case 'playlists': data = await NETEASE.playlists(store, Number(P.limit) || 30); break;
+        case 'square': data = await NETEASE.playlistSquare(store, { skipCache: !!P.refresh }); break;
+        case 'squareCategory': data = await NETEASE.squareCategory(store, {
+          cat: P.cat, kind: P.kind, limit: Number(P.limit) || 30, offset: Number(P.offset) || 0
+        }, { skipCache: !!P.refresh }); break;
         case 'search': data = await NETEASE.search(store, String(P.q || P.kw || ''), Number(P.page) || 1, Number(P.limit) || 50, { type: String(P.type || 'song') }); break;
         case 'suggest': data = await NETEASE.suggest(store, String(P.q || ''), { limit: Number(P.limit) || 6 }); break;
         case 'artistSongs': data = await NETEASE.artistSongs(store, String(P.id || ''), Number(P.limit) || 5, { skipCache: !!P.refresh }); break;

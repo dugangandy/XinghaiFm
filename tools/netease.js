@@ -96,6 +96,8 @@ const albumCache = new Map();
 const playlistCache = new Map();
 const simiCache = new Map();
 const plListCache = new Map();
+const squareCache = { at: 0, value: null };
+const squareCatCache = new Map();
 const newsongCache = new Map();
 const dailyCache = { day: '', value: null };
 const pending = new Map();
@@ -405,6 +407,20 @@ function normalizeTrack(t) {
   };
 }
 
+/* 歌单广场卡片：兼容 personalized / playlist/list / highquality 三种返回字段 */
+function normalizePlaylistItem(it) {
+  const s = it || {};
+  const creator = s.creator || {};
+  return {
+    id: String(s.id || ''),
+    name: String(s.name || ''),
+    pic: httpsUrl(s.coverImgUrl || s.picUrl || s.coverUrl || ''),
+    playCount: Number(s.playCount || s.playcount || 0),
+    trackCount: Number(s.trackCount || 0),
+    creator: String(creator.nickname || s.creatorNickname || '')
+  };
+}
+
 /* ── 账号 ── */
 function parseAccountJson(j) {
   const x = j || {};
@@ -464,6 +480,22 @@ function invalidateStatusCache() {
   statusCache.at = 0;
   statusCache.value = null;
 }
+/* 账号态相关缓存（首页 / 搜索 / 新歌 / 每日 / 心动 / 关注 / 热门歌单）：
+   扫码换号、退出、登录失效时一起清，避免把旧账号的宝藏歌单和个性化内容继续端出去 */
+function resetAccountCaches() {
+  homeCache.at = 0;
+  searchCache.clear();
+  newsongCache.clear();
+  dailyCache.day = '';
+  dailyCache.value = null;
+  resetHeart();
+  artistFollowCache.key = '';
+  artistFollowCache.at = 0;
+  artistFollowCache.value = null;
+  squareCache.at = 0;
+  squareCache.value = null;
+  squareCatCache.clear();
+}
 
 async function status(store, opts) {
   const deps = depsOf(opts);
@@ -508,6 +540,7 @@ async function status(store, opts) {
       };
     }
     invalidateStatusCache();
+    resetAccountCaches();
     writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
     return { loggedIn: false, nickname: '', avatar: '', vipType: 0, updatedAt: 0, expired: true };
   } catch (e) {
@@ -590,15 +623,7 @@ async function qrCheck(store, key, opts) {
     } catch (e) {}
     writeAuth(store, auth);
     invalidateStatusCache();
-    homeCache.at = 0;
-    searchCache.clear();
-    newsongCache.clear();
-    dailyCache.day = '';
-    dailyCache.value = null;
-    resetHeart();
-    artistFollowCache.key = '';
-    artistFollowCache.at = 0;
-    artistFollowCache.value = null;
+    resetAccountCaches();
     pending.delete(k);
     return {
       code: 803, message: '登录成功', loggedIn: true,
@@ -613,19 +638,12 @@ async function qrCheck(store, key, opts) {
 
 async function logout(store) {
   invalidateStatusCache();
-  homeCache.at = 0;
-  searchCache.clear();
-  newsongCache.clear();
-  dailyCache.day = '';
-  dailyCache.value = null;
-  resetHeart();
-  artistFollowCache.key = '';
-  artistFollowCache.at = 0;
-  artistFollowCache.value = null;
+  resetAccountCaches();
   suggestCache.clear();
   artistTopCache.clear();
   albumCache.clear();
   playlistCache.clear();
+  plListCache.clear();
   pending.clear();
   writeAuth(store, { cookies: {}, nickname: '', avatar: '', vipType: 0, updatedAt: 0 });
   return { ok: true };
@@ -1068,6 +1086,150 @@ async function morePlaylists(store, limit, opts) {
   return val;
 }
 
+/* ── 热门歌单子页：宝藏歌单 + 热门分类 + 达人/新发现/猜你想找 ──
+   公开接口没有和 App 完全同名的「今日达人推荐 / 音乐新发现」模块，这里用同一批
+   网易云歌单接口拼装；各区块独立容错，宝藏歌单未登录只降级本区块。 */
+const SQUARE_TTL = 5 * 60 * 1000;
+const SQUARE_TREASURE_LIMIT = 6;
+const SQUARE_SECTION_LIMIT = 6;
+
+function squarePlaylistPage(cat, limit, offset, cookie, deps) {
+  return weapiRequest('/weapi/playlist/list', {
+    cat: cat, order: 'hot', limit: limit, offset: offset, total: true
+  }, cookie, deps).then(function (r) {
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('热门歌单暂不可用', 502);
+    const items = (Array.isArray(j.playlists) ? j.playlists : [])
+      .map(normalizePlaylistItem)
+      .filter(function (x) { return x.id && x.name; })
+      .slice(0, limit);
+    return {
+      items: items,
+      total: Number(j.total || items.length),
+      more: typeof j.more === 'boolean' ? j.more : items.length >= limit
+    };
+  });
+}
+
+function squareHighQualityPage(cat, limit, cookie, deps) {
+  return weapiRequest('/weapi/playlist/highquality/list', {
+    cat: cat, limit: limit, lasttime: 0, total: true
+  }, cookie, deps).then(function (r) {
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('精品歌单暂不可用', 502);
+    const items = (Array.isArray(j.playlists) ? j.playlists : [])
+      .map(normalizePlaylistItem)
+      .filter(function (x) { return x.id && x.name; })
+      .slice(0, limit);
+    return { items: items, total: Number(j.total || items.length), more: false };
+  });
+}
+
+async function playlistSquare(store, opts) {
+  const deps = depsOf(opts);
+  if (!deps.skipCache && squareCache.value && deps.now() - squareCache.at < SQUARE_TTL) return squareCache.value;
+  const auth = readAuth(store);
+  const cookie = cookieHeaderFromAuth(auth);
+  const loggedIn = hasLogin(auth);
+  const nickname = String(auth.nickname || '');
+
+  async function treasure() {
+    if (!loggedIn) return { loggedIn: false, nickname: nickname, items: [] };
+    const r = await weapiRequest('/weapi/v1/discovery/recommend/resource', {}, cookie, deps);
+    const j = r.json || {};
+    const code = j.code != null ? Number(j.code) : 200;
+    if (code === 301 || code === 302) {
+      return { loggedIn: false, nickname: nickname, items: [], error: '网易云登录已失效，请重新扫码登录' };
+    }
+    if (code !== 200) throw makeErr('宝藏歌单暂不可用', 502);
+    const items = (Array.isArray(j.recommend) ? j.recommend : [])
+      .map(normalizePlaylistItem)
+      .filter(function (x) { return x.id && x.name; })
+      .slice(0, SQUARE_TREASURE_LIMIT);
+    if (!items.length) throw makeErr('宝藏歌单暂无内容', 502);
+    return { loggedIn: true, nickname: nickname, items: items };
+  }
+
+  async function hotTags() {
+    const r = await weapiRequest('/weapi/playlist/hottags', {}, cookie, deps);
+    const j = r.json || {};
+    if (j.code != null && Number(j.code) !== 200) throw makeErr('热门分类暂不可用', 502);
+    const tags = (Array.isArray(j.tags) ? j.tags : [])
+      .map(function (t) { return String((t && t.name) || '').trim(); })
+      .filter(Boolean);
+    return tags.slice(0, 10);
+  }
+
+  async function expert() {
+    const arr = await morePlaylists(store, SQUARE_SECTION_LIMIT, {
+      skipCache: deps.skipCache, fetchImpl: deps.fetchImpl, now: deps.now
+    });
+    return (Array.isArray(arr) ? arr : []).slice(0, SQUARE_SECTION_LIMIT);
+  }
+
+  function official() {
+    return squarePlaylistPage('官方', SQUARE_SECTION_LIMIT, 0, cookie, deps).then(function (p) { return p.items; });
+  }
+  function guess() {
+    return squarePlaylistPage('全部', SQUARE_SECTION_LIMIT, 0, cookie, deps).then(function (p) { return p.items; });
+  }
+
+  const settled = await Promise.allSettled([treasure(), hotTags(), expert(), official(), guess()]);
+  const parts = settled.map(function (s) { return s.status === 'fulfilled' ? s.value : null; });
+  const failed = [];
+  let treasureVal = parts[0];
+  if (!treasureVal) {
+    treasureVal = {
+      loggedIn: loggedIn,
+      nickname: nickname,
+      items: [],
+      error: loggedIn ? '宝藏歌单暂时加载失败' : ''
+    };
+    failed.push('treasure');
+  } else if (treasureVal.error) {
+    failed.push('treasure');
+  }
+  if (!parts[1]) failed.push('hotTags');
+  if (!parts[2]) failed.push('expert');
+  if (!parts[3]) failed.push('discover');
+  if (!parts[4]) failed.push('guess');
+  const val = {
+    treasure: treasureVal,
+    hotTags: parts[1] || [],
+    expert: parts[2] || [],
+    discover: parts[3] || [],
+    guess: parts[4] || [],
+    failed: failed
+  };
+  /* 有区块失败就不写缓存：下次进页面自动重试失败的接口，别把空态挂满 5 分钟 */
+  if (!failed.length) {
+    squareCache.at = deps.now();
+    squareCache.value = val;
+  }
+  return val;
+}
+
+async function squareCategory(store, params, opts) {
+  const deps = depsOf(opts);
+  const p = params || {};
+  const kind = String(p.kind || '') === 'highquality' ? 'highquality' : 'list';
+  const cat = (String(p.cat || '全部').trim() || '全部').slice(0, 24);
+  const limit = Math.min(60, Math.max(1, parseInt(p.limit, 10) || 30));
+  const offset = Math.max(0, parseInt(p.offset, 10) || 0);
+  const cacheKey = kind + '|' + cat + '|' + limit + '|' + offset;
+  if (!deps.skipCache) {
+    const hit = squareCatCache.get(cacheKey);
+    if (hit && hit.t > deps.now()) return hit.v;
+  }
+  const cookie = cookieHeaderFromAuth(readAuth(store));
+  const val = kind === 'highquality'
+    ? await squareHighQualityPage(cat, limit, cookie, deps)
+    : await squarePlaylistPage(cat, limit, offset, cookie, deps);
+  squareCatCache.set(cacheKey, { v: val, t: deps.now() + SQUARE_TTL });
+  if (squareCatCache.size > 120) squareCatCache.delete(squareCatCache.keys().next().value);
+  return val;
+}
+
 /* ── 搜索：歌曲 / 歌手 / 专辑（opts.type 默认 song，兼容旧调用）── */
 async function search(store, keyword, page, limit, opts) {
   const deps = depsOf(opts);
@@ -1473,6 +1635,8 @@ module.exports = {
   heart,
   newsongs,
   playlists: morePlaylists,
+  playlistSquare,
+  squareCategory,
   search,
   suggest,
   artistSongs,
@@ -1513,6 +1677,9 @@ module.exports = {
       playlistCache.clear();
       simiCache.clear();
       plListCache.clear();
+      squareCache.at = 0;
+      squareCache.value = null;
+      squareCatCache.clear();
       newsongCache.clear();
       dailyCache.day = '';
       dailyCache.value = null;
@@ -1521,6 +1688,8 @@ module.exports = {
     },
     pending,
     heartState,
-    resetHeart
+    resetHeart,
+    squareCache,
+    squareCatCache
   }
 };

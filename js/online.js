@@ -30,6 +30,8 @@
     newsongs: { ipc: 'newsongs', path: 'newsongs', method: 'GET' },
     simi:     { ipc: 'simi',     path: 'simi',     method: 'GET' },
     playlists:{ ipc: 'playlists',path: 'playlists',method: 'GET' },
+    square:   { ipc: 'square',   path: 'square',   method: 'GET' },
+    squareCategory: { ipc: 'squareCategory', path: 'squareCategory', method: 'GET' },
     search:   { ipc: 'search',   path: 'search',   method: 'GET' },
     suggest:  { ipc: 'suggest',  path: 'suggest',  method: 'GET' },
     artistSongs: { ipc: 'artistSongs', path: 'artistSongs', method: 'GET' },
@@ -63,6 +65,8 @@
     artistAlbums:{ mode: 'swr',   ttl: DAY,      keep: 30 * DAY },
     playlist:    { mode: 'fresh', ttl: 10 * MIN, keep: 7 * DAY },
     playlists:   { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
+    square:      { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY, skip: isEmptySquare },
+    squareCategory: { mode: 'fresh', ttl: 5 * MIN, keep: 3 * DAY, skip: isEmptySquareCategory },
     home:        { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY },
     rankings:    { mode: 'fresh', ttl: 5 * MIN,  keep: 3 * DAY, skip: isEmptyRankings },
     /* 每日推荐：按天更新（后端按北京时间自然日缓存），点击刷新走 refresh 穿透；
@@ -88,6 +92,17 @@
   }
   function isEmptyDaily(v) {
     return !Array.isArray(v) || !v.length;
+  }
+  function isEmptySquare(v) {
+    if (!v) return true;
+    const t = v.treasure || {};
+    return !(Array.isArray(t.items) && t.items.length)
+      && !(Array.isArray(v.expert) && v.expert.length)
+      && !(Array.isArray(v.discover) && v.discover.length)
+      && !(Array.isArray(v.guess) && v.guess.length);
+  }
+  function isEmptySquareCategory(v) {
+    return !v || !Array.isArray(v.items) || !v.items.length;
   }
   /* 北京时间自然日（与 tools/netease.js 的 beijingDay 口径一致）：每日推荐在 0 点（UTC+8）切换 */
   function bjtDay() {
@@ -414,6 +429,20 @@
     playlists: function (opts) {
       const o = opts || {};
       return call('playlists', { limit: o.limit || 30 });
+    },
+    square: function (opts) {
+      const o = opts || {};
+      return call('square', { refresh: o.refresh ? '1' : '' });
+    },
+    squareCategory: function (opts) {
+      const o = opts || {};
+      return call('squareCategory', {
+        cat: o.cat || '全部',
+        kind: o.kind || 'list',
+        limit: o.limit || 30,
+        offset: o.offset || 0,
+        refresh: o.refresh ? '1' : ''
+      });
     },
     search: function (kw, opts) {
       const o = opts || {};

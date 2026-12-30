@@ -2758,6 +2758,17 @@ async function handleRequest(req, res) {
       }
       if (sub === 'simi') return json(res, await NETEASE.simi(store, u.searchParams.get('id') || '', Number(u.searchParams.get('limit')) || 8));
       if (sub === 'playlists') return json(res, await NETEASE.playlists(store, Number(u.searchParams.get('limit')) || 30));
+      if (sub === 'square') {
+        return json(res, await NETEASE.playlistSquare(store, { skipCache: u.searchParams.get('refresh') === '1' }));
+      }
+      if (sub === 'squareCategory') {
+        return json(res, await NETEASE.squareCategory(store, {
+          cat: u.searchParams.get('cat') || '全部',
+          kind: u.searchParams.get('kind') || 'list',
+          limit: Number(u.searchParams.get('limit')) || 30,
+          offset: Number(u.searchParams.get('offset')) || 0
+        }, { skipCache: u.searchParams.get('refresh') === '1' }));
+      }
       if (sub === 'search') {
         return json(res, await NETEASE.search(
           store,

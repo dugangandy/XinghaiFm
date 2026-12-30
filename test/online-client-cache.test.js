@@ -339,3 +339,58 @@ test('clearCache / cacheStats', async function () {
   await env.O.lyric('3');
   assert.equal(hits(env.state, '/api/online/lyric'), 2);
 });
+
+test('热门歌单：square / squareCategory 5 分钟 fresh 缓存、refresh 穿透、空结果不落缓存', async function () {
+  const env = makeEnv();
+  env.state.data['/api/online/square'] = function () {
+    return {
+      treasure: { loggedIn: true, nickname: 'N', items: [{ id: '1', name: '宝藏' }] },
+      hotTags: ['华语'], expert: [{ id: '2' }], discover: [{ id: '3' }], guess: [{ id: '4' }], failed: []
+    };
+  };
+  const a = await env.O.square();
+  assert.equal(a.treasure.items[0].name, '宝藏');
+  assert.equal(hits(env.state, '/api/online/square'), 1);
+  await env.O.square();
+  assert.equal(hits(env.state, '/api/online/square'), 1, 'fresh 期内命中缓存');
+  await env.O.square({ refresh: true });
+  assert.equal(hits(env.state, '/api/online/square'), 2, 'refresh 穿透缓存');
+  assert.ok(env.state.calls.some(function (c) { return c.url.indexOf('/api/online/square?refresh=1') >= 0; }));
+  env.clock.advance(6 * 60 * 1000);
+  await env.O.square();
+  assert.equal(hits(env.state, '/api/online/square'), 3, '超过 5 分钟重新请求');
+
+  /* 全部区块为空的结果不落缓存 */
+  env.state.data['/api/online/square'] = function () {
+    return { treasure: { loggedIn: false, items: [] }, hotTags: [], expert: [], discover: [], guess: [], failed: [] };
+  };
+  env.clock.advance(6 * 60 * 1000);
+  await env.O.square();
+  const before = hits(env.state, '/api/online/square');
+  await env.O.square();
+  assert.equal(hits(env.state, '/api/online/square'), before + 1, '空总览不落缓存');
+
+  /* 分类：参数进 key、分页不串用、空列表不落缓存 */
+  let n = 0;
+  env.state.data['/api/online/squareCategory'] = function () { n++; return { items: [{ id: 'p' + n, name: '歌单' + n }], total: 40, more: true }; };
+  const c1 = await env.O.squareCategory({ cat: '华语', kind: 'list', limit: 24, offset: 0 });
+  assert.equal(c1.items[0].name, '歌单1');
+  assert.equal(hits(env.state, '/api/online/squareCategory'), 1);
+  await env.O.squareCategory({ cat: '华语', kind: 'list', limit: 24, offset: 0 });
+  assert.equal(hits(env.state, '/api/online/squareCategory'), 1, '同参数命中缓存');
+  const c2 = await env.O.squareCategory({ cat: '华语', kind: 'list', limit: 24, offset: 24 });
+  assert.equal(c2.items[0].name, '歌单2');
+  assert.equal(hits(env.state, '/api/online/squareCategory'), 2, 'offset 不同分 key');
+  const hq = await env.O.squareCategory({ cat: '全部', kind: 'highquality', limit: 24, offset: 0 });
+  assert.equal(hq.items[0].name, '歌单3');
+  assert.ok(env.state.calls.some(function (c) { return c.url.indexOf('kind=highquality') >= 0; }));
+  await env.O.squareCategory({ cat: '华语', kind: 'list', limit: 24, offset: 0, refresh: true });
+  assert.equal(hits(env.state, '/api/online/squareCategory'), 4, '分类 refresh 穿透缓存且刷新已缓存的 offset');
+
+  env.state.data['/api/online/squareCategory'] = function () { return { items: [], total: 0, more: false }; };
+  env.clock.advance(6 * 60 * 1000);
+  await env.O.squareCategory({ cat: '摇滚', kind: 'list', limit: 24, offset: 0 });
+  const beforeEmpty = hits(env.state, '/api/online/squareCategory');
+  await env.O.squareCategory({ cat: '摇滚', kind: 'list', limit: 24, offset: 0 });
+  assert.equal(hits(env.state, '/api/online/squareCategory'), beforeEmpty + 1, '空分类不落缓存');
+});
