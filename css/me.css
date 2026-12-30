@@ -52,6 +52,22 @@ body.me-route .toast-root{
   --mp-surface:linear-gradient(var(--mx-surface),var(--mx-surface)),var(--mx-base);
   --mp-line:var(--mx-line);
   --mp-line-strong:var(--mx-line-strong);
+  /* 设置页图标色块（iOS 系统色盘）与开关色 */
+  --mp-tone-blue:#007AFF;
+  --mp-tone-orange:#FF9500;
+  --mp-tone-purple:#AF52DE;
+  --mp-tone-green:#34C759;
+  --mp-tone-red:#FF3B30;
+  --mp-tone-pink:#FF2D55;
+  --mp-tone-teal:#00C7BE;
+  --mp-tone-indigo:#5856D6;
+  --mp-tone-gray:#8E8E93;
+  --mp-sw-off:rgba(255,255,255,.18);
+  --mp-sw-on:#34C759;
+}
+html.fm-light .mp-settings,
+html.fm-light .modal.mx-modal.me-settings-modal{
+  --mp-sw-off:rgba(15,23,42,.16);
 }
 .mp-page{
   position:relative;
@@ -69,8 +85,8 @@ body.me-route .toast-root{
 }
 .mp-page button,
 .mp-settings button{-webkit-tap-highlight-color:transparent}
-.mp-page button:focus-visible,
-.mp-settings button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:2px}
+.mp-page button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:2px}
+.mp-settings button:focus-visible{outline:2px solid var(--mp-accent);outline-offset:-2px}
 .mp-layout{display:flex;flex-direction:column;width:100%;min-width:0}
 .mp-side,.mp-content,.mp-panel{display:flex;flex-direction:column;min-width:0}
 .mp-header{display:flex;flex-direction:column;gap:8px}
@@ -347,42 +363,56 @@ body.me-route .toast-root{
 .mp-logout:active,
 .mp-row:active{box-shadow:inset 0 0 0 999px var(--panel-2)}
 
-/* ── 设置页：灰色分组标题带 + 白色行区（手机通栏 / 桌面圆角）── */
+/* ── 设置页：iOS 分组卡片 + 彩色图标（手机全屏 / 桌面居中弹窗共用一套度量）── */
 .mp-settings{
-  display:flex;flex-direction:column;gap:8px;
+  display:flex;flex-direction:column;gap:22px;
   width:100%;max-width:none;margin:0;
-  padding:8px 0 calc(16px + env(safe-area-inset-bottom,0px));
+  padding:16px 16px calc(24px + env(safe-area-inset-bottom,0px));
   background:var(--bg);
 }
 .mp-sec{display:flex;flex-direction:column;min-width:0}
 .mp-sec-title{
-  margin:0;padding:8px 16px 6px;
-  font-size:12px;font-weight:500;line-height:1.4;letter-spacing:0;
-  color:var(--txt-2);background:var(--bg);
+  margin:0 0 8px 4px;padding:0;
+  font-size:13px;font-weight:500;line-height:1.4;letter-spacing:0;
+  color:var(--txt-2);background:transparent;
 }
 .mp-card{
   display:flex;flex-direction:column;min-width:0;
   background:var(--mp-surface);
-  border:0;border-radius:0;
+  border:1px solid var(--mp-line);border-radius:12px;
   box-shadow:none;overflow:hidden;
 }
 .mp-row{
   position:relative;width:100%;display:flex;align-items:center;gap:12px;
-  min-height:54px;padding:10px 16px;text-align:left;
+  min-height:52px;padding:10px 16px;text-align:left;
   border:0;border-radius:0;background:transparent;color:var(--txt);
   transition:background .16s;
 }
 .mp-row + .mp-row::before{
-  content:"";position:absolute;left:16px;right:0;top:0;height:1px;
+  content:"";position:absolute;left:57px;right:0;top:0;height:1px;
   background:var(--mp-line);pointer-events:none;
 }
+.mp-row-ico{
+  flex:none;width:29px;height:29px;border-radius:7px;
+  display:grid;place-items:center;color:#fff;
+}
+.mp-row-ico .i{width:16px;height:16px}
+.mp-row-ico.tone-blue{background:var(--mp-tone-blue)}
+.mp-row-ico.tone-orange{background:var(--mp-tone-orange)}
+.mp-row-ico.tone-purple{background:var(--mp-tone-purple)}
+.mp-row-ico.tone-green{background:var(--mp-tone-green)}
+.mp-row-ico.tone-red{background:var(--mp-tone-red)}
+.mp-row-ico.tone-pink{background:var(--mp-tone-pink)}
+.mp-row-ico.tone-teal{background:var(--mp-tone-teal)}
+.mp-row-ico.tone-indigo{background:var(--mp-tone-indigo)}
+.mp-row-ico.tone-gray{background:var(--mp-tone-gray)}
 .mp-row-txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .mp-row-txt b{
-  font-size:16px;font-weight:500;line-height:1.35;color:var(--txt);
+  font-size:16px;font-weight:400;line-height:1.35;color:var(--txt);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .mp-row-txt small{
-  font-size:12px;line-height:1.4;color:var(--txt-2);
+  font-size:12.5px;line-height:1.4;color:var(--txt-2);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .mp-row-tail{
@@ -393,30 +423,39 @@ body.me-route .toast-root{
 .mp-row-tail:empty{display:none}
 .mp-row-check{flex:none;display:grid;place-items:center;color:var(--mp-accent)}
 .mp-row-check .i{width:18px;height:18px}
-/* 设置项开关（如「广播来源」）：点整行切换 */
+.mp-row .mp-row-arrow .i{width:16px;height:16px}
+/* 设置项开关（广播 / 有声书来源）：点整行切换，iOS 绿 48×28 */
 .mp-switch{
-  flex:none;position:relative;width:42px;height:24px;border-radius:12px;
-  background:var(--mp-line-strong);transition:background .16s;
+  flex:none;position:relative;width:48px;height:28px;border-radius:14px;
+  background:var(--mp-sw-off);transition:background .18s;
 }
 .mp-switch::after{
-  content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
-  background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .16s;
+  content:"";position:absolute;top:2px;left:2px;width:24px;height:24px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.06);transition:transform .18s;
 }
-.mp-switch.on{background:var(--mp-accent)}
-.mp-switch.on::after{transform:translateX(18px)}
+.mp-switch.on{background:var(--mp-sw-on)}
+.mp-switch.on::after{transform:translateX(20px)}
 .mp-row.danger .mp-row-txt b{color:var(--mp-danger)}
+/* 卡内子标题（广播 / 有声书 / 音乐 / 影视 / 目录结构） */
 .mp-subhead{
-  padding:10px 16px 6px;border-top:1px solid var(--mp-line);
-  font-size:12px;font-weight:500;line-height:1.4;color:var(--txt-2);
-  background:var(--panel-2);
+  position:relative;padding:14px 16px 4px;
+  font-size:12px;font-weight:600;line-height:1.4;letter-spacing:.01em;
+  color:var(--txt-2);background:transparent;
 }
-.mp-card > .mp-subhead:first-child{border-top:0}
+.mp-subhead::before{
+  content:"";position:absolute;left:16px;right:0;top:0;height:1px;
+  background:var(--mp-line);pointer-events:none;
+}
+.mp-card > .mp-subhead:first-child{padding-top:12px}
+.mp-card > .mp-subhead:first-child::before{display:none}
+.mp-card > .mp-subhead + .mp-row::before{display:none}
 .mp-logout{
-  display:block;width:100%;min-height:54px;padding:0 16px;
+  display:block;width:100%;min-height:52px;padding:0 16px;
   border:0;border-radius:0;background:var(--mp-surface);
   color:var(--mp-danger);font:inherit;font-size:16px;font-weight:500;
   text-align:center;cursor:pointer;
 }
+.mp-sec-session{margin-top:2px}
 
 /* 设置弹窗：手机全屏、桌面居中；顶栏左返回 + 居中标题 */
 .modal.mx-modal.me-settings-modal{
@@ -466,12 +505,6 @@ body.me-route .toast-root{
   .mp-page .dl-title,
   .mp-page .fav-title,
   .mp-page .mp-radio-name{font-size:14px}
-  .mp-settings{padding:10px 16px 18px;gap:12px}
-  .mp-sec-title{padding:4px 4px 6px;background:transparent}
-  .mp-card,.mp-logout{border:1px solid var(--mp-line);border-radius:12px}
-  .mp-row{min-height:52px;padding:9px 16px}
-  .mp-row-txt b,.mp-logout{font-size:14px}
-  .mp-row-tail{font-size:13px}
 }
 
 /* ── 桌面：左账户 / 右内容两列，左列吸顶 ── */
@@ -509,12 +542,17 @@ body.me-route .toast-root{
   .mp-page .dl-item,
   .mp-page .fav-row,
   .mp-page .mp-radio{padding-left:12px;padding-right:12px}
-  .mp-row,.mp-panel-head,.mp-sec-title{padding-left:12px;padding-right:12px}
+  .mp-panel-head{padding-left:12px;padding-right:12px}
+  .mp-settings{padding-left:12px;padding-right:12px}
+  .mp-sec-title{margin-left:4px}
+  .mp-row{padding-left:12px;padding-right:12px}
+  .mp-subhead{padding-left:12px;padding-right:12px}
+  .mp-subhead::before{left:12px}
   .mp-page .track::before,
   .mp-page .dl-item::before,
   .mp-page .fav-row::before,
   .mp-page .mp-radio::before{left:12px}
-  .mp-row + .mp-row::before{left:12px}
+  .mp-row + .mp-row::before{left:53px}
   .mp-tab{padding-left:4px;padding-right:4px}
 }
 

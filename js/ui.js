@@ -3118,13 +3118,119 @@
     ].filter(function (g) { return g.items.length; });
   }
 
-  function meRow(it) {
+  /* ── 设置页分组（仅「我的」/ 安卓的设置页用）：settingsGroups() 是唯一数据源，
+       这里按 iOS 分组卡片重排；桌面顶栏齿轮菜单仍直接读 settingsGroups() ── */
+  const SET_ROW_LOOK = {
+    appearance: { icon: 'moon', tone: 'purple' },
+    online: { icon: 'music', tone: 'pink' },
+    srcYt: { icon: 'radio', tone: 'orange' },
+    srcXm: { icon: 'headphones', tone: 'red' },
+    abSrcXm: { icon: 'headphones', tone: 'red' },
+    abSrcYt: { icon: 'radio', tone: 'orange' },
+    libs: { icon: 'library', tone: 'blue' },
+    remote: { icon: 'server', tone: 'teal' },
+    server: { icon: 'server', tone: 'teal' },
+    subs: { icon: 'video', tone: 'indigo' },
+    users: { icon: 'users', tone: 'indigo' },
+    storage: { icon: 'broom', tone: 'orange' },
+    update: { icon: 'update', tone: 'green' },
+    stats: { icon: 'chart', tone: 'blue' },
+    about: { icon: 'headphones', tone: 'gray' }
+  };
+  function settingsRowLook(it) {
+    if (it.key === 'dirMode') return { icon: it.icon || 'folder', tone: 'gray' };
+    return SET_ROW_LOOK[it.key] || { icon: it.icon || 'settings', tone: 'gray' };
+  }
+  function settingsPageSections() {
+    const groups = settingsGroups();
+    const itemsOf = function (id) {
+      const g = groups.filter(function (x) { return x.id === id; })[0];
+      return g ? g.items : [];
+    };
+    const used = [];
+    const mark = function (arr) {
+      (arr || []).forEach(function (it) { if (it) used.push(it); });
+      return arr || [];
+    };
+    const general = mark(itemsOf('general'));
+    const music = mark(itemsOf('music'));
+    const radio = mark(itemsOf('radio'));
+    const bookSources = mark(itemsOf('booksrc'));
+    const maintenance = mark(itemsOf('maintenance'));
+    const other = mark(itemsOf('other'));
+    const session = mark(itemsOf('session'));
+    const resourceAll = itemsOf('resource');
+
+    /* 从「资源管理」里拆出来的项：字幕源进内容与来源 · 影视，用户管理与服务器设置进系统管理 */
+    const takeByKey = function (list, key) {
+      const out = list.filter(function (it) { return !it.head && it.key === key; });
+      mark(out);
+      return out;
+    };
+    const subsRows = takeByKey(resourceAll, 'subs');
+    const usersRows = takeByKey(resourceAll, 'users');
+    const serverRows = resourceAll.filter(function (it) {
+      return !it.head && (it.key === 'remote' || it.key === 'server');
+    });
+    mark(serverRows);
+
+    /* 内容与来源：子标题固定顺序 有声书 → 广播 → 音乐 → 影视，空子标题整段不渲染 */
+    const contentRows = [];
+    [
+      { title: '有声书', items: bookSources },
+      { title: '广播', items: radio },
+      { title: '音乐', items: music },
+      { title: '影视', items: subsRows }
+    ].forEach(function (sg) {
+      if (!sg.items || !sg.items.length) return;
+      contentRows.push({ subhead: sg.title });
+      sg.items.forEach(function (it) { contentRows.push(it); });
+    });
+
+    /* 资源管理：安卓端不显示资源库设置与目录结构（仍保留服务器设置） */
+    const resourceRows = [];
+    resourceAll.forEach(function (it) {
+      if (used.indexOf(it) >= 0) return;
+      used.push(it);
+      if (it.head) {
+        if (!FM.android) resourceRows.push({ subhead: it.head });
+        return;
+      }
+      if (FM.android && (it.key === 'libs' || it.key === 'dirMode')) return;
+      resourceRows.push(it);
+    });
+    /* 兜底：未归类的新增设置项追加到资源管理，避免以后漏显 */
+    groups.forEach(function (g) {
+      g.items.forEach(function (it) {
+        if (used.indexOf(it) >= 0) return;
+        used.push(it);
+        if (it.head) resourceRows.push({ subhead: it.head });
+        else resourceRows.push(it);
+      });
+    });
+
+    /* 系统管理：服务器设置 / 连接远程服务器（仅管理员）、用户管理、存储管理、软件更新 */
+    const systemRows = serverRows.concat(usersRows).concat(maintenance);
+
+    return [
+      { id: 'general', title: '通用', items: general },
+      { id: 'content', title: '内容与来源', items: contentRows },
+      { id: 'resource', title: '资源管理', items: resourceRows },
+      { id: 'system', title: '系统管理', items: systemRows },
+      { id: 'about', title: '关于', items: other },
+      { id: 'session', title: '', items: session }
+    ].filter(function (s) { return s.items.length; });
+  }
+
+  function settingsRow(it) {
+    const look = settingsRowLook(it);
+    const ico = '<span class="mp-row-ico tone-' + look.tone + '" aria-hidden="true">' + icon(look.icon) + '</span>';
     /* 开关行：点整行切换，右侧画一个滑动开关 */
     if (it.toggle) {
       const b = U.el('button', { class: 'mp-row', type: 'button', role: 'switch' });
       if (it.key) b.setAttribute('data-key', it.key);
       if (it.abSrc) b.setAttribute('data-ab-src', it.abSrc);
-      b.innerHTML = '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>';
+      b.innerHTML = ico + '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>';
       const sw = U.el('span', { class: 'mp-switch' });
       b.appendChild(sw);
       const paint = function () {
@@ -3141,31 +3247,23 @@
       return b;
     }
     const b = U.el('button', { class: 'mp-row' + (it.danger ? ' danger' : ''), type: 'button' });
+    const isChoice = it.key === 'dirMode';
     let right = '';
     if (it.right === 'check') {
-      right = '<span class="mp-row-check">' + icon('check') + '</span>';
-    } else {
+      right = '<span class="mp-row-check" aria-hidden="true">' + icon('check') + '</span>';
+    } else if (!isChoice) {
       if (it.rightText != null || it.updTail) {
         right += '<span class="mp-row-tail"' + (it.updTail ? ' data-upd-tail' : '') + '>' + esc(it.rightText || '') + '</span>';
       }
-      right += '<span class="mp-row-arrow">' + icon('chevron') + '</span>';
+      right += '<span class="mp-row-arrow" aria-hidden="true">' + icon('chevron') + '</span>';
     }
-    b.innerHTML = '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>' +
-      right;
+    if (isChoice) {
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', it.right === 'check' ? 'true' : 'false');
+    }
+    b.innerHTML = ico + '<span class="mp-row-txt"><b>' + esc(it.label) + '</b>' + (it.sub ? '<small>' + esc(it.sub) + '</small>' : '') + '</span>' + right;
     b.addEventListener('click', function () { if (typeof it.onClick === 'function') it.onClick(); });
     return b;
-  }
-  function meSection(title, rows, extraCls) {
-    if (!rows || !rows.length) return null;
-    const sec = U.el('section', { class: 'mp-sec' + (extraCls ? ' ' + extraCls : '') });
-    if (title) {
-      sec.setAttribute('aria-label', title);
-      sec.appendChild(U.el('h2', { class: 'mp-sec-title', text: title }));
-    }
-    const card = U.el('div', { class: 'mp-card' });
-    rows.forEach(function (r) { card.appendChild(r); });
-    sec.appendChild(card);
-    return sec;
   }
 
   /* 设置：左上角齿轮打开的设置面板，与顶栏设置菜单同一份 settingsGroups() */
@@ -3180,27 +3278,28 @@
     const afterClose = function (it) {
       return Object.assign({}, it, { onClick: function () { runSetting(it); } });
     };
-    settingsGroups().forEach(function (g) {
-      if (g.id === 'session') {
-        const rows = g.items.map(function (it) {
-          const b = U.el('button', { class: 'mp-logout' + (it.danger ? ' danger' : ''), type: 'button', text: it.label });
-          b.addEventListener('click', function () { runSetting(it); });
-          return b;
-        });
-        const sec = meSection('', rows, 'mp-sec-session');
-        if (sec) body.appendChild(sec);
-        return;
+    settingsPageSections().forEach(function (sec) {
+      const secEl = U.el('section', { class: 'mp-sec' + (sec.id === 'session' ? ' mp-sec-session' : '') });
+      if (sec.title) {
+        secEl.setAttribute('aria-label', sec.title);
+        secEl.appendChild(U.el('h2', { class: 'mp-sec-title', text: sec.title }));
       }
-      const rows = [];
-      g.items.forEach(function (it) {
-        if (it.head) {
-          rows.push(U.el('div', { class: 'mp-subhead', text: it.head }));
+      const card = U.el('div', { class: 'mp-card' });
+      sec.items.forEach(function (it) {
+        if (sec.id === 'session') {
+          const b = U.el('button', { class: 'mp-logout', type: 'button', text: it.label });
+          b.addEventListener('click', function () { runSetting(it); });
+          card.appendChild(b);
           return;
         }
-        rows.push(meRow(it.onClick ? afterClose(it) : it));
+        if (it.subhead) {
+          card.appendChild(U.el('div', { class: 'mp-subhead', text: it.subhead }));
+          return;
+        }
+        card.appendChild(settingsRow(it.onClick ? afterClose(it) : it));
       });
-      const sec = meSection(g.title, rows);
-      if (sec) body.appendChild(sec);
+      secEl.appendChild(card);
+      body.appendChild(secEl);
     });
     m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', maskCls: 'me-settings-mask', actions: [] });
     /* 设置页左上角返回：换图标但仍是同一颗关闭按钮 */
