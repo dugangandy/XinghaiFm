@@ -17412,7 +17412,7 @@
     const body = U.el('div', { class: 'about' });
     body.innerHTML =
       '<div class="about-head">' +
-        '<div class="brand-mark eq-mark about-mark"><span></span><span></span><span></span><span></span><span></span></div>' +
+        '<img class="logo-mark about-mark" src="assets/logo-mark.svg" alt="">' +
         '<div class="about-name"><b>星海 FM</b><small>你的私人资源库</small></div>' +
         (v ? '<span class="about-ver selectable">v' + esc(v) + '</span>' : '') +
       '</div>' +

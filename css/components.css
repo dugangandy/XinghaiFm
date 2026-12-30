@@ -387,10 +387,10 @@
 .rc-slogan b{font-weight:800;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 .rc-art{width:clamp(198px,55vw,268px);animation:rcFloat 3.6s var(--ease) infinite}
 .rc-art svg{display:block;width:100%;height:auto;filter:drop-shadow(0 16px 34px rgba(56,120,255,.32))}
-/* 开屏主视觉：大号声波品牌标记（替代原来的星球插画）。
+/* 开屏主视觉：大号唱片星球图标（assets/logo-mark-lg.svg）。
    .rc-art 给出上下浮动，这里只负责放大 + 一圈柔和光晕。 */
-.rc-art-logo{width:auto;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 0 26px rgba(34,211,238,.34)) drop-shadow(0 18px 40px rgba(56,120,255,.22))}
-.rc-logo{font-size:clamp(58px,15vw,84px)}
+.rc-art-logo{width:auto;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 0 26px rgba(139,92,246,.4)) drop-shadow(0 18px 40px rgba(56,120,255,.22))}
+.rc-logo{width:clamp(124px,34vw,172px);height:auto;display:block}
 .rc-spark{transform-box:fill-box;transform-origin:center;animation:rcTwinkle 3.8s ease-in-out infinite}
 .rc-spark.s2{animation-delay:1.3s}
 
@@ -400,7 +400,7 @@
   font-size:12.5px;letter-spacing:.18em;color:#8d9bb6;
 }
 .rc-brand b{color:#dfe9ff;font-weight:700;letter-spacing:.1em}
-.rc-mark{font-size:15px}
+.logo-mark.rc-mark{width:20px;height:20px;border-radius:5px}
 
 @keyframes rcFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
 @keyframes rcTwinkle{0%,100%{opacity:.4}50%{opacity:1}}
@@ -1342,7 +1342,7 @@ select.input option{background:#161d29;color:var(--txt)}
 /* 关于弹窗：品牌 + 版本 + 运行形态 / 资源库 / 内容统计 */
 .about{display:flex;flex-direction:column;gap:14px;padding:2px 0 4px}
 .about-head{display:flex;align-items:center;gap:12px}
-.about-mark{font-size:26px}
+.logo-mark.about-mark{width:34px;height:34px}
 .about-name{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
 .about-name b{font-size:16px;font-weight:800;letter-spacing:.04em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 .about-name small{font-size:10px;letter-spacing:.2em;color:var(--dim-2)}

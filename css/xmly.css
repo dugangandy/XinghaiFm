@@ -40,9 +40,9 @@
 .xa-ava img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .xa-ava.lg{width:44px;height:44px;font-size:16px;color:var(--xa-on-accent);background:var(--xa-accent);border-color:transparent}
 .xa-ava.lg img{border-radius:inherit}
-/* 本地有声书右上角：沿用首页动态品牌标记（五根声波柱 + 星点），与头像同占位不挤动页签 */
+/* 本地有声书右上角：唱片星球品牌图标（assets/logo-mark.svg），与头像同占位不挤动页签 */
 .xa-logo{width:32px;height:32px;flex:none;display:grid;place-items:center;padding:0;background:none;border:0}
-.xa-logo .eq-mark{font-size:22px}
+.xa-logo .logo-mark{width:28px;height:28px;border-radius:7px}
 
 /* 子页头部 */
 .xa-subhead{display:flex;align-items:center;gap:10px;min-height:48px;padding:4px 0 10px}

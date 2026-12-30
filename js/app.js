@@ -2,7 +2,7 @@
 (function (FM) {
   'use strict';
 
-  /* 有硬件加速时，背景漂移和 logo 跳动都交给 CSS（见 css 里的 .hw 规则）：
+  /* 有硬件加速时，背景漂移交给 CSS（见 css 里的 .hw 规则）：
      原生合成路径最平滑，也不用 JS 每帧写样式。没加速的机器才用下面这套低频驱动。 */
   const HW = document.documentElement.classList.contains('hw');
 
@@ -117,57 +117,25 @@
     if (driftTimer) { clearInterval(driftTimer); driftTimer = 0; }
   }
 
-  /* ── 品牌 logo 的声波跳动 ──
-     同样不用 CSS 动画：任何无限动画都会让合成器以 60fps 出帧，软件渲染下整屏每帧
-     重新合成。这里每 100ms 写一次 scaleY，1.9s 一个来回，观感和原动画基本一致，
-     合成开销只有原来的 1/6。曲线也照搬原来的 keyframes：0.5 → 1 → 0.5。 */
-  const EQ_PERIOD_MS = 1900;
-  const EQ_STEP_MS = 100;
-  const EQ_DELAY_MS = [0, 160, 320, 480, 640];   /* 五根柱子依次起跳 */
-  let eqTimer = 0;
-  let eqT0 = 0;
-
-  function stepEq() {
-    /* 每次现查：侧栏品牌 mark、开屏大 logo 和有声书本地页头部的动态 logo 都一起跳；
-       页面重绘后旧节点已被替换，不能缓存节点列表 */
-    const eqBars = document.querySelectorAll('.brand-mark.eq-mark span, .rc-logo.eq-mark span');
-    if (!eqBars.length) return;
-    const now = Date.now();
-    for (let i = 0; i < eqBars.length; i++) {
-      /* 每个标记 5 根柱子：按组取延迟，多处方标按同一节拍起跳 */
-      const delay = EQ_DELAY_MS[i % EQ_DELAY_MS.length];
-      const phase = ((now - eqT0 - delay) / EQ_PERIOD_MS) * Math.PI * 2;
-      const v = 0.75 - 0.25 * Math.cos(phase);
-      eqBars[i].style.transform = 'scaleY(' + v.toFixed(3) + ')';
-    }
-  }
-  function startEq() {
-    if (HW || eqTimer) return;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    eqT0 = Date.now();
-    stepEq();
-    eqTimer = setInterval(stepEq, EQ_STEP_MS);
-  }
-  function stopEq() {
-    if (eqTimer) { clearInterval(eqTimer); eqTimer = 0; }
-  }
+  /* 品牌标记换成了静态唱片星球图标（assets/logo-mark.svg），原来五根声波柱的
+     低频 JS 抖动（stepEq/startEq/stopEq）随之移除，空闲时少一个 100ms 定时器 */
 
   /* 窗口失焦 / 切到后台时把这些装饰动画全停掉：被别的窗口盖住时合成器不会自己省电，
      照样重算，等于后台白烧一个核。只影响装饰层，音频和交互都不受牵连。
      两个状态函数做成幂等的：切回前台时 visibilitychange 早于 focus，hasFocus() 还是 false，
      老写法会先 idle() 再 live()，等于把三块 blur(90px) 的极光层停一下又立刻重启
-     （--drift 被重写、EQ 重新起跳）。
+     （--drift 被重写）。
      另外「不可见」时把最贵的几层装饰一起摘掉（bg-off，见 css 里的说明）：Chromium 在后台
      会回收已栅格化的瓦片，回前台那一次整屏重画因此又慢又黑，先摘掉它们能明显缩短这一下。 */
   function bindBgMotion() {
     const body = document.body;
     const idle = function () {
       if (body.classList.contains('bg-idle')) return;
-      body.classList.add('bg-idle'); stopDrift(); stopEq();
+      body.classList.add('bg-idle'); stopDrift();
     };
     const live = function () {
       if (!body.classList.contains('bg-idle')) return;
-      body.classList.remove('bg-idle'); startDrift(); startEq();
+      body.classList.remove('bg-idle'); startDrift();
     };
     /* 装饰层回挂要等恢复的那一帧过去：两帧之后再多给 300ms，别让它抢首帧的绘制预算 */
     function restoreDecor() {
@@ -197,7 +165,6 @@
       if (away >= COVER_AFTER_MS) showResumeCover();
     });
     startDrift();
-    startEq();
   }
 
   /* ── 回到前台的过渡页 ─────────────────────────────────────

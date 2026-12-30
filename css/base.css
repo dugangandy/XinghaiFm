@@ -139,8 +139,7 @@ body.bg-off .bg-noise{display:none}
 
 /* 窗口失焦 / 切到别的应用：有硬件加速的那套特效也停掉，被别的窗口盖住时
    合成器不会自己省电。没加速的机器由 js/app.js 的 bindBgMotion 停定时器。 */
-body.bg-idle .bg-aurora,
-body.bg-idle .eq-mark span{animation-play-state:paused}
+body.bg-idle .bg-aurora{animation-play-state:paused}
 
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.001ms !important;transition-duration:.001ms !important}

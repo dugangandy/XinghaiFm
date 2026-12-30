@@ -240,7 +240,7 @@ test('channelHead：一级切换参考广播频道（喜马拉雅 / 本地有声
   assert.ok(local.indexOf('data-xa="open-search"') >= 0, '本地也共用同一颗搜索按钮');
   assert.ok(local.indexOf('xa-logo') >= 0, '本地右上角显示品牌 logo');
   assert.ok(local.indexOf('role="img" aria-label="星海 FM"') >= 0, 'logo 有可访问名称');
-  assert.ok(local.indexOf('brand-mark eq-mark') >= 0, '本地右上角复用首页动态品牌标记');
+  assert.ok(local.indexOf('logo-mark') >= 0 && local.indexOf('assets/logo-mark.svg') >= 0, '本地右上角复用首页品牌图标（唱片星球）');
   assert.ok(local.indexOf('<span class="xa-logo"') >= 0);
   assert.strictEqual(local.indexOf('assets/xmly/logo.svg'), -1, '不再用静态 logo.svg');
   assert.strictEqual(local.indexOf('class="xa-seg"'), -1);
@@ -318,7 +318,7 @@ test('频道头像样式：头部头像与「我的」头像都是 1:1 圆形并
   assert.ok(/\.xa-ava img\{[^}]*width:100%;height:100%;object-fit:cover/.test(CSS), '头部头像图 cover 裁切');
   assert.ok(/\.xa-ava img\{[^}]*display:block/.test(CSS), '图片按块级撑满');
   assert.ok(/\.xa-ava\.lg\{width:44px;height:44px/.test(CSS), '我的页头像同为圆形同款');
-  assert.ok(/\.xa-logo \.eq-mark\{font-size:22px\}/.test(CSS), '本地动态 logo 字号收敛到头像等比尺寸');
+  assert.ok(/\.xa-logo \.logo-mark\{width:28px;height:28px/.test(CSS), '本地品牌图标收敛到头像等比尺寸');
 });
 
 test('头像加载失败：捕获 error 后退回兜底图，且不会死循环', function () {

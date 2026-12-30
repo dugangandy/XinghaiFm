@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>星海 FM · 本地有声书</title>
 <meta name="theme-color" content="#060810">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%23a855f7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='%23090d18'/%3E%3Cpath d='M11 9.5v13l11-6.5z' fill='url(%23g)'/%3E%3C/svg%3E">
+<link rel="icon" href="assets/favicon.svg">
 <!-- 硬件加速状态：preload 早已就绪，这里在样式表之前挂好 class，避免首帧从轻特效闪到全特效 -->
 <script src="js/hw.js?v=0"></script>
 <link rel="stylesheet" href="css/fonts.css?v=0">
@@ -249,7 +249,7 @@
   <!-- 侧栏 -->
   <aside class="sidebar" id="sidebar">
     <div class="brand" id="brand" role="button" tabindex="0" title="回到首页">
-      <div class="brand-mark eq-mark"><span></span><span></span><span></span><span></span><span></span></div>
+      <img class="logo-mark" src="assets/logo-mark.svg" alt="">
       <div class="brand-text">
         <span class="brand-line"><strong>星海 FM</strong><span class="brand-ver" id="brandVer" hidden></span></span>
         <small>你的私人资源库</small>
@@ -296,7 +296,7 @@
       <div class="tb-title sm-only" id="tbTitle" hidden></div>
       <!-- 手机端顶栏左侧品牌：桌面由侧栏承担，这里只在小屏显示 -->
       <div class="tb-brand sm-only" id="tbBrand" role="button" tabindex="0" title="切换资源库" aria-label="切换资源库">
-        <div class="brand-mark eq-mark"><span></span><span></span><span></span><span></span><span></span></div>
+        <img class="logo-mark" src="assets/logo-mark.svg" alt="">
         <b>星海 FM</b>
       </div>
       <button class="icon-btn menu-btn" id="btnMenu" aria-label="切换侧栏" aria-controls="sidebar" aria-expanded="true"><svg class="i"><use href="#i-menu"/></svg></button>
@@ -683,11 +683,11 @@
   <div class="rc-glow b"></div>
   <div class="rc-body">
     <p class="rc-slogan">星海有声<br><b>万物可听</b></p>
-    <div class="rc-art rc-art-logo" aria-hidden="true"><div class="eq-mark rc-logo"><span></span><span></span><span></span><span></span><span></span></div></div>
+    <div class="rc-art rc-art-logo" aria-hidden="true"><img class="rc-logo" src="assets/logo-mark-lg.svg" alt=""></div>
     <div class="boot-bar"><i></i></div>
   </div>
   <div class="rc-brand">
-    <div class="eq-mark rc-mark"><span></span><span></span><span></span><span></span><span></span></div>
+    <img class="logo-mark rc-mark" src="assets/logo-mark.svg" alt="">
     <b>星海 FM</b>
   </div>
 </div>
@@ -701,10 +701,10 @@
   <div class="rc-glow b"></div>
   <div class="rc-body">
     <p class="rc-slogan">星海有声<br><b>万物可听</b></p>
-    <div class="rc-art rc-art-logo" aria-hidden="true"><div class="eq-mark rc-logo"><span></span><span></span><span></span><span></span><span></span></div></div>
+    <div class="rc-art rc-art-logo" aria-hidden="true"><img class="rc-logo" src="assets/logo-mark-lg.svg" alt=""></div>
   </div>
   <div class="rc-brand">
-    <div class="eq-mark rc-mark"><span></span><span></span><span></span><span></span><span></span></div>
+    <img class="logo-mark rc-mark" src="assets/logo-mark.svg" alt="">
     <b>星海 FM</b>
   </div>
 </div>

@@ -793,6 +793,18 @@ function cookieOf(req, name) {
   try { return decodeURIComponent(hit.slice(name.length + 1)); } catch (e) { return ''; }
 }
 
+/* 登录页内联 favicon：直接读 assets/favicon.svg（与 index.html 同源，改图标只需改那一份）。
+   登录页在鉴权之前返回、不引用任何静态资源，所以这里做 data URI；读不到就退回空 data:。 */
+let _favUri = '';
+function faviconUri() {
+  if (_favUri) return _favUri;
+  try {
+    const svg = fs.readFileSync(path.join(APP_ROOT, 'assets', 'favicon.svg'), 'utf8').replace(/\s+/g, ' ').trim();
+    _favUri = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  } catch (e) { _favUri = 'data:,'; }
+  return _favUri;
+}
+
 function loginPage(err, next) {
   const style = 'body{background:#05070e;color:#e9eefb;font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif;display:grid;place-items:center;height:100vh;margin:0}' +
     'form{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);padding:28px 26px;border-radius:16px;width:300px}' +
@@ -802,8 +814,7 @@ function loginPage(err, next) {
     'button{margin-top:14px;width:100%;padding:10px;border:0;border-radius:10px;background:linear-gradient(120deg,#22d3ee,#6366f1);color:#04070d;font-weight:700;cursor:pointer}' +
     'p.err{color:#fca5a5;font-size:12px;margin:0 0 12px}' +
     'input+input{margin-top:10px}';
-  /* 空的 data: 图标：登录页没有 favicon，浏览器会额外请求 /favicon.ico 换一个 404 */
-  return '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>星海 FM</title><style>' + style + '</style>' +
+    return '<!doctype html><meta charset="utf-8"><link rel="icon" href="' + faviconUri() + '"><title>星海 FM</title><style>' + style + '</style>' +
     '<form method="post" action="/__auth">' +
       '<h1>星海 FM</h1>' +
       (err ? '<p class="err">' + escHtml(err) + '</p>' : '') +

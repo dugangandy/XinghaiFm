@@ -44,38 +44,12 @@
   backdrop-filter:blur(22px) saturate(140%);
 }
 .brand{display:flex;align-items:center;gap:12px;padding:4px 6px 2px;cursor:pointer;border-radius:12px}
-.brand:hover .brand-mark span{filter:brightness(1.25)}
+.brand:hover .logo-mark{filter:brightness(1.15) drop-shadow(0 4px 14px rgba(139,92,246,.55))}
 .brand:focus-visible{outline:2px solid rgba(34,211,238,.6);outline-offset:2px}
-/* 品牌标记：五根声波柱 + 星点，与应用图标同源 */
-.eq-mark{
-  position:relative;display:flex;align-items:center;gap:.12em;height:1em;font-size:26px;
-}
-/* 柱子的跳动不用 CSS 动画，改由 js/app.js 低频写 scaleY（每 100ms 一次）。
-   CSS 无限动画会让合成器以 60fps 出帧，软件渲染下整屏每帧都要重新合成；
-   低频驱动观感接近原来的 1.9s 跳动，合成开销降到约 1/6。 */
-.eq-mark span{
-  display:block;width:.16em;border-radius:.09em;
-  background:var(--grad);box-shadow:0 0 12px rgba(34,211,238,.7);
-}
-.eq-mark span:nth-child(1){height:.42em}
-.eq-mark span:nth-child(2){height:.66em}
-.eq-mark span:nth-child(3){height:1em}
-.eq-mark span:nth-child(4){height:.66em}
-.eq-mark span:nth-child(5){height:.42em}
-/* 有硬件加速时交回给 CSS 动画：60fps 且不占主线程，比 JS 逐帧写 scaleY 更顺 */
-.hw .eq-mark span{animation:eq 1.9s var(--ease) infinite}
-.hw .eq-mark span:nth-child(1){animation-delay:0s}
-.hw .eq-mark span:nth-child(2){animation-delay:.16s}
-.hw .eq-mark span:nth-child(3){animation-delay:.32s}
-.hw .eq-mark span:nth-child(4){animation-delay:.48s}
-.hw .eq-mark span:nth-child(5){animation-delay:.64s}
-@keyframes eq{0%,100%{transform:scaleY(.5)}50%{transform:scaleY(1)}}
-.eq-mark::after{
-  content:"";position:absolute;right:-.32em;top:-.14em;width:.46em;height:.46em;
-  background:#eaf7ff;
-  clip-path:polygon(50% 0,61% 39%,100% 50%,61% 61%,50% 100%,39% 61%,0 50%,39% 39%);
-  filter:drop-shadow(0 0 6px rgba(34,211,238,.85));
-}
+/* 品牌标记：唱片星球。小尺寸用 assets/logo-mark.svg（简化版），开屏大图用 logo-mark-lg.svg。
+   旧版声波柱标记带逐帧抖动动画，2026-12 换标后改为静态图，相关 JS/CSS 已一并移除 */
+.logo-mark{display:block;flex:none;width:32px;height:32px;border-radius:8px;
+  filter:drop-shadow(0 4px 12px rgba(139,92,246,.4))}
 .brand-text{display:flex;flex-direction:column;line-height:1.15}
 .brand-text strong{font-size:17px;letter-spacing:.06em;font-weight:800;
   background:linear-gradient(100deg,#fff,#bfe9ff 40%,#d9b8ff);-webkit-background-clip:text;background-clip:text;color:transparent}

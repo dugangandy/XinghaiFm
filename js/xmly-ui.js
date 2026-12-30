@@ -1858,7 +1858,7 @@
     const isYt = mode === 'yting';
     const tabs = isYt ? [['', '精选'], ['cat', '分类']] : [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
     const avatarSrc = avatarSrcOf(S.status, S.me && S.me.profile);
-    /* 本地右上角直接复用首页动态品牌标记（.eq-mark 五根声波柱 + 星点） */
+    /* 本地右上角直接复用首页品牌图标（.logo-mark 唱片星球简化版） */
     const tabHtml = tabs.map(function (t) {
       const on = isYt
         ? ((t[0] === '' && page === 'yhome') || (t[0] !== '' && page === 'y' + t[0]))
@@ -1867,7 +1867,7 @@
     }).join('');
     const rightIcon = mode === 'online'
       ? '<button type="button" class="xa-ava" data-xa="tab" data-to="me" aria-label="我的" title="我的"><img src="' + esc(avatarSrc) + '" alt="" data-avatar-fallback="' + XA_AVATAR_FALLBACK + '"></button>'
-      : (isYt ? '' : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><span class="brand-mark eq-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span></span>');
+      : (isYt ? '' : '<span class="xa-logo" role="img" aria-label="星海 FM" title="星海 FM"><img class="logo-mark" src="assets/logo-mark.svg" alt=""></span>');
     const headTabs = (mode === 'online' || isYt)
       ? '<nav class="xa-seg" aria-label="有声书频道">' + tabHtml + '</nav>' : '';
     const note = isYt

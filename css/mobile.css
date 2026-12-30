@@ -43,7 +43,7 @@ button,a,.card,.track,.cat-item,.nav-item,.chip,.lib-row{touch-action:manipulati
   .topbar.scrolled{backdrop-filter:none;background:rgba(7,10,18,.96)}
   .tb-brand.sm-only{display:flex;align-items:center;gap:7px;flex:none;cursor:pointer}
   .tb-brand:active{opacity:.7}
-  .tb-brand .eq-mark{font-size:17px}
+  .tb-brand .logo-mark{width:24px;height:24px;border-radius:6px}
   .tb-brand b{
     font-size:13.5px;font-weight:800;letter-spacing:.01em;white-space:nowrap;
     background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;
