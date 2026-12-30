@@ -1854,8 +1854,9 @@
     if (mode !== 'yting' && !S.status && X && typeof X.status === 'function' && !S.statusLoading && !S.statusErr) {
       setImmediateSafe(function () { ensureXmlyStatus(); });
     }
-    const page = pageOf(sub || []);
     const isYt = mode === 'yting';
+    /* 云听首页的调用方（加载态 / 关闭态 / 首页）不传 sub：默认按云听首页算，保证「精选」页签能命中选中态 */
+    const page = pageOf(sub && sub.length ? sub : (isYt ? ['yting'] : []));
     const tabs = isYt ? [['', '精选'], ['cat', '分类']] : [['', '精选'], ['cat', '分类'], ['rank', '排行'], ['me', '我的']];
     const avatarSrc = avatarSrcOf(S.status, S.me && S.me.profile);
     /* 本地右上角直接复用首页品牌图标（.logo-mark 唱片星球简化版） */

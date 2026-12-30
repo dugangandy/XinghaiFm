@@ -7160,7 +7160,7 @@
     if (key === 'heart') { onlineOpenHeart(); return; }
     if (key === 'roam') { onlinePlayMix(true); return; }
     if (key === 'charts') { setOnlineNav('charts'); return; }
-    if (key === 'discover') { setOnlineNav('discover'); return; }
+    if (key === 'discover') { onlineOpenRecList(); return; }
     if (key === 'all') { onlineOpenPlaza(); return; }
     if (key === 'artists') { onlineOpenArtistList(); return; }
     if (key === 'recs') { onlineRotateRecs(); ohScrollTo('ol-sec-recs'); return; }

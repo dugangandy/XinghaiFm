@@ -1334,7 +1334,7 @@ test('云听：pageOf / showTabbar / channelHead 第三来源页签（云听开�
   const iL = on.indexOf('data-to="local"');
   assert.ok(iX > 0 && iY > iX && iL > iY, '顺序：喜马拉雅 → 云听 → 本地有声书');
   assert.ok(on.indexOf('class="on" data-xa="lv1" data-to="yting"') >= 0, '当前来源高亮');
-  assert.ok(on.indexOf('class="on" data-xa="yt-tab" data-to=""') >= 0 || U.pageOf(['yting']) === 'yhome');
+  assert.ok(on.indexOf('class="on" data-xa="yt-tab" data-to=""') >= 0, '云听首页「精选」页签高亮（含下划线）');
   const online = UI.channelHead('online');
   assert.ok(online.indexOf('data-to="yting"') >= 0, '开启后喜马拉雅页也显示云听来源');
   const local = UI.channelHead('local');
