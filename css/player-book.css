@@ -261,9 +261,9 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 /* ══════════════════════════════════════════════════════════════════
    ② 喜马拉雅全屏播放器（#sheet.is-xmly）：XMPlus 版式
-   顶栏「收起 + 正在收听」→ 标题 / 专辑（点开专辑详情）/ 主播
-   → 居中封面 → 上一集 / 后退 / 播放 / 前进 / 下一集
-   → 整宽进度 + 下方两端时间 → 底部五项（倍速 / 定时 / 顺序 / 列表 / 更多）
+   顶栏「收起 + 正在收听」→ 居中标题 / 专辑（点开专辑详情）/ 主播
+   → 居中封面 → 进度行（±15 秒在轨道两侧 + 下方两端时间）
+   → 上一集 / 播放 / 下一集 → 底部五项（倍速 / 定时 / 顺序 / 列表 / 更多）
    ══════════════════════════════════════════════════════════════════ */
 #sheet.is-xmly .sheet-glow,
 #sheet.is-xmly .sheet-art,
@@ -279,7 +279,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 .xp{display:none}
 #sheet.is-xmly .xp{
-  --xp-cov:clamp(160px,min(calc(100vw - 108px),calc(100vh - 450px)),244px);
+  --xp-cov:clamp(160px,min(calc(100vw - 84px),calc(100vh - 456px)),292px);
   position:relative;z-index:2;
   flex:1;min-height:0;width:100%;max-width:520px;margin:0 auto;
   display:flex;flex-direction:column;
@@ -370,8 +370,8 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 /* 封面 */
 .xp-cov{
-  position:relative;flex:none;width:var(--xp-cov);height:var(--xp-cov);margin:22px auto 0;
-  border-radius:22px;overflow:hidden;display:grid;place-items:center;
+  position:relative;flex:none;width:var(--xp-cov);height:var(--xp-cov);margin:18px auto 0;
+  border-radius:24px;overflow:hidden;display:grid;place-items:center;
   background:linear-gradient(160deg,var(--c1,#271D1B),var(--c2,#3D322F));
   box-shadow:var(--pg-cover-shadow);
 }
@@ -382,18 +382,31 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 }
 .xp-cov.has-photo .xp-cov-char{display:none}
 
-/* 控制行：上一集 · 后退 · 播放 · 前进 · 下一集 */
-.xp-ctl{flex:none;display:flex;align-items:center;justify-content:center;gap:14px;margin-top:20px}
+/* 进度 + 播放控制：贴住底部操作栏（留一点呼吸位），进度条在上、控制行在下。
+   ±15 秒用广播电台同款 i-back / i-fwd（38 网格「15S」），放在进度条左右两侧，
+   圆心与进度轨道垂直居中对齐——进度行三列网格：back | 轨道+两端时间 | fwd */
+.xp-progress{flex:none;margin-top:auto;padding-top:18px}
+.xp-prog-row{
+  display:grid;width:100%;align-items:center;
+  grid-template-columns:38px minmax(0,1fr) 38px;
+  grid-template-areas:"back bar fwd" ". times .";
+  column-gap:10px;
+}
+.xp-prog-bar{grid-area:bar;min-width:0}
+.xp-prog-bar .scrub{width:100%}
 .xp-cbtn{
   width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
   color:var(--pg-sub);transition:background .16s,transform .12s,color .16s;
 }
 .xp-cbtn .i{width:26px;height:26px}
-.xp-cbtn.skip .i{width:24px;height:24px}
 .xp-cbtn:active{transform:scale(.94)}
 @media (hover:hover){
   .xp-cbtn:hover{background:var(--pg-hover);color:var(--pg-txt)}
 }
+.xp-skip{width:38px;height:38px}
+.xp-skip.back{grid-area:back}
+.xp-skip.fwd{grid-area:fwd}
+.xp-skip .i{width:28px;height:28px}
 .xp-play{
   position:relative;width:60px;height:60px;border-radius:50%;flex:none;
   display:grid;place-items:center;
@@ -415,10 +428,12 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
   animation:spin .9s linear infinite;
 }
 
-/* 进度条：整宽轨道 + 下方两端时间 */
-.xp-scrub-wrap{flex:none;margin-top:20px}
-.xp-scrub-wrap .scrub{width:100%}
-#xpScrub{height:18px}
+/* 控制行：上一集 · 播放 · 下一集 */
+.xp-ctl{flex:none;display:flex;align-items:center;justify-content:center;gap:30px;margin-top:16px}
+.xp-ctl .xp-cbtn{width:46px;height:46px}
+
+/* 进度轨道（毛玻璃细轨 + 强调色填充 / 常显滑块） */
+#xpScrub{height:24px}
 #xpScrub .scrub-track{height:3px;border-radius:2px;background:var(--pg-track)}
 #xpScrub .scrub-buf{background:var(--pg-track);border-radius:2px}
 #xpScrub .scrub-fill{background:var(--pg-accent);box-shadow:none;border-radius:2px}
@@ -428,7 +443,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
   transform:translate(50%,-50%) scale(1);
 }
 .xp-times{
-  display:flex;justify-content:space-between;margin-top:8px;
+  grid-area:times;display:flex;justify-content:space-between;margin-top:2px;
   font-size:12px;line-height:16px;font-weight:500;color:var(--pg-sub);
   font-variant-numeric:tabular-nums;letter-spacing:.01em;
 }
@@ -437,7 +452,7 @@ html.fm-light .xp-times .tnum{color:var(--pg-sub)}
 
 /* 底部五项：倍速 / 定时 / 顺序 / 列表 / 更多 */
 .xp-bot{
-  flex:none;margin-top:auto;
+  flex:none;margin-top:28px;
   display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
   padding:10px 6px 12px;
 }
@@ -462,9 +477,9 @@ html.fm-light .xp-times .tnum{color:var(--pg-sub)}
   .xp-album{margin-top:4px}
   .xp-anchor{margin-top:8px}
   .xp-cov{margin-top:14px}
-  .xp-ctl{margin-top:14px}
-  .xp-scrub-wrap{margin-top:14px}
-  .xp-bot{padding-top:4px}
+  .xp-progress{padding-top:12px}
+  .xp-ctl{margin-top:12px}
+  .xp-bot{margin-top:16px;padding-top:4px}
 }
 /* 横竖屏切换：矮屏横屏时标题区收窄限宽，避免整宽换行过长 */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){

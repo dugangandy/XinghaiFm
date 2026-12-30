@@ -603,19 +603,23 @@
         <img id="xpCovImg" alt="" hidden>
         <span class="xp-cov-char" id="xpCovChar"></span>
       </div>
+      <div class="xp-progress">
+        <div class="xp-prog-row">
+          <button type="button" class="xp-cbtn xp-skip back" id="xpBack" title="后退 15 秒" aria-label="后退 15 秒"><svg class="i"><use href="#i-back"/></svg></button>
+          <div class="xp-prog-bar">
+            <div class="scrub mp-scrub" id="xpScrub" role="slider" aria-label="播放进度" tabindex="0">
+              <div class="scrub-track"><div class="scrub-buf"></div><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>
+              <div class="scrub-tip" id="xpTip">0:00</div>
+            </div>
+            <div class="xp-times"><span class="tnum" id="xpCur">0:00</span><span class="tnum" id="xpDur">0:00</span></div>
+          </div>
+          <button type="button" class="xp-cbtn xp-skip fwd" id="xpFwd" title="前进 15 秒" aria-label="前进 15 秒"><svg class="i"><use href="#i-fwd"/></svg></button>
+        </div>
+      </div>
       <div class="xp-ctl">
         <button type="button" class="xp-cbtn" id="xpPrev" title="上一集" aria-label="上一集"><svg class="i"><use href="#i-prev-line"/></svg></button>
-        <button type="button" class="xp-cbtn skip" id="xpBack" title="后退 15 秒" aria-label="后退 15 秒"><svg class="i"><use href="#i-rew"/></svg></button>
         <button type="button" class="xp-play" id="xpPlay" title="播放 / 暂停" aria-label="播放 / 暂停"><svg class="i"><use href="#i-play"/></svg></button>
-        <button type="button" class="xp-cbtn skip" id="xpFwd" title="前进 15 秒" aria-label="前进 15 秒"><svg class="i"><use href="#i-rot-fwd"/></svg></button>
         <button type="button" class="xp-cbtn" id="xpNext" title="下一集" aria-label="下一集"><svg class="i"><use href="#i-next-line"/></svg></button>
-      </div>
-      <div class="xp-scrub-wrap">
-        <div class="scrub mp-scrub" id="xpScrub" role="slider" aria-label="播放进度" tabindex="0">
-          <div class="scrub-track"><div class="scrub-buf"></div><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>
-          <div class="scrub-tip" id="xpTip">0:00</div>
-        </div>
-        <div class="xp-times"><span class="tnum" id="xpCur">0:00</span><span class="tnum" id="xpDur">0:00</span></div>
       </div>
       <nav class="xp-bot" aria-label="播放操作">
         <button type="button" id="xpRate" title="倍速"><svg class="i"><use href="#i-speed"/></svg><em>倍速</em></button>
