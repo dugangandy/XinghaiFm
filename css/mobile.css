@@ -863,7 +863,7 @@ body.app-fs .vstage{
   .radio-cat-label{font-size:11.5px}
   .radio-hot-head{font-size:15px;padding:4px 4px 8px}
   .radio-browse-search{height:40px}
-  .radio-prov-list{width:82px;max-height:none;overflow:visible;padding-right:0}
+  .radio-prov-list{width:82px;padding-right:0}
   .radio-prov-item{font-size:13px;padding:9px 6px}
   .radio-group-head{font-size:14px}
 }

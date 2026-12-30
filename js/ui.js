@@ -10321,6 +10321,8 @@
       if (byUser) radioSetLocal(code, name);
       markActive(code);
       const s = ++listSeq;
+      /* 切换省份后右侧回到顶部，从第一条电台开始展示 */
+      panelEl.scrollTop = 0;
       panelEl.innerHTML = '<div class="radio-group-head">' + esc(name) + '</div>' +
         '<div class="radio-list">' + radioSkeletonHtml(6) + '</div>';
       let list;
@@ -10337,6 +10339,7 @@
         '<div class="radio-list"></div>';
       const le = panelEl.querySelector('.radio-list');
       if (!list.length) { le.innerHTML = '<div class="radio-loading">这个省份暂时没有电台</div>'; return; }
+      panelEl.scrollTop = 0;
       bindRadioRows(le, list, false);
     }
 
