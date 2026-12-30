@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="msBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE9A8"/>
+      <stop offset=".55" stop-color="#FFC957"/>
+      <stop offset="1" stop-color="#F0932A"/>
+    </linearGradient>
+    <linearGradient id="msShade" x1="0" y1="24" x2="0" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7A4A05" stop-opacity="0"/>
+      <stop offset="1" stop-color="#7A4A05" stop-opacity=".32"/>
+    </linearGradient>
+    <linearGradient id="msDisc" x1="18" y1="22" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4A3C25"/>
+      <stop offset=".55" stop-color="#2C2315"/>
+      <stop offset="1" stop-color="#16110A"/>
+    </linearGradient>
+    <linearGradient id="msNote" x1="30" y1="16" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".55" stop-color="#FFF7E6"/>
+      <stop offset="1" stop-color="#FFE7C0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#msBg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#msShade)"/>
+  <path d="M9 20C11.5 10.6 20.8 6.2 33 5.8C22.5 8.2 15.6 12.6 12.3 21.8C11.2 23 8.3 22.2 9 20Z" fill="#fff" opacity=".34"/>
+
+  <ellipse cx="30" cy="51" rx="17" ry="4" fill="#7A4A05" opacity=".34"/>
+
+  <g>
+    <circle cx="44" cy="42" r="15" fill="url(#msDisc)" opacity=".95"/>
+    <circle cx="44" cy="42" r="10.4" fill="none" stroke="#fff" stroke-width="1" opacity=".16"/>
+    <circle cx="44" cy="42" r="7" fill="none" stroke="#fff" stroke-width="1" opacity=".12"/>
+    <path d="M33.4 32.6a13.4 13.4 0 0 1 6.6-3.7" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round" opacity=".34"/>
+  </g>
+
+  <g>
+    <path d="M28.4 44.6V17.8l18.6-3.4v24.4" fill="none" stroke="url(#msNote)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M28.4 24.2 47 20.8" fill="none" stroke="url(#msNote)" stroke-width="3" stroke-linecap="round"/>
+    <ellipse cx="23.6" cy="45.4" rx="5.2" ry="4.1" fill="url(#msNote)" transform="rotate(-18 23.6 45.4)"/>
+    <ellipse cx="42.2" cy="40" rx="5.2" ry="4.1" fill="url(#msNote)" transform="rotate(-18 42.2 40)"/>
+    <path d="M20.4 42.6a4.6 3.2 0 0 1 3.6-2.2" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round" opacity=".75"/>
+  </g>
+
+  <path d="M49.4 11.2l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1z" fill="#fff" opacity=".9"/>
+  <circle cx="11.4" cy="47.6" r="1.4" fill="#fff" opacity=".6"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".52" stroke-width="1"/>
+</svg>

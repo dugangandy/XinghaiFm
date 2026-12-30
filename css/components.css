@@ -2013,7 +2013,7 @@ body.radio-list-route .search{display:none !important}
 }
 
 .home-quick{
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;
   padding:14px;border-radius:18px;
   background:var(--home-card-bg);
   border:1px solid var(--home-card-line);
@@ -2036,7 +2036,7 @@ body.radio-list-route .search{display:none !important}
   color:var(--txt);white-space:nowrap;
 }
 @media (min-width:980px){
-  /* 桌面宽卡片里快捷入口横排图标 + 文案，避免四个图标被拉得过散 */
+  /* 桌面宽卡片里快捷入口横排图标 + 文案，避免五个图标被拉得过散 */
   .home-quick-item{flex-direction:row;justify-content:center;gap:10px;padding:6px 10px}
 }
 

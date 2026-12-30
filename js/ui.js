@@ -2334,16 +2334,17 @@
   }
 
   /* ── 首页：快捷入口 + 来源库分类 ──────────────────────
-     顶部四宫格，图标是 assets/home 下的 3D 质感 SVG；
+     顶部五宫格，图标是 assets/home 下的 3D 质感 SVG；
      下方每个分类一块卡片：有声书每块露一行 3 张，影视露两行 6 张。
      「换一换」只轮换本块的起始位置，不重绘整页；「更多」进分类页看全部。
      没有分类的库（如平铺音乐库）回退成「全部专辑」一块，照常可以换一换。 */
-  /* 首页快捷入口：命名跟底部五栏完全一致（有声书 / 广播 / 影视），
+  /* 首页快捷入口：命名跟底部五栏完全一致（有声书 / 广播 / 音乐 / 影视），
      同一个入口两套名字（听广播 / 广播）会让人以为是两个东西 */
   const HOME_QUICK = [
     { key: 'hot',       label: '热听榜', img: 'assets/home/quick-hot.svg' },
     { key: 'audiobook', label: '有声书', img: 'assets/home/quick-audiobook.svg' },
     { key: 'radio',     label: '广播',   img: 'assets/home/quick-radio.svg' },
+    { key: 'music',     label: '音乐',   img: 'assets/home/quick-music.svg' },
     { key: 'movie',     label: '影视',   img: 'assets/home/quick-movie.svg' }
   ];
   const HOME_SHUF = {};             // 来源库 id|sectionId -> 该块「换一换」的起始下标
@@ -12792,6 +12793,7 @@
           if (q === 'hot') go('#/hot');
           else if (q === 'audiobook') switchToTab('audiobook');
           else if (q === 'radio') switchToTab('radio');
+          else if (q === 'music') switchToTab('music');
           else if (q === 'movie') switchToTab('video');
           break;
         }
