@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>星海 FM · 发现页全屏播放器效果图</title>
+<style>
+/* ═══════════════════════════════════════════════════════════
+   星海 FM · 发现页重构效果图（整页沉浸单曲播放器 + 上下滑切歌）
+   单文件、无外链、封面/图标全内联。仅效果图，未改业务代码。
+   画板：?shot=phone | drag | tablet | edge | desktop | all(默认)
+   ═══════════════════════════════════════════════════════════ */
+:root{
+  --font:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --num:"DIN Alternate","Helvetica Neue",Arial,sans-serif;
+  --ease:cubic-bezier(.22,.9,.24,1);
+  --ink:#F6F4F7;
+  --ink-2:rgba(246,244,247,.66);
+  --ink-3:rgba(246,244,247,.42);
+  --line:rgba(255,255,255,.12);
+  --fill:rgba(255,255,255,.10);
+  --fill-2:rgba(255,255,255,.16);
+  --accent:#FF6B7E;
+  --accent-2:#FF9A6B;
+  --card-r:18px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:var(--font);background:#07060A;color:var(--ink);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer}
+.i{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.i.fill{fill:currentColor;stroke:none}
+
+/* ── 说明区 ── */
+.spec{max-width:1180px;margin:0 auto;padding:38px 28px 8px}
+.spec h1{font-size:20px;font-weight:800;letter-spacing:.01em;margin:0 0 6px}
+.spec p{font-size:13px;line-height:1.7;color:#B9B4C2;margin:0;max-width:900px}
+.spec .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.spec .chip{font-size:12px;color:#E7E3EC;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);border-radius:999px;padding:6px 12px}
+.spec .chip b{color:#FF9A8B;font-weight:700}
+
+/* ── 画板 ── */
+#board{display:flex;flex-wrap:wrap;gap:40px 44px;align-items:flex-start;padding:26px 28px 60px;max-width:1600px;margin:0 auto}
+.cell{display:flex;flex-direction:column;gap:12px}
+.cell .cap{font-size:12.5px;color:#CFC9D8;line-height:1.6;max-width:390px}
+.cell .cap b{color:#fff;font-weight:700}
+.cell .cap .tag{display:inline-block;font-size:11px;color:#FFB6A8;border:1px solid rgba(255,120,120,.35);border-radius:6px;padding:1px 7px;margin-right:6px}
+
+.phone{position:relative;background:#000;border-radius:46px;padding:10px;box-shadow:0 40px 90px -40px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.06)}
+.screen{position:relative;overflow:hidden;border-radius:38px;background:#0B0A10}
+.notch{position:absolute;top:12px;left:50%;transform:translateX(-50%);width:120px;height:26px;background:#000;border-radius:0 0 16px 16px;z-index:40}
+.notch::after{content:"";position:absolute;top:8px;left:50%;transform:translateX(-50%);width:56px;height:8px;border-radius:5px;background:#111}
+.homestrip{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:130px;height:4px;border-radius:3px;background:rgba(255,255,255,.5);z-index:45}
+
+/* ── 播放页 ── */
+.stage{position:absolute;inset:0;overflow:hidden}
+.dv-page{position:absolute;inset:0;display:flex;flex-direction:column;will-change:transform}
+.amb{position:absolute;inset:-20%;z-index:0;filter:blur(58px) saturate(1.05) brightness(.7)}
+.amb-veil{position:absolute;inset:0;z-index:1;
+  background:linear-gradient(180deg,rgba(8,7,12,.42) 0%,rgba(8,7,12,.12) 30%,rgba(8,7,12,.55) 66%,rgba(8,7,12,.92) 100%)}
+.dv-top{position:relative;z-index:20;display:flex;align-items:center;gap:10px;padding:calc(46px + env(safe-area-inset-top,0px)) 16px 0}
+.chip-btn{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgba(10,10,16,.34);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(8px)}
+.dv-brand{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;letter-spacing:.16em;color:rgba(255,255,255,.86);
+  background:rgba(10,10,16,.30);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:7px 13px;backdrop-filter:blur(8px)}
+.dv-brand .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent)}
+.dv-top .more{margin-left:auto}
+
+.dv-body{position:relative;z-index:15;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;padding:0 26px}
+.cover{position:relative;width:min(100%,46vh);max-width:100%;aspect-ratio:1/1;border-radius:var(--card-r);overflow:hidden;margin:18px auto 0;
+  box-shadow:0 30px 60px -30px rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.08);flex:none}
+.cover .art{position:absolute;inset:0}
+.cover .grain{position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.10) 1px,transparent 1px);background-size:5px 5px;opacity:.35;mix-blend-mode:overlay}
+.cover .disc{position:absolute;right:-14%;bottom:-14%;width:52%;aspect-ratio:1;border-radius:50%;
+  background:radial-gradient(circle at 50% 50%,rgba(0,0,0,.35) 0 38%,rgba(255,255,255,.14) 39% 40%,rgba(0,0,0,.22) 41% 100%);opacity:.55}
+.cover .cc{position:absolute;left:16px;bottom:12px;font:800 15px/1 var(--num);letter-spacing:.2em;color:rgba(255,255,255,.5)}
+.meta{margin-top:22px;flex:none}
+.meta h1{font-size:23px;font-weight:800;letter-spacing:.01em;margin:0;color:#fff;text-shadow:0 2px 18px rgba(0,0,0,.5);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta .artist{margin-top:8px;font-size:13.5px;color:var(--ink-2);display:flex;align-items:center;gap:8px}
+.meta .artist .pill{font-size:10.5px;color:#FFC7BD;border:1px solid rgba(255,150,140,.4);border-radius:5px;padding:1px 6px}
+.lyric{margin-top:20px;flex:none;min-height:52px}
+.lyric .cur{font-size:15.5px;font-weight:700;color:rgba(255,255,255,.94);line-height:1.5}
+.lyric .nxt{font-size:15.5px;color:rgba(255,255,255,.44);line-height:1.5;margin-top:3px}
+.lyric .credit{font-size:12.5px;color:var(--ink-3)}
+
+.dv-bottom{position:relative;z-index:15;margin-top:auto;padding:16px 26px calc(22px + env(safe-area-inset-bottom,0px));flex:none}
+.prog{display:flex;align-items:center;gap:10px}
+.prog .t{font:600 11px/1 var(--num);color:var(--ink-3);min-width:34px;text-align:center}
+.prog .bar{position:relative;flex:1;height:3px;border-radius:3px;background:rgba(255,255,255,.20)}
+.prog .bar i{position:absolute;left:0;top:0;height:100%;border-radius:3px;background:linear-gradient(90deg,#FFD9CF,#FF8E7E)}
+.prog .bar .knob{position:absolute;top:50%;width:9px;height:9px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.transport{display:flex;align-items:center;justify-content:center;gap:34px;margin-top:18px}
+.tbtn{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;color:rgba(255,255,255,.9)}
+.tbtn .i{width:26px;height:26px}
+.playbig{width:66px;height:66px;border-radius:50%;display:grid;place-items:center;background:#F6F4F7;color:#0B0A10;box-shadow:0 12px 26px -10px rgba(0,0,0,.6)}
+.playbig .i{width:28px;height:28px}
+.acts{display:flex;align-items:center;justify-content:center;gap:36px;margin-top:18px;color:rgba(255,255,255,.82)}
+.acts .ab{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:10.5px;color:var(--ink-3)}
+.acts .ab.like{color:#FF7E93}
+.acts .ab .i{width:24px;height:24px}
+
+/* 拖动提示 */
+.dv-page.nxt .dv-top{opacity:0}
+.hand{position:absolute;z-index:60;left:50%;bottom:13%;width:54px;height:54px;transform:translate(-50%,-50%);border-radius:50%;
+  background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.7);box-shadow:0 10px 24px -8px rgba(0,0,0,.7);backdrop-filter:blur(4px)}
+.hand::after{content:"";position:absolute;left:50%;top:50%;width:16px;height:16px;transform:translate(-50%,-50%);border-radius:50%;background:#fff}
+.dragtag{position:absolute;z-index:60;left:50%;top:8%;transform:translateX(-50%);font:700 12px/1 var(--num);letter-spacing:.16em;color:#fff;
+  background:rgba(255,90,110,.9);border-radius:999px;padding:7px 14px;box-shadow:0 8px 20px -8px rgba(255,90,110,.9)}
+.guide{position:absolute;z-index:58;left:0;right:0;top:0;height:100%;pointer-events:none}
+.guide .ln{position:absolute;left:0;right:0;height:1px;background:repeating-linear-gradient(90deg,rgba(255,255,255,.32) 0 6px,transparent 6px 12px)}
+
+/* 边界提示 */
+.toast{position:absolute;z-index:70;left:50%;bottom:210px;transform:translateX(-50%);font-size:12.5px;font-weight:600;color:#fff;
+  background:rgba(18,16,24,.86);border:1px solid rgba(255,255,255,.14);border-radius:999px;padding:9px 16px;backdrop-filter:blur(8px);white-space:nowrap;
+  box-shadow:0 12px 30px -14px rgba(0,0,0,.9)}
+
+/* 桌面网格对照 */
+.desktop{width:1440px;height:900px;position:relative;background:#F6F6FB;border-radius:16px;overflow:hidden;border:1px solid rgba(0,0,0,.08);box-shadow:0 40px 90px -50px rgba(0,0,0,.6)}
+.dk-head{height:64px;display:flex;align-items:center;gap:26px;padding:0 30px;border-bottom:1px solid rgba(20,20,40,.07);background:#F6F6FB}
+.dk-logo{font-weight:900;color:#17171F;font-size:16px}
+.dk-tab{font-size:14px;color:#8A8A9A}
+.dk-tab.on{color:#C93F17;font-weight:800;position:relative}
+.dk-tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-21px;height:3px;border-radius:3px;background:#FF6B3D}
+.dk-main{padding:26px 30px}
+.dk-title{font-size:20px;font-weight:800;color:#17171F;margin:0 0 18px}
+.dk-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:22px 18px}
+.dk-card .c{width:100%;aspect-ratio:1;border-radius:12px}
+.dk-card .n{font-size:13px;color:#2A2A38;margin-top:9px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-card .s{font-size:11.5px;color:#9A9AAA;margin-top:3px}
+.dk-note{position:absolute;left:30px;bottom:22px;font-size:12px;color:#8A8A9A}
+
+@media (max-width:560px){ #board{gap:28px;padding:20px 16px 50px} .spec{padding:26px 18px 4px} }
+</style>
+</head>
+<body>
+<div class="spec">
+  <h1>发现页重构 · 整页沉浸单曲播放器（心动模式数据 + 上下滑切歌）</h1>
+  <p>替换现有「发现」页的推荐歌单网格：进入即整屏单曲、自动播放心动批次；上滑下一首、下滑上一首，跟手拖动、松手吸附。曲目来自网易云心动模式接口，队列尾部自动续批。</p>
+  <div class="chips">
+    <span class="chip">方向 <b>上滑=下一首 / 下滑=上一首</b></span>
+    <span class="chip">阈值 <b>≥0.4 屏高 或 ≥0.3px/ms</b></span>
+    <span class="chip">动画 <b>280–320ms 吸附</b></span>
+    <span class="chip">覆盖端 <b>手机 + 平板（≤1023.98px）</b></span>
+    <span class="chip">导航 <b>顶底栏全隐藏 · 左上悬浮收起</b></span>
+  </div>
+</div>
+
+<div id="board"></div>
+
+<script>
+(function(){
+  var ICON = {
+    chev:'<svg class="i" viewBox="0 0 24 24"><path d="M6 10l6 6 6-6"/></svg>',
+    more:'<svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>',
+    prev:'<svg class="i" viewBox="0 0 24 24"><path d="M18 6L8 12l10 6z" fill="currentColor" stroke="none"/><rect x="5" y="6" width="2" height="12" rx="1" fill="currentColor" stroke="none"/></svg>',
+    next:'<svg class="i" viewBox="0 0 24 24"><path d="M6 6l10 6-10 6z" fill="currentColor" stroke="none"/><rect x="17" y="6" width="2" height="12" rx="1" fill="currentColor" stroke="none"/></svg>',
+    play:'<svg class="i fill" viewBox="0 0 24 24"><path d="M8 5l12 7-12 7z"/></svg>',
+    pause:'<svg class="i fill" viewBox="0 0 24 24"><rect x="7" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.4" y="5" width="3.6" height="14" rx="1.2"/></svg>',
+    heart:'<svg class="i fill" viewBox="0 0 24 24"><path d="M12 20s-7-4.6-9-9.2C1.6 7.6 3.7 4.5 7 4.5c2 0 3.4 1.2 5 3 1.6-1.8 3-3 5-3 3.3 0 5.4 3.1 4 6.3C19 15.4 12 20 12 20z"/></svg>',
+    download:'<svg class="i" viewBox="0 0 24 24"><path d="M12 3v12M7 11l5 5 5-5M5 21h14"/></svg>',
+    list:'<svg class="i" viewBox="0 0 24 24"><path d="M4 7h12M4 12h12M4 17h8"/><path d="M18 9v8"/><circle cx="18" cy="18.5" r="1.6" fill="currentColor" stroke="none"/></svg>'
+  };
+  var PALS = {
+    a:['#6E2440','#C4486B','#FF8E7E'],
+    b:['#1E3A5F','#3D7EA6','#8ED0D6'],
+    c:['#3A2C5E','#7B5BC4','#D7A8F0'],
+    d:['#5A3116','#C57A3A','#FFD08A']
+  };
+  function amb(pal){ return 'radial-gradient(120% 90% at 20% 0%,'+pal[1]+' 0%,'+pal[0]+' 55%,#0A0810 100%)'; }
+  function coverArt(pal){
+    return '<div class="art" style="background:radial-gradient(120% 120% at 30% 20%,'+pal[2]+' 0%,'+pal[1]+' 46%,'+pal[0]+' 100%)"></div>'+
+           '<div class="disc"></div><div class="grain"></div>';
+  }
+  function dvPage(o){
+    o = o||{};
+    var pal = PALS[o.pal||'a'];
+    return '<div class="dv-page'+(o.cls?(' '+o.cls):'')+'" style="'+(o.style||'')+'">'+
+      '<div class="amb" style="background:'+amb(pal)+'"></div><div class="amb-veil"></div>'+
+      '<div class="dv-top">'+
+        '<button class="chip-btn" aria-label="收起">'+ICON.chev+'</button>'+
+        '<span class="dv-brand"><span class="dot"></span>发现 · 心动模式</span>'+
+        '<button class="chip-btn more" aria-label="更多">'+ICON.more+'</button>'+
+      '</div>'+
+      '<div class="dv-body">'+
+        '<div class="cover">'+coverArt(pal)+'<span class="cc">'+(o.corner||'XINGHAI · FM')+'</span></div>'+
+        '<div class="meta"><h1>'+(o.title||'晚风心里吹')+'</h1>'+
+          '<div class="artist"><span>'+(o.artist||'阿梨粤')+'</span><span class="pill">Hi-Res</span></div></div>'+
+        '<div class="lyric">'+
+          '<div class="cur">'+(o.l1||'愿晚风心里吹 吹散我的泪')+'</div>'+
+          '<div class="nxt">'+(o.l2||'似风筝把你追 永远等你归')+'</div>'+
+        '</div>'+
+      '</div>'+
+      '<div class="dv-bottom">'+
+        '<div class="prog"><span class="t">01:12</span><div class="bar"><i style="width:'+(o.pct||32)+'%"></i><span class="knob" style="left:'+(o.pct||32)+'%"></span></div><span class="t">03:45</span></div>'+
+        '<div class="transport">'+
+          '<button class="tbtn" aria-label="上一首">'+ICON.prev+'</button>'+
+          '<button class="playbig" aria-label="暂停">'+(o.playing===false?ICON.play:ICON.pause)+'</button>'+
+          '<button class="tbtn" aria-label="下一首">'+ICON.next+'</button>'+
+        '</div>'+
+        '<div class="acts">'+
+          '<span class="ab like">'+ICON.heart+'<span>收藏</span></span>'+
+          '<span class="ab">'+ICON.download+'<span>下载</span></span>'+
+          '<span class="ab">'+ICON.list+'<span>列表</span></span>'+
+        '</div>'+
+      '</div>'+
+      (o.extra||'')+
+    '</div>';
+  }
+  function phone(inner,w,h){
+    return '<div class="phone"><div class="screen" style="width:'+w+'px;height:'+h+'px">'+
+      '<div class="notch"></div>'+inner+'<div class="homestrip"></div></div></div>';
+  }
+  function cell(cap,inner,w,h){
+    return '<div class="cell">'+phone(inner,w,h)+'<div class="cap">'+cap+'</div></div>';
+  }
+
+  var boards = {};
+
+  boards.phone = function(){
+    return cell('<span class="tag">默认态</span><b>进入即整屏单曲</b>：大封面 + 双行歌词 + 贴底进度/控制；顶底栏隐藏，仅左上悬浮「收起」。自动播放心动批次。',
+      '<div class="stage">'+dvPage({pal:'a',title:'晚风心里吹',artist:'阿梨粤',pct:34})+'</div>',390,844);
+  };
+
+  boards.drag = function(){
+    var cur = dvPage({pal:'a',title:'晚风心里吹',artist:'阿梨粤',pct:46,cls:'cur',style:'transform:translateY(-36%)'});
+    var nxt = dvPage({pal:'b',title:'若把你',artist:'刘珂矣',pct:0,playing:false,cls:'nxt',style:'transform:translateY(58%)'});
+    var extra = '<div class="dragtag">上滑中 · 36%</div>'+
+      '<div class="guide"><div class="ln" style="top:36%"></div></div>';
+    return cell('<span class="tag">拖动 / 松手吸附</span><b>跟手拖动，松手吸附</b>：当前页上移、下一首封面从底部进入；位移 ≥0.4 屏或速度 ≥0.3px/ms 即切下一页，否则回弹。',
+      '<div class="stage">'+cur+nxt+extra+'</div>',390,844);
+  };
+
+  boards.edge = function(){
+    var p = dvPage({pal:'a',title:'晚风心里吹',artist:'阿梨粤',pct:12});
+    var ex = '<div class="toast">已经是第一首</div>';
+    return cell('<span class="tag">边界态</span><b>首条下滑 = 橡胶带阻尼 + 提示</b>：页面轻微下移后回弹，不发起取链、不切歌；末尾上滑则由心动 tail 自动续下一批。',
+      '<div class="stage">'+p+ex+'</div>',390,844);
+  };
+
+  boards.tablet = function(){
+    return cell('<span class="tag">平板竖向</span><b>834×1112</b>：同版式放大，封面更大、留白对齐；顶底栏同样隐藏。',
+      '<div class="stage">'+dvPage({pal:'c',title:'若把你',artist:'刘珂矣',pct:58,l1:'我把你画成花 未开的一朵花',l2:'再把思念一点一滴 画成雨落下'})+'</div>',834,1112);
+  };
+
+  boards.desktop = function(){
+    var names=[['晚风心里吹','阿梨粤'],['若把你','刘珂矣'],['孤勇者','陈奕迅'],['起风了','买辣椒也用券'],['海底','一支榴莲'],['光年之外','G.E.M.'],['晴天','周杰伦'],['漠河舞厅','柳爽'],['罗生门','梨冻紧'],['水星记','郭顶'],['夜曲','周杰伦'],['花海','周杰伦']];
+    var pals=['a','b','c','d'];
+    var cards = names.map(function(n,i){
+      var pal=PALS[pals[i%4]];
+      return '<div class="dk-card"><div class="c" style="background:radial-gradient(120% 120% at 30% 20%,'+pal[2]+','+pal[1]+' 55%,'+pal[0]+')"></div>'+
+        '<div class="n">'+n[0]+'</div><div class="s">'+n[1]+'</div></div>';
+    }).join('');
+    var inner = '<div class="desktop"><div class="dk-head"><div class="dk-logo">星海 FM</div>'+
+      '<div class="dk-tab on">推荐</div><div class="dk-tab">发现</div><div class="dk-tab">排行榜</div><div class="dk-tab">歌手</div><div class="dk-tab">精选</div></div>'+
+      '<div class="dk-main"><h2 class="dk-title">全部推荐歌单</h2><div class="dk-grid">'+cards+'</div></div>'+
+      '<div class="dk-note">桌面端（&gt;1023.98px）保持现有歌单网格，不做沉浸播放器。</div></div>';
+    return '<div class="cell">'+inner+'<div class="cap"><span class="tag">桌面对照</span><b>桌面不改</b>：仍为推荐歌单网格（此画板仅示意，非本次重点）。</div></div>';
+  };
+
+  var q = new URLSearchParams(location.search).get('shot')||'all';
+  var order = q==='all' ? ['phone','drag','edge','tablet','desktop'] : (boards[q]?[q]:['phone','drag']);
+  var board = document.getElementById('board');
+  board.innerHTML = order.map(function(k){ return boards[k]?boards[k]():''; }).join('');
+})();
+</script>
+</body>
+</html>
