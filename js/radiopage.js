@@ -19,6 +19,8 @@
 
   let ui = {
     go: function (hash) { location.hash = hash; },
+    /* 电台播放页返回：交给主界面按「进入播放页前的广播页面」回去（全部电台 / 分类子页等） */
+    back: function () { location.hash = '#/radio'; },
     toast: function () {},
     openMenu: null,
     sleepMenu: null,
@@ -1762,7 +1764,7 @@
       const act = e.target.closest('[data-rpp]');
       if (act && wrap.contains(act)) {
         const kind = act.dataset.rpp;
-        if (kind === 'collapse') { ui.go('#/radio'); return; }
+        if (kind === 'collapse') { ui.back(); return; }
         if (kind === 'item-menu') { openItemMenu(); return; }
         if (kind === 'follow') {
           const on = FM.ytradio.toggleFollow(c.id);
@@ -1786,7 +1788,7 @@
           startLiveFromPage({ fresh: true });
           return;
         }
-        if (kind === 'back-list') { ui.go('#/radio'); return; }
+        if (kind === 'back-list') { ui.back(); return; }
         if (kind === 'retry-list') { loadDay(c, c.dayOff, { force: true }); return; }
         if (kind === 'retry-station') {
           c.el.innerHTML = pageHtml(c.station);

@@ -154,6 +154,7 @@
     if (RP) {
       RP.configure({
         go: go,
+        back: goBack,
         toast: toast,
         openMenu: openMenu,
         sleepMenu: sleepMenu,
@@ -1299,6 +1300,9 @@
   let routeStarted = false;
   /* 分类全部页是否由站内点进来：冷启动深链 / 刷新后桌面返回不能 history.back()（会离开应用） */
   let abcatFromApp = false;
+  /* 广播：进入电台播放页前所在的广播页面（#/radio、全部电台 #/radio/browse、分类子页等），
+     播放页按返回时落回这里，见 channelBack */
+  let radioReturnHash = '';
   /* 启动时按当前 hash 预置轨迹：走欢迎页（库还没恢复、没调 route）时也先记好首页，
      否则第一次点进音乐 / 广播频道，轨迹里只有频道自己，返回会直接退出 App */
   function initChannelTrail() {
@@ -1456,6 +1460,11 @@
   function channelBack() {
     if (navLocked()) { toast(NAV_LOCK_TIP); return true; }
     if (state.q) { route(); return true; }
+    /* 广播电台播放页：先回进入播放页的那个广播页面（全部电台 / 分类子页 / 列表页签），
+       不要一律落到 #/radio 的默认页签，那样从「全部电台」进来会被甩回「地方台」 */
+    if (state.view === 'radio' && state.radioId && !RADIO_SUB_TITLES[state.radioId] && radioReturnHash) {
+      return goHashHome(radioReturnHash);
+    }
     /* 本地有声书页内搜索：先收起搜索页回到分类浏览，别直接退频道 */
     if (state.view === 'audiobook' && state.abSearchOpen) { closeAbSearch(); return true; }
     /* 喜马拉雅/云听页签内的子页（专辑详情 / 曲目列表等）返回固定回各自来源首页，
@@ -1997,6 +2006,13 @@
     /* 顶层频道轨迹：记录频道之间的跳转，频道首页返回时回上一个频道（如首页 → 广播 → 返回首页）；
        启动时的初始轨迹由 initChannelTrail 预置，这里不再用“首条路由”判断，避免走欢迎页启动时漏记首页 */
     if (isTopTab(state.view)) FM.channelNav.trailPush(channelTrail, state.view);
+    /* 广播：记下播放页的来源页面。列表页 / 子页（中央台·地方台 / 全部电台 / 分类）都记，
+       电台播放页沿用上一条；离开广播频道就清掉，从别处点电台仍按老规则回 #/radio */
+    if (state.view === 'radio') {
+      if (!state.radioId || RADIO_SUB_TITLES[state.radioId]) radioReturnHash = location.hash || '#/radio';
+    } else {
+      radioReturnHash = '';
+    }
     if (state.view === 'dlRemove') state.dlSel = {};
     if (state.view === 'dlMore') state.dlMoreSel = {};
     if (state.view.indexOf('dl') === 0 || state.view === 'downloads') {
@@ -19192,6 +19208,7 @@
         } else {
           const ch = channelOfTrack(t);
           if (ch === 'music') goChannelHome('music', { musicMode: (t && t.music) ? 'online' : 'local' });
+          else if (ch === 'radio' && radioReturnHash && location.hash !== radioReturnHash) goHashHome(radioReturnHash);
           else if (ch && !atChannelHome(ch)) goChannelHome(ch);
         }
       }
