@@ -279,7 +279,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 .xp{display:none}
 #sheet.is-xmly .xp{
-  --xp-cov:clamp(160px,min(calc(100vw - 108px),calc(100vh - 436px)),244px);
+  --xp-cov:clamp(160px,min(calc(100vw - 108px),calc(100vh - 450px)),244px);
   position:relative;z-index:2;
   flex:1;min-height:0;width:100%;max-width:520px;margin:0 auto;
   display:flex;flex-direction:column;
@@ -311,43 +311,66 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 
 .xp-main{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px;overflow:hidden}
 
-/* 标题 / 专辑 / 主播 */
+/* 标题 / 节目名 / 主播：整块居中，与居中封面同一条中轴；
+   标题（24/32 主文字）> 节目名（14/20 次级）> 主播（13.5/20 次级 + 头像） */
 .xp-meta{
-  width:var(--xp-cov);
-  margin:16px 0 0 calc(50% - var(--xp-cov) * .5 + 31px);
+  width:100%;
+  margin:14px 0 0;
   min-width:0;
+  display:flex;flex-direction:column;align-items:center;
+  text-align:center;
 }
 .xp-title{
-  margin:0;font-size:24px;line-height:32px;font-weight:700;letter-spacing:-.01em;
-  color:var(--pg-txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  margin:0;width:100%;
+  font-size:24px;line-height:32px;font-weight:700;letter-spacing:-.01em;
+  color:var(--pg-txt);text-align:center;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+  overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;
 }
+.xp-title.is-cut{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .xp-album{
-  display:inline-flex;align-items:center;gap:2px;max-width:100%;margin-top:8px;
-  font-size:14px;line-height:22px;font-weight:400;color:var(--pg-txt);text-align:left;
+  display:inline-flex;align-items:center;justify-content:center;gap:2px;max-width:100%;margin-top:6px;
+  font-size:14px;line-height:20px;font-weight:500;color:var(--pg-sub);text-align:left;
 }
 .xp-album span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .xp-album .i{width:15px;height:15px;flex:none;color:var(--pg-accent)}
 @media (hover:hover){
   .xp-album:hover span{color:var(--pg-accent)}
 }
-.xp-anchor{display:flex;align-items:center;gap:9px;margin-top:14px;min-height:30px;min-width:0;width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.xp-anchor{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;min-height:30px;min-width:0;width:auto;max-width:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .xp-anchor:disabled{cursor:default}
 .xp-anchor:not(:disabled):hover .xp-anchor-name{color:var(--pg-accent)}
-.xp-anchor-arrow{flex:none;width:15px;height:15px;color:var(--pg-dim);opacity:0;transition:opacity .15s}
-.xp-anchor:not(:disabled):hover .xp-anchor-arrow,.xp-anchor:focus-visible .xp-anchor-arrow{opacity:1}
+/* 箭头退出文档流，避免占用宽度把居中的头像 + 主播名挤偏 */
+.xp-anchor-arrow{display:none}
 .xp-ava{
   width:30px;height:30px;border-radius:50%;overflow:hidden;flex:none;
   display:grid;place-items:center;background:var(--pg-cont);border:1px solid var(--pg-line);color:var(--pg-dim);
 }
 .xp-ava img{width:100%;height:100%;object-fit:cover;display:block}
 .xp-anchor-name{
-  flex:1;min-width:0;font-size:13.5px;line-height:20px;font-weight:400;color:var(--pg-txt);
+  flex:0 1 auto;min-width:0;font-size:13.5px;line-height:20px;font-weight:400;color:var(--pg-sub);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 
+/* 标题被截断时的完整标题卡片（轻触任意处 / Esc 关闭，不挤动封面与控制区） */
+.xp-titlepop{
+  position:fixed;inset:0;z-index:30;
+  display:grid;place-items:center;padding:28px 24px;
+  background:color-mix(in srgb,var(--pg-bg) 78%,transparent);
+}
+.xp-titlepop[hidden]{display:none}
+.xp-titlepop-card{
+  max-width:min(100%,380px);max-height:100%;overflow-y:auto;
+  padding:16px 18px;border-radius:16px;
+  background:var(--pg-high);color:var(--pg-txt);
+  box-shadow:var(--pg-cover-shadow);
+  font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.005em;
+}
+.xp-titlepop-card p{margin:0;overflow-wrap:anywhere}
+
 /* 封面 */
 .xp-cov{
-  position:relative;flex:none;width:var(--xp-cov);height:var(--xp-cov);margin:24px auto 0;
+  position:relative;flex:none;width:var(--xp-cov);height:var(--xp-cov);margin:22px auto 0;
   border-radius:22px;overflow:hidden;display:grid;place-items:center;
   background:linear-gradient(160deg,var(--c1,#271D1B),var(--c2,#3D322F));
   box-shadow:var(--pg-cover-shadow);
@@ -360,7 +383,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 .xp-cov.has-photo .xp-cov-char{display:none}
 
 /* 控制行：上一集 · 后退 · 播放 · 前进 · 下一集 */
-.xp-ctl{flex:none;display:flex;align-items:center;justify-content:center;gap:14px;margin-top:22px}
+.xp-ctl{flex:none;display:flex;align-items:center;justify-content:center;gap:14px;margin-top:20px}
 .xp-cbtn{
   width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
   color:var(--pg-sub);transition:background .16s,transform .12s,color .16s;
@@ -393,7 +416,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
 }
 
 /* 进度条：整宽轨道 + 下方两端时间 */
-.xp-scrub-wrap{flex:none;margin-top:22px}
+.xp-scrub-wrap{flex:none;margin-top:20px}
 .xp-scrub-wrap .scrub{width:100%}
 #xpScrub{height:18px}
 #xpScrub .scrub-track{height:3px;border-radius:2px;background:var(--pg-track)}
@@ -405,7 +428,7 @@ html.fm-light #sheet.is-book .ac-fav.on{color:var(--pg-accent)}
   transform:translate(50%,-50%) scale(1);
 }
 .xp-times{
-  display:flex;justify-content:space-between;margin-top:10px;
+  display:flex;justify-content:space-between;margin-top:8px;
   font-size:12px;line-height:16px;font-weight:500;color:var(--pg-sub);
   font-variant-numeric:tabular-nums;letter-spacing:.01em;
 }
@@ -436,13 +459,17 @@ html.fm-light .xp-times .tnum{color:var(--pg-sub)}
 /* 矮屏紧凑一点，避免底部项被挤出视口 */
 @media (max-height:640px){
   .xp-meta{margin-top:10px}
+  .xp-album{margin-top:4px}
+  .xp-anchor{margin-top:8px}
   .xp-cov{margin-top:14px}
   .xp-ctl{margin-top:14px}
   .xp-scrub-wrap{margin-top:14px}
   .xp-bot{padding-top:4px}
 }
+/* 横竖屏切换：矮屏横屏时标题区收窄限宽，避免整宽换行过长 */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
   #sheet.is-xmly .xp-main{overflow-y:auto}
+  .xp-meta{width:min(100%,520px);margin-left:auto;margin-right:auto}
 }
 
 /* ══════════════════════════════════════════════════════════════════

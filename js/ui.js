@@ -107,7 +107,8 @@
       mpLrcCur: $('mpLrcCur'), mpLrcDur: $('mpLrcDur'), mpLrcScrub: $('mpLrcScrub'),
       mpLrcLike: $('mpLrcLike'), mpLrcBack: $('mpLrcBack'), mpLrcPlay: $('mpLrcPlay'), mpLrcNext: $('mpLrcNext'),
       /* 喜马拉雅播放页（XMPlus 版式，仅 #sheet.is-xmly 显示） */
-      xpRoot: $('xpRoot'), xpCollapse: $('xpCollapse'), xpTitle: $('xpTitle'), xpAlbum: $('xpAlbum'), xpAlbumText: $('xpAlbumText'),
+      xpRoot: $('xpRoot'), xpCollapse: $('xpCollapse'), xpTitle: $('xpTitle'), xpTitlePop: $('xpTitlePop'), xpTitleFull: $('xpTitleFull'),
+      xpAlbum: $('xpAlbum'), xpAlbumText: $('xpAlbumText'),
       xpAvaImg: $('xpAvaImg'), xpAnchorName: $('xpAnchorName'), xpAnchor: $('xpAnchor'), xpCov: $('xpCov'), xpCovImg: $('xpCovImg'), xpCovChar: $('xpCovChar'),
       xpPrev: $('xpPrev'), xpBack: $('xpBack'), xpPlay: $('xpPlay'), xpFwd: $('xpFwd'), xpNext: $('xpNext'),
       xpScrub: $('xpScrub'), xpTip: $('xpTip'), xpCur: $('xpCur'), xpDur: $('xpDur'),
@@ -14486,6 +14487,57 @@
   let xpAnchorSeq = 0;
   let xpAnchorFor = '';
   let xpAnchorUid = '';
+  /* 标题最多两行；被截断时点标题弹出完整标题卡片（不挤动封面 / 控制区），
+     短标题不截断则不响应点击，避免无意义地弹窗 */
+  let xpTitleRaf = 0;
+  function xpTitleIsCut() {
+    const el = refs.xpTitle;
+    if (!el) return false;
+    return el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
+  }
+  function xpCloseTitlePop() {
+    if (!refs.xpTitlePop || refs.xpTitlePop.hidden) return;
+    const focusInside = refs.xpTitlePop.contains(document.activeElement);
+    refs.xpTitlePop.hidden = true;
+    const main = refs.xpRoot && refs.xpRoot.querySelector('.xp-main');
+    if (main) main.inert = false;
+    if (focusInside && refs.xpTitle) {
+      try { refs.xpTitle.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
+  function xpSyncTitleState() {
+    xpTitleRaf = 0;
+    const el = refs.xpTitle;
+    if (!el) return;
+    const cut = xpTitleIsCut();
+    el.classList.toggle('is-cut', cut);
+    if (cut) {
+      el.setAttribute('role', 'button');
+      el.setAttribute('tabindex', '0');
+    } else {
+      el.removeAttribute('role');
+      el.removeAttribute('tabindex');
+      xpCloseTitlePop();
+    }
+  }
+  function xpScheduleTitleSync() {
+    if (xpTitleRaf) return;
+    xpTitleRaf = requestAnimationFrame(xpSyncTitleState);
+  }
+  function xpOpenTitlePop() {
+    const el = refs.xpTitle;
+    if (!el || !refs.xpTitlePop || !refs.xpTitleFull || !xpTitleIsCut()) return;
+    const t = P.current;
+    refs.xpTitleFull.textContent = (t && t.title) || el.textContent || '';
+    refs.xpTitlePop.hidden = false;
+    const main = refs.xpRoot && refs.xpRoot.querySelector('.xp-main');
+    if (main) main.inert = true;
+    const card = refs.xpTitlePop.querySelector('.xp-titlepop-card');
+    if (card) {
+      card.setAttribute('tabindex', '-1');
+      try { card.focus({ preventScroll: true }); } catch (e) {}
+    }
+  }
   function xpSetAnchor(anchor, artist) {
     const a = anchor || {};
     const name = a.nickname || artist || '';
@@ -14522,19 +14574,24 @@
   }
   function paintXp(t) {
     if (!t || !refs.xpRoot) return;
+    xpCloseTitlePop();
+    if (refs.xpTitleFull) refs.xpTitleFull.textContent = '';
     if (refs.xpTitle) {
       refs.xpTitle.textContent = t.title || '—';
       refs.xpTitle.title = t.title || '';
+      refs.xpTitle.classList.remove('is-cut');
     }
     const alb = String(t.album || '').trim();
     const albumTxt = alb || '喜马拉雅有声书';
     if (refs.xpAlbumText) refs.xpAlbumText.textContent = albumTxt;
     if (refs.xpAlbum) {
       const canOpen = !!t.albumId;
-      refs.xpAlbum.title = canOpen ? '查看专辑详情' : '';
+      refs.xpAlbum.title = canOpen ? (albumTxt + ' · 查看专辑详情') : albumTxt;
+      refs.xpAlbum.setAttribute('aria-label', canOpen ? ('查看专辑详情：' + albumTxt) : albumTxt);
       refs.xpAlbum.disabled = !canOpen;
       refs.xpAlbum.hidden = !canOpen && !alb;
     }
+    xpScheduleTitleSync();
     xpLookupAnchor(t);
     /* 封面：有图贴图，没图用标题散列出的底色 + 首字（与专辑卡兜底同一套配色） */
     const cover = String(t.image || t.pic || t.cover || '');
@@ -16166,6 +16223,19 @@
     /* 喜马拉雅播放页（XMPlus 版式）：收起 / 专辑 / ±15 / 播放 / 切集 / 底部五项 */
     if (refs.xpRoot) {
       refs.xpCollapse.addEventListener('click', closeSheet);
+      if (refs.xpTitle) {
+        refs.xpTitle.addEventListener('click', xpOpenTitlePop);
+        refs.xpTitle.addEventListener('keydown', function (e) {
+          if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+          if (!xpTitleIsCut()) return;
+          e.preventDefault();
+          e.stopPropagation();     /* 空格默认会触发全局播放/暂停，标题上只用来展开完整标题 */
+          xpOpenTitlePop();
+        });
+      }
+      if (refs.xpTitlePop) refs.xpTitlePop.addEventListener('click', xpCloseTitlePop);
+      window.addEventListener('resize', xpScheduleTitleSync);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(xpScheduleTitleSync);
       refs.xpAlbum.addEventListener('click', openXpAlbum);
       if (refs.xpAnchor) refs.xpAnchor.addEventListener('click', openXpAnchor);
       refs.xpPlay.addEventListener('click', function () { P.toggle(); });
@@ -16446,6 +16516,8 @@
       FM.viz.start();
     }
     if (refs.sheet.classList.contains('is-music')) mpAfterOpen();
+    /* 播放页显示后才能量出标题是否被截断（隐藏时尺寸为 0） */
+    if (refs.xpRoot) xpScheduleTitleSync();
   }
 
   /* 当前播放页是否启用频谱画布：喜马拉雅 / 本地有声书两套页面都没有它 */
@@ -16586,6 +16658,7 @@
     refs.sheet.classList.remove('open');
     refs.sheet.classList.remove('mp-open');
     refs.sheet.classList.remove('mp-lrc-open');
+    xpCloseTitlePop();
     mpPanelOpen = false;
     mpLrcOpen = false;
     refs.sheet.setAttribute('aria-hidden', 'true');
@@ -16775,6 +16848,12 @@
       if (e.target && e.target.closest && (e.target.closest('#odMultiRoot') || (onlineState.dailySel && e.target.closest('.menu-pop')))) return;
       /* 首页自动补扫期间临时切库：播放快捷键全部停用，避免暂停中的曲目被播放/切集到别的库 */
       if (document.body.classList.contains('home-scanning')) return;
+      /* 完整标题卡片打开时：Esc 关闭，其余按键一律吞掉，避免空格 / 方向键误触播放操作 */
+      if (refs.xpTitlePop && !refs.xpTitlePop.hidden) {
+        if (e.key === 'Escape') { e.preventDefault(); xpCloseTitlePop(); }
+        else if (e.key === 'Tab') e.preventDefault();
+        return;
+      }
       /* 「我的」页也显示底部迷你播放条，播放快捷键与其它顶层页保持一致 */
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (P.kind === 'video') wakeUi();
@@ -18976,6 +19055,7 @@
      菜单、封面预览、播放页这些各只有一处，按层级从高到低单独收。 */
   function closeTopLayer() {
     if (!refs.modalRoot) return false;   /* 还没 init 完，壳里按了返回 */
+    if (refs.xpTitlePop && !refs.xpTitlePop.hidden) { xpCloseTitlePop(); return true; }
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }
     if (layerStack.length) { layerStack[layerStack.length - 1](); return true; }
