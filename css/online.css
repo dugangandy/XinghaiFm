@@ -3230,82 +3230,38 @@ body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-sub .i{width:11px;
 
 /* ════════════════════════════════════════════════════════════
  * 发现页 · 整页沉浸单曲播放器（手机 / 平板）
- * 上滑=下一首 / 下滑=上一首，跟手拖动、松手吸附；顶底栏隐藏
+ * 复用音乐播放器：每首歌一张 .dv-ghost.is-music 完整页（与 #sheet.is-music 同结构，
+ * 样式见 css/player-music.css）；这里只负责分页容器：
+ * 上滑=下一首 / 下滑=上一首，跟手拖动时相邻曲目的完整播放器页实时滑入
  * 数据：心动模式 heart 批次（js/ui.js onlineDiscoverPlayerHtml / dv*）
  * ════════════════════════════════════════════════════════════ */
-.online-view.is-discover-player{position:fixed;inset:0;z-index:55;margin:0;padding:0;background:#08070C;overflow:hidden}
+.online-view.is-discover-player{position:fixed;inset:0;z-index:55;margin:0;padding:0;background:#07080c;overflow:hidden}
 .online-view.is-discover-player .oh-head{display:none}
 body.dv-open #playerbar{display:none}
 .online-view.is-discover-player .online-body{height:100%;padding:0;margin:0;overflow:hidden}
-.dv-chip:focus-visible,.dv-tbtn:focus-visible,.dv-play:focus-visible,.dv-ab:focus-visible,.dv-retry:focus-visible{outline:2px solid #FF8E7E;outline-offset:2px;border-radius:12px}
-.dv-root{position:absolute;inset:0;overflow:hidden;color:#F6F4F7;
-  -webkit-user-select:none;user-select:none;font-family:inherit}
-.dv-pager{position:absolute;inset:0;overflow:hidden;touch-action:none}
-.dv-page{position:absolute;inset:0;display:flex;flex-direction:column;will-change:transform}
-.dv-page[data-slot="cur"]{z-index:2}
-.dv-page[data-slot="prev"],.dv-page[data-slot="next"]{pointer-events:none}
-.dv-page[data-slot="prev"]{transform:translateY(-100%)}
-.dv-page[data-slot="next"]{transform:translateY(100%)}
-.dv-page[data-slot="prev"] .dv-top,.dv-page[data-slot="next"] .dv-top,
-.dv-page[data-slot="prev"] .dv-bottom,.dv-page[data-slot="next"] .dv-bottom{display:none}
-.dv-amb{position:absolute;inset:-20%;z-index:0;background-size:cover;background-position:center;pointer-events:none;
-  background-color:#141020;filter:blur(58px) saturate(1.05) brightness(.66);opacity:.9}
-.dv-amb-veil{position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(180deg,rgba(8,7,12,.34) 0%,rgba(8,7,12,.10) 30%,rgba(8,7,12,.55) 66%,rgba(8,7,12,.94) 100%)}
-.dv-top{position:relative;z-index:20;display:flex;align-items:center;gap:10px;padding:calc(12px + env(safe-area-inset-top,0px)) 16px 0}
-.dv-chip{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:#fff;
-  background:rgba(10,10,16,.34);border:1px solid rgba(255,255,255,.16);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.dv-chip .i{width:22px;height:22px}
-.dv-brand{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;letter-spacing:.14em;
-  color:rgba(255,255,255,.86);background:rgba(10,10,16,.30);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:7px 13px}
-.dv-brand i{width:6px;height:6px;border-radius:50%;background:#FF6B7E;box-shadow:0 0 10px #FF6B7E}
-.dv-more{margin-left:auto}
-.dv-body{position:relative;z-index:15;display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;padding:0 clamp(18px,6vw,42px)}
-.dv-cover{position:relative;width:min(100%,46vh);max-width:100%;aspect-ratio:1/1;border-radius:18px;overflow:hidden;
-  margin:16px auto 0;flex:none;background:linear-gradient(135deg,#2A2440,#101018);
-  box-shadow:0 30px 60px -30px rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.08)}
-.dv-cover img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;-webkit-user-drag:none;user-select:none}
-.dv-cover .dv-init{position:absolute;inset:0;display:grid;place-items:center;font-size:clamp(48px,18vw,120px);font-weight:800;color:rgba(255,255,255,.5)}
-.dv-cover.has-photo .dv-init{display:none}
-.dv-meta{margin-top:20px;flex:none}
-.dv-title{font-size:clamp(20px,5.6vw,26px);font-weight:800;color:#fff;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 2px 18px rgba(0,0,0,.5)}
-.dv-artist{margin-top:8px;font-size:13.5px;color:rgba(246,244,247,.66);display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dv-lyric{margin-top:18px;flex:none;min-height:48px;overflow:hidden}
-.dv-l1{font-size:15.5px;font-weight:700;color:rgba(255,255,255,.94);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dv-l2{font-size:15.5px;color:rgba(255,255,255,.42);line-height:1.5;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dv-bottom{position:relative;z-index:15;margin-top:auto;flex:none;padding:16px clamp(18px,6vw,42px) calc(20px + env(safe-area-inset-bottom,0px))}
-.dv-prog{display:flex;align-items:center;gap:10px}
-.dv-t{font:600 11px/1 "DIN Alternate",Arial,sans-serif;color:rgba(246,244,247,.42);min-width:34px;text-align:center}
-.dv-bar{position:relative;flex:1;height:3px;border-radius:3px;background:rgba(255,255,255,.20);cursor:pointer}
-.dv-bar i{position:absolute;left:0;top:0;height:100%;width:0;border-radius:3px;background:linear-gradient(90deg,#FFD9CF,#FF8E7E)}
-.dv-bar b{position:absolute;top:50%;left:0;width:10px;height:10px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.5)}
-.dv-transport{display:flex;align-items:center;justify-content:center;gap:clamp(26px,9vw,44px);margin-top:16px}
-.dv-tbtn{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;color:rgba(255,255,255,.9)}
-.dv-tbtn .i{width:26px;height:26px}
-.dv-play{width:66px;height:66px;border-radius:50%;display:grid;place-items:center;background:#F6F4F7;color:#0B0A10;box-shadow:0 12px 26px -10px rgba(0,0,0,.6)}
-.dv-play .i{width:28px;height:28px}
-.dv-acts{display:flex;align-items:center;justify-content:center;gap:clamp(26px,10vw,40px);margin-top:14px}
-.dv-ab{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:10.5px;color:rgba(246,244,247,.5)}
-.dv-ab .i{width:24px;height:24px}
-.dv-ab.on{color:#FF7E93}
+.dv-root{position:absolute;inset:0;overflow:hidden;color:#f4f6fa;
+  -webkit-user-select:none;user-select:none}
+.dv-pager{position:absolute;inset:0;overflow:visible;touch-action:none;will-change:transform}
+.dv-ghost{position:absolute;inset:0;overflow:hidden;background:#07080c;backface-visibility:hidden}
+.dv-ghost[data-slot="cur"]{z-index:2}
+.dv-ghost[data-slot="prev"],.dv-ghost[data-slot="next"]{pointer-events:none}
+.dv-ghost[data-slot="prev"]{transform:translateY(-100%)}
+.dv-ghost[data-slot="next"]{transform:translateY(100%)}
+.dv-ghost[data-slot="prev"]::after,.dv-ghost[data-slot="next"]::after{
+  content:"";position:absolute;inset:0;z-index:9;pointer-events:none;background:rgba(4,5,8,.28)}
+.dv-ghost.is-music .sheet-art-img,.dv-ghost.is-music .cover-img{pointer-events:none;-webkit-user-drag:none}
+/* 内层 .sheet-inner 是滚动容器：浏览器按它自己的 touch-action 决定是否接管手势，
+   不关掉会在第一下上滑时触发 pointercancel（原生滚动接管），发现页的跟手翻页就断了 */
+.dv-ghost.is-music .sheet-inner{touch-action:none;overscroll-behavior:contain}
 .dv-state{position:absolute;inset:0;z-index:18;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;padding:24px;text-align:center;color:rgba(246,244,247,.7);font-size:14px}
 .dv-root.is-empty .dv-state,.dv-root.is-loading .dv-state{display:flex}
 .dv-root.is-empty .dv-pager,.dv-root.is-loading .dv-pager{visibility:hidden}
-.dv-state .dv-spin{width:30px;height:30px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#FF8E7E;animation:dvspin .8s linear infinite}
-.dv-state .dv-retry{margin-top:4px;height:36px;padding:0 18px;border-radius:999px;background:#FF6B7E;color:#fff;font-weight:700;font-size:13px}
+.dv-state .dv-spin{width:30px;height:30px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#22d3ee;animation:dvspin .8s linear infinite}
+.dv-state .dv-retry{margin-top:4px;height:36px;padding:0 18px;border-radius:999px;background:#f4f6fa;color:#0b0c10;font-weight:700;font-size:13px;border:0}
 @keyframes dvspin{to{transform:rotate(360deg)}}
-.dv-root.is-switching .dv-pager{opacity:.82;transition:opacity .2s}
-.dv-page.dv-in-up{animation:dvinUp .32s cubic-bezier(.22,.9,.24,1)}
-.dv-page.dv-in-down{animation:dvinDown .32s cubic-bezier(.22,.9,.24,1)}
-@keyframes dvinUp{from{transform:translateY(16%);opacity:.35}to{transform:translateY(0);opacity:1}}
-@keyframes dvinDown{from{transform:translateY(-16%);opacity:.35}to{transform:translateY(0);opacity:1}}
-@media (prefers-reduced-motion:reduce){.dv-page.dv-in-up,.dv-page.dv-in-down{animation:none}}
-@media (min-width:620px) and (max-width:979.98px){
-  .dv-cover{width:min(100%,52vh)}
-  .dv-title{font-size:26px}
-}
-@media (max-width:360px){
-  .dv-body,.dv-bottom{padding-left:14px;padding-right:14px}
-}
+.dv-wait{position:absolute;left:0;right:0;top:50%;z-index:17;display:none;flex-direction:column;align-items:center;gap:12px;color:rgba(246,244,247,.78);font-size:13px;pointer-events:none}
+.dv-wait .dv-spin{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#22d3ee;animation:dvspin .8s linear infinite}
+.dv-root.is-waiting .dv-wait{display:flex}
 
 
 /* ════════════════════════════════════════════════════════════
