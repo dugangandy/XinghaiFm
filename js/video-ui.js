@@ -10,7 +10,7 @@
   if (!FM) return;
 
   const HOME = '#/video/online';
-  const PREFERRED = { bili: 'hot', hongguo: 'discover', live: 'rec_huya' };
+  const PREFERRED = { bili: 'hot', hongguo: 'recommend', live: 'rec_huya' };
   /* 平台强调色（MyDouyin 深色态取值），注入 --vd-accent 驱动页签下划线 / 主按钮 */
   const ACCENT = { bili: '#FB7299', hongguo: '#FF4D3D', live: '#10B981' };
   /* 切换平台页的展示目录：与效果图 plan/video-online-mockup.html 一致。
@@ -36,7 +36,11 @@
     back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
     gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.2 14.6a1.6 1.6 0 0 0 .32 1.76l.06.06a1.9 1.9 0 1 1-2.7 2.7l-.06-.06a1.6 1.6 0 0 0-1.76-.32 1.6 1.6 0 0 0-.98 1.47V21a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-1.05-1.47 1.6 1.6 0 0 0-1.76.32l-.06.06a1.9 1.9 0 1 1-2.7-2.7l.06-.06a1.6 1.6 0 0 0 .32-1.76 1.6 1.6 0 0 0-1.47-.98H3a1.9 1.9 0 1 1 0-3.8h.1a1.6 1.6 0 0 0 1.47-1.05 1.6 1.6 0 0 0-.32-1.76l-.06-.06a1.9 1.9 0 1 1 2.7-2.7l.06.06a1.6 1.6 0 0 0 1.76.32H9a1.6 1.6 0 0 0 .98-1.47V3a1.9 1.9 0 1 1 3.8 0v.1a1.6 1.6 0 0 0 .98 1.47 1.6 1.6 0 0 0 1.76-.32l.06-.06a1.9 1.9 0 1 1 2.7 2.7l-.06.06a1.6 1.6 0 0 0-.32 1.76V9a1.6 1.6 0 0 0 1.47.98H21a1.9 1.9 0 1 1 0 3.8h-.1a1.6 1.6 0 0 0-1.47.98z"/></svg>',
     eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.3A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7-.4 1.1-1.3 2.5-2.6 3.8M6.6 6.6C4.5 8 3 10 2 12c1 2.5 5 7 10 7 1.5 0 2.9-.4 4.1-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
-    globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.7 3.9 5.8 3.9 9s-1.3 6.3-3.9 9M12 3c-2.6 2.7-3.9 5.8-3.9 9s1.3 6.3 3.9 9"/></svg>'
+    globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.7 3.9 5.8 3.9 9s-1.3 6.3-3.9 9M12 3c-2.6 2.7-3.9 5.8-3.9 9s1.3 6.3 3.9 9"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>',
+    list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+    share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>'
   };
   function allPlats() { return PLATFORMS.concat([NETDISK]); }
   /* 平台显隐偏好（仅界面偏好，存 FM.store；不改后端白名单）：
@@ -85,7 +89,8 @@
   const ST = {
     status: null, statusAt: 0,
     hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
-    token: 0
+    token: 0,
+    imm: null            /* 刷剧沉浸流状态：{ io, feed, items, cursor, active, seq, rate, loading } */
   };
 
   function esc(s) {
@@ -116,12 +121,10 @@
 
   function isRemoteDesktop() { return !!(FM.video && FM.video.isRemoteDesktop && FM.video.isRemoteDesktop()); }
 
-  /* ── 清理上一页的播放资源 ── */
-  function cleanup() {
-    if (ST.timer) { clearInterval(ST.timer); ST.timer = 0; }
-    if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
-    /* 先断掉 report 引用与 session：避免清 src / pause 时把 0 进度写给刚结束的会话 */
+  /* 停掉当前播放（播放页 / 刷剧流共用）：先断 report 与 session 再清 video，避免补报 0 进度 */
+  function stopMedia() {
     ST.report = null;
+    if (ST.timer) { clearInterval(ST.timer); ST.timer = 0; }
     const session = ST.session;
     ST.session = null;
     if (ST.hls) { try { ST.hls.destroy(); } catch (e) {} ST.hls = null; }
@@ -131,6 +134,19 @@
       try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
     }
     if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
+  }
+  /* 退出刷剧沉浸流：断开观察器 + 撤掉 body.vd-imm（壳层顶栏/全屏填充随之恢复） */
+  function stopImmersive() {
+    const imm = ST.imm;
+    ST.imm = null;
+    if (imm && imm.io) { try { imm.io.disconnect(); } catch (e) {} }
+    try { document.body.classList.remove('vd-imm-route'); } catch (e) {}
+  }
+  /* ── 清理上一页的播放资源 ── */
+  function cleanup() {
+    if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
+    stopImmersive();
+    stopMedia();
   }
 
   function parse(sub) {
@@ -340,6 +356,12 @@
       const fd = await FM.video.feed(mode, channel, '');
       if (token !== ST.token) return;
       const items = (fd && fd.items) || [];
+      const chan = list.find(function (c) { return c.id === channel; }) || {};
+      /* 红果「刷剧」频道（kind=short_feed）→ 全屏竖屏滑动沉浸流（mockup video-online-feed-*） */
+      if (chan.kind === 'short_feed' && items.length) {
+        renderImmersive(box, mode, channel, list, items, (fd && fd.cursor) || '', token);
+        return;
+      }
       const pills = list.map(function (c) {
         return '<button type="button" class="vd-pill' + (c.id === channel ? ' on' : '') + '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
       }).join('');
@@ -353,6 +375,266 @@
       box.innerHTML = shell(msgBox('加载失败', (e && e.message) || '频道流读取失败',
         '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="retry">重试</button></div>'));
     }
+  }
+
+  /* ── 刷剧沉浸流（红果「刷剧」频道 kind=short_feed；视觉基准 mockup feed-dark）──
+   * 全屏竖排 scroll-snap：每屏一张作品卡（封面糊底 + 视频层），当前屏自动解析并播放；
+   * 翻到下一屏释放上一会话（沿用播放页的会话/上报/转码兜底约定）。 */
+  function immDetailHash(mode, id) {
+    return HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id);
+  }
+  function slideHtml(mode, it, idx) {
+    const cover = FM.video.imageUrl(it.cover);
+    const title = String(it.title || '');
+    const sub = String(it.subtitle || '');
+    const abs = String((it.extra && it.extra.abstract) || '');
+    const total = Number(it.totalEpisodes) || 0;
+    const detail = immDetailHash(mode, it.id);
+    const avatar = String((it.author || title || '影').trim()).charAt(0) || '影';
+    const epLabel = total > 1 ? ('选集(' + total + ')') : '选集';
+    return '<section class="vd-slide" data-vd-slide="' + idx + '">' +
+      '<div class="vd-slidebg">' + (cover ? '<img alt="" src="' + esc(cover) + '" loading="' + (idx < 2 ? 'eager' : 'lazy') + '">' : '') + '</div>' +
+      '<video class="vd-immvideo" playsinline webkit-playsinline preload="none"></video>' +
+      '<button type="button" class="vd-immplay" data-vd-act="immPlay" hidden aria-label="播放">' + IC.play + '</button>' +
+      '<div class="vd-immmsg" hidden></div>' +
+      '<div class="vd-immrail">' +
+        '<button type="button" class="vd-immuser" data-vd-go="' + esc(detail) + '" aria-label="查看详情与选集"><span>' + esc(avatar) + '</span></button>' +
+        '<button type="button" class="vd-rimmbtn" data-vd-go="' + esc(detail) + '">' + IC.list + '<em>' + esc(epLabel) + '</em></button>' +
+        '<button type="button" class="vd-rimmbtn" data-vd-act="immShare">' + IC.share + '<em>分享</em></button>' +
+      '</div>' +
+      '<div class="vd-immcap">' +
+        '<h1>' + esc(title) + '</h1>' +
+        (sub ? '<div class="vd-immmeta">' + esc(sub) + '</div>' : '') +
+        (abs ? '<p class="vd-immdesc">' + esc(abs) + '</p><button type="button" class="vd-immmore" data-vd-act="immMore">展开</button>' : '') +
+      '</div>' +
+      '<div class="vd-immprog"><div class="vd-track"><span class="vd-played"></span><span class="vd-dot"></span></div></div>' +
+      '<div class="vd-immbar">' +
+        '<button type="button" class="vi-b" data-vd-act="immPlay" aria-label="播放/暂停"><span class="ic-pause">' + IC.pause + '</span><span class="ic-play">' + IC.play + '</span></button>' +
+        '<span class="vd-immsp"></span>' +
+        '<button type="button" class="vi-b" data-vd-act="immRate"><em>倍速</em></button>' +
+        '<button type="button" class="vi-b" data-vd-go="' + esc(detail) + '"><em>' + esc(epLabel) + '</em></button>' +
+      '</div>' +
+    '</section>';
+  }
+  function paintImmPlaying(imm) {
+    if (!imm || !imm.root) return;
+    const playing = !!(ST.video && !ST.video.paused && !ST.video.ended);
+    imm.root.classList.toggle('is-playing', playing);
+  }
+  function paintImmProgress(slide, video) {
+    const prog = slide && slide.querySelector('.vd-immprog');
+    if (!prog) return;
+    const dur = (isFinite(video.duration) && video.duration > 0) ? video.duration : 0;
+    const r = dur ? Math.min(1, Math.max(0, (video.currentTime || 0) / dur)) : 0;
+    const played = prog.querySelector('.vd-played');
+    const dot = prog.querySelector('.vd-dot');
+    if (played) played.style.width = (r * 100) + '%';
+    if (dot) dot.style.left = (r * 100) + '%';
+  }
+
+  function activateSlide(feed, idx, token) {
+    const imm = ST.imm;
+    if (!imm || imm.active === idx) return;
+    imm.active = idx;
+    stopMedia();
+    const slide = feed.querySelector('.vd-slide[data-vd-slide="' + idx + '"]');
+    const it = imm.items[idx];
+    if (!slide || !it) return;
+    const video = slide.querySelector('.vd-immvideo');
+    const msg = slide.querySelector('.vd-immmsg');
+    const playBtn = slide.querySelector('.vd-immplay');
+    const seq = ++imm.seq;
+    msg.hidden = true;
+    playBtn.hidden = true;
+    const setMsg = function (text) {
+      if (ST.imm !== imm || imm.seq !== seq) return;
+      msg.hidden = false;
+      msg.textContent = text;
+    };
+    (async function () {
+      try {
+        const session = await FM.video.play({ mode: imm.mode, id: it.id, routeId: 'route-0', episodeIndex: 0 });
+        if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) { try { FM.video.release(session.sessionId); } catch (e) {} return; }
+        ST.session = session;
+        let stream = session.streamUrl;
+        if (!session.isLive && session.streamType !== 'hls' && isHevc(session.videoCodec) && !canHevc()) {
+          try {
+            const tr = await FM.video.transcode(session.sessionId);
+            if (tr && tr.streamUrl) stream = tr.streamUrl;
+          } catch (e) {}
+        }
+        if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) return;
+        if (!stream) { setMsg('无法播放：没有拿到播放地址，滑动看下一个'); return; }
+        ST.video = video;
+        const fail = function (text) { if (ST.video === video && ST.imm === imm) setMsg(text); };
+        video.addEventListener('error', function () { fail('此内容无法播放（编码或线路不支持）'); });
+        mountStream(video, session, stream, function () { fail('视频流加载失败，滑动看下一个'); });
+        video.addEventListener('loadedmetadata', function () {
+          if (ST.video !== video) return;
+          const pos = Number(session.resumePositionSec) || 0;
+          if (!session.isLive && pos > 3 && isFinite(video.duration) && pos < video.duration - 2) {
+            try { video.currentTime = pos; } catch (e) {}
+          }
+        });
+        video.addEventListener('timeupdate', function () { if (ST.video === video) paintImmProgress(slide, video); });
+        /* report 绑定本次的 video + session：切屏/离页后旧事件一律丢弃（与播放页同一约定） */
+        const report = function (finished) {
+          if (ST.video !== video || ST.session !== session) return;
+          try { FM.video.progress(progressBody(session, video, finished)); } catch (e) {}
+        };
+        ST.report = report;
+        video.addEventListener('play', function () {
+          if (ST.video !== video) return;
+          playBtn.hidden = true;
+          paintImmPlaying(imm);
+        });
+        video.addEventListener('pause', function () {
+          if (ST.video !== video) return;
+          paintImmPlaying(imm);
+          if (!video.ended) { report(false); playBtn.hidden = false; }
+        });
+        video.addEventListener('ended', function () {
+          if (ST.video !== video) return;
+          report(true);
+          paintImmPlaying(imm);
+          if (idx + 1 < imm.items.length) {
+            const next = feed.querySelector('.vd-slide[data-vd-slide="' + (idx + 1) + '"]');
+            if (next) {
+              try { feed.scrollTo({ top: next.offsetTop, behavior: 'smooth' }); } catch (e) { feed.scrollTop = next.offsetTop; }
+            }
+          }
+        });
+        if (ST.timer) clearInterval(ST.timer);
+        ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
+        try { video.playbackRate = imm.rate || 1; } catch (e) {}
+        paintImmPlaying(imm);
+        try {
+          const pr = video.play();
+          if (pr && pr.catch) pr.catch(function () { if (ST.video === video) { playBtn.hidden = false; paintImmPlaying(imm); } });
+        } catch (e) { playBtn.hidden = false; }
+      } catch (e) {
+        setMsg((e && e.message) || '播放地址解析失败，滑动看下一个');
+      }
+    })();
+  }
+
+  function loadImmMore(imm, token) {
+    if (!imm || imm.loading || !imm.cursor) return;
+    imm.loading = true;
+    FM.video.feed(imm.mode, imm.channel, imm.cursor).then(function (fd) {
+      if (ST.imm !== imm || ST.token !== token) return;
+      imm.loading = false;
+      const more = (fd && fd.items) || [];
+      imm.cursor = (fd && fd.cursor) || '';
+      if (!more.length) return;
+      const start = imm.items.length;
+      imm.feed.insertAdjacentHTML('beforeend', more.map(function (it, i) { return slideHtml(imm.mode, it, start + i); }).join(''));
+      more.forEach(function (it) { imm.items.push(it); });
+      const slides = imm.feed.querySelectorAll('.vd-slide');
+      for (let i = start; i < slides.length; i++) { if (imm.io) imm.io.observe(slides[i]); }
+    }).catch(function () {
+      if (ST.imm === imm) imm.loading = false;
+    });
+  }
+
+  function renderImmersive(box, mode, channel, channels, items, cursor, token) {
+    const tabs = (channels || []).filter(function (c) { return c && c.id && c.kind !== 'mine' && c.id !== 'mine' && c.id !== 'dynamic'; });
+    const tabsHtml = tabs.map(function (c) {
+      return '<button type="button" class="vd-immtab' + (c.id === channel ? ' on' : '') + '" data-vd-go="' +
+        HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
+    }).join('');
+    box.innerHTML = shell(
+      '<div class="vd-imm">' +
+        '<header class="vd-immhead">' +
+          '<button type="button" class="vd-immbrand" data-vd-go="' + HOME + '" aria-label="切换平台"><span class="bp">' + IC.play + '</span>' + IC.back + '</button>' +
+          '<div class="vd-immtabs">' + tabsHtml + '</div>' +
+        '</header>' +
+        '<div class="vd-immfeed">' + items.map(function (it, i) { return slideHtml(mode, it, i); }).join('') + '</div>' +
+      '</div>'
+    );
+    const root = box.querySelector('.vd-imm');
+    const feed = box.querySelector('.vd-immfeed');
+    if (!root || !feed) return;
+    try { document.body.classList.add('vd-imm-route'); } catch (e) {}
+    const imm = ST.imm = {
+      root: root, feed: feed, mode: mode, channel: channel, items: items.slice(),
+      cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null
+    };
+
+    /* 进度条：点击 / 拖动 seek 激活中的 slide（只响应 ST.video 所在那一屏） */
+    let drag = false;
+    const seekAt = function (ev) {
+      const v = ST.video;
+      if (!v || ST.imm !== imm) return;
+      const t = ev.target && ev.target.closest ? ev.target.closest('.vd-immprog') : null;
+      if (!t) return;
+      const slide = t.closest('.vd-slide');
+      if (!slide || slide.querySelector('video') !== v) return;
+      if (!isFinite(v.duration) || v.duration <= 0) return;
+      const r = t.getBoundingClientRect();
+      if (!r.width) return;
+      const x = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+      try { v.currentTime = x * v.duration; } catch (e) {}
+      paintImmProgress(slide, v);
+    };
+    feed.addEventListener('pointerdown', function (ev) {
+      const t = ev.target && ev.target.closest ? ev.target.closest('.vd-immprog') : null;
+      if (!t) return;
+      drag = true;
+      try { feed.setPointerCapture(ev.pointerId); } catch (e) {}
+      seekAt(ev);
+      ev.preventDefault();
+    });
+    feed.addEventListener('pointermove', function (ev) { if (drag) seekAt(ev); });
+    const endDrag = function () { drag = false; };
+    feed.addEventListener('pointerup', endDrag);
+    feed.addEventListener('pointercancel', endDrag);
+    /* 点画面空白处播放 / 暂停（按钮、链接各自走自己的委托） */
+    feed.addEventListener('click', function (ev) {
+      if (ST.imm !== imm) return;
+      if (ev.target.closest('[data-vd-go],[data-vd-act],.vd-immprog')) return;
+      const slide = ev.target.closest('.vd-slide');
+      if (!slide) return;
+      if (Number(slide.getAttribute('data-vd-slide')) !== imm.active) return;
+      const v = ST.video;
+      if (!v) return;
+      if (v.paused) { try { const p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+      else v.pause();
+    });
+
+    const onActive = function (idx) {
+      if (ST.imm !== imm) return;
+      if (idx !== imm.active) activateSlide(feed, idx, token);
+    };
+    if (typeof IntersectionObserver !== 'undefined') {
+      imm.io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (en.isIntersecting && en.intersectionRatio >= 0.55) {
+            onActive(Number(en.target.getAttribute('data-vd-slide')));
+          }
+        });
+      }, { root: feed, threshold: [0, 0.55, 1] });
+      feed.querySelectorAll('.vd-slide').forEach(function (s) { imm.io.observe(s); });
+    } else {
+      activateSlide(feed, 0, token);
+    }
+    /* 滚动兜底（无 IO 时切屏）+ 翻页：接近末尾 2 屏时带 cursor 取下一页 */
+    let raf = 0;
+    feed.addEventListener('scroll', function () {
+      if (ST.imm !== imm || raf) return;
+      raf = requestAnimationFrame(function () {
+        raf = 0;
+        if (ST.imm !== imm) return;
+        const h = feed.clientHeight || 1;
+        const idx = Math.min(imm.items.length - 1, Math.max(0, Math.round(feed.scrollTop / h)));
+        if (!imm.io) onActive(idx);
+        if (imm.cursor && !imm.loading && idx >= imm.items.length - 2) loadImmMore(imm, token);
+      });
+    }, { passive: true });
+    /* 兜底：首屏 IO 在部分环境不回调时启动第 1 屏 */
+    setTimeout(function () {
+      if (ST.imm === imm && imm.active < 0) activateSlide(feed, 0, token);
+    }, 350);
   }
 
   async function renderDetail(box, route, token) {
@@ -609,6 +891,41 @@
           const msg = (e && e.message) || '代理保存失败';
           if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
         });
+      } else if (act === 'immPlay') {
+        const v = ST.video;
+        if (!v) return;
+        if (v.paused) { try { const p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
+        else v.pause();
+      } else if (act === 'immRate') {
+        const imm = ST.imm;
+        if (!imm) return;
+        const rates = [1, 1.25, 1.5, 2];
+        imm.rate = rates[(rates.indexOf(imm.rate) + 1) % rates.length];
+        if (ST.video) { try { ST.video.playbackRate = imm.rate; } catch (e) {} }
+        const label = imm.rate === 1 ? '倍速' : (imm.rate + '×');
+        const ems = page ? page.querySelectorAll('[data-vd-act="immRate"] em') : [];
+        for (let i = 0; i < ems.length; i++) ems[i].textContent = label;
+      } else if (act === 'immShare') {
+        const slide = el.closest('.vd-slide');
+        const imm = ST.imm;
+        let url = '';
+        if (slide && imm) {
+          const it = imm.items[Number(slide.getAttribute('data-vd-slide'))];
+          if (it) url = location.origin + location.pathname + '#' + immDetailHash(imm.mode, it.id);
+        }
+        if (!url) return;
+        const done = function () { if (FM.ui && FM.ui.toast) { try { FM.ui.toast('链接已复制'); } catch (e2) {} } };
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(done, function () {
+              if (FM.ui && FM.ui.toast) { try { FM.ui.toast('复制失败：' + url); } catch (e2) {} }
+            });
+          } else if (FM.ui && FM.ui.toast) { try { FM.ui.toast(url); } catch (e2) {} }
+        } catch (e) {}
+      } else if (act === 'immMore') {
+        const cap = el.closest('.vd-immcap');
+        if (!cap) return;
+        el.textContent = cap.classList.toggle('open') ? '收起' : '展开';
       } else if (act === 'retry') {
         ST.status = null;
         rerender(page, []);
@@ -621,6 +938,11 @@
     if (document.hidden && typeof ST.report === 'function') {
       try { ST.report(false); } catch (e) {}
     }
+  });
+  /* 离开在线视频路由时兜底清理：沉浸流的 body.vd-imm 与播放会话不依赖下一次 view() 调用 */
+  window.addEventListener('hashchange', function () {
+    const h = location.hash || '';
+    if (!/^#\/video\/online(\/|$)/.test(h) && (ST.imm || ST.video || ST.session)) cleanup();
   });
 
   FM.videoUI = { channelHead: channelHead, view: view };

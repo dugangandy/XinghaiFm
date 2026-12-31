@@ -124,6 +124,66 @@
 .vd-psave { flex: none; height: 34px; padding: 0 16px; border-radius: 17px; appearance: none; border: 0; background: var(--cyan); color: #04212b; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .vd-psave:disabled { opacity: .55; cursor: default; }
 
+/* ── 刷剧沉浸流（mockup video-online-feed-*）──────────────────────
+   仅红果「刷剧」频道（kind=short_feed）渲染；视频层常暗，不随全局主题；
+   body.vd-imm-route 由 js/video-ui.js 进入/退出时增删。
+   底部控件避让底栏：--tabbar-h 仅手机端有值，桌面缺省 0；--sab 为安全区底部。 */
+body.vd-imm-route .view { padding: 0 !important; overflow: hidden !important; display: flex; flex-direction: column; }
+body.vd-imm-route .vd-page { padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body.vd-imm-route .vd-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+body.vd-imm-route .vd-srcbar { display: none; }
+.vd-imm { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #000; color: #fff; overflow: hidden; }
+.vd-imm svg { display: block; }
+.vd-immhead { position: absolute; left: 0; right: 0; top: 0; z-index: 6; height: calc(var(--sat, 0px) + 54px); padding: calc(var(--sat, 0px) + 8px) 12px 0; display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0)); pointer-events: none; }
+.vd-immhead > * { pointer-events: auto; }
+.vd-immbrand { appearance: none; flex: none; display: inline-flex; align-items: center; gap: 3px; height: 32px; padding: 0 9px 0 6px; border-radius: 16px; border: .5px solid rgba(255, 255, 255, .18); background: rgba(0, 0, 0, .42); color: rgba(255, 255, 255, .8); cursor: pointer; }
+.vd-immbrand .bp { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: linear-gradient(135deg, #38BDF8 0%, #0EA5E9 100%); color: #fff; }
+.vd-immbrand .bp svg { width: 13px; height: 13px; }
+.vd-immbrand > svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transform: rotate(-90deg); }
+.vd-immtabs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.vd-immtabs::-webkit-scrollbar { display: none; }
+.vd-immtab { appearance: none; flex: none; border: 0; background: none; padding: 8px 11px; font: inherit; font-size: 16px; font-weight: 600; color: rgba(255, 255, 255, .62); position: relative; white-space: nowrap; cursor: pointer; text-shadow: rgba(0, 0, 0, .7) 0 1px 4px; }
+.vd-immtab.on { color: #fff; font-weight: 700; }
+.vd-immtab.on::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); bottom: 1px; width: 18px; height: 2.5px; border-radius: 2px; background: #fff; }
+.vd-immfeed { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.vd-immfeed::-webkit-scrollbar { display: none; }
+.vd-slide { position: relative; height: 100%; min-height: 100%; scroll-snap-align: start; scroll-snap-stop: always; overflow: hidden; background: #000; }
+.vd-slidebg { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: #0b0c10; }
+.vd-slidebg img { width: 100%; height: 100%; object-fit: cover; display: block; filter: blur(16px) brightness(.55) saturate(1.05); transform: scale(1.18); }
+.vd-slidebg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, .55) 0%, rgba(0, 0, 0, .04) 30%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, .74) 100%); }
+.vd-immvideo { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: contain; display: block; background: transparent; }
+.vd-immmsg { position: absolute; left: 16px; right: 16px; top: 46%; transform: translateY(-50%); z-index: 3; text-align: center; font-size: 13px; line-height: 1.6; color: #fff; background: rgba(0, 0, 0, .66); border-radius: 12px; padding: 12px 14px; }
+.vd-immplay { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; width: 64px; height: 64px; border-radius: 50%; appearance: none; border: 0; background: rgba(0, 0, 0, .46); color: #fff; display: grid; place-items: center; cursor: pointer; padding: 0; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.vd-immplay svg { width: 26px; height: 26px; margin-left: 3px; }
+.vd-immrail { position: absolute; right: 8px; bottom: calc(var(--tabbar-h, 0px) + var(--sab, 0px) + 152px); z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.vd-immuser { appearance: none; border: 0; background: none; padding: 0; cursor: pointer; }
+.vd-immuser span { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; border: 1.5px solid #fff; background: linear-gradient(145deg, #0A1733 0%, #1E3A8A 56%, #38BDF8 100%); color: #fff; font-size: 19px; font-weight: 800; }
+.vd-rimmbtn { appearance: none; border: 0; background: none; padding: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 56px; color: #fff; }
+.vd-rimmbtn svg { width: 29px; height: 29px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .55)); }
+.vd-rimmbtn em { font-style: normal; font-size: 12px; line-height: 16px; font-weight: 600; text-shadow: rgba(0, 0, 0, .7) 0 1px 4px; }
+.vd-immcap { position: absolute; left: 12px; right: 82px; bottom: calc(var(--tabbar-h, 0px) + var(--sab, 0px) + 122px); z-index: 5; color: #fff; }
+.vd-immcap h1 { margin: 0; font-size: 17px; line-height: 22px; font-weight: 700; text-shadow: rgba(0, 0, 0, .7) 0 1px 4px; }
+.vd-immmeta { margin-top: 3px; font-size: 12px; line-height: 16px; color: rgba(255, 255, 255, .75); text-shadow: rgba(0, 0, 0, .7) 0 1px 4px; }
+.vd-immdesc { margin: 5px 0 0; font-size: 14px; line-height: 20px; color: rgba(255, 255, 255, .9); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-shadow: rgba(0, 0, 0, .7) 0 1px 4px; }
+.vd-immcap.open .vd-immdesc { -webkit-line-clamp: 7; }
+.vd-immmore { appearance: none; border: 0; background: none; padding: 4px 0 0; color: rgba(255, 255, 255, .82); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; display: block; }
+.vd-immprog { position: absolute; left: 12px; right: 12px; bottom: calc(var(--tabbar-h, 0px) + var(--sab, 0px) + 70px); z-index: 5; padding: 10px 0; cursor: pointer; touch-action: none; }
+.vd-immprog .vd-track { position: relative; height: 2px; border-radius: 1px; background: rgba(255, 255, 255, .28); }
+.vd-immprog .vd-played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 1px; background: #fff; }
+.vd-immprog .vd-dot { position: absolute; left: 0; top: 50%; transform: translate(-50%, -50%); width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+.vd-immbar { position: absolute; left: 12px; right: 12px; bottom: calc(var(--tabbar-h, 0px) + var(--sab, 0px) + 18px); z-index: 5; height: 40px; border-radius: 12px; background: rgba(15, 15, 15, .58); border: .5px solid rgba(255, 255, 255, .14); display: flex; align-items: center; padding: 0 4px; color: #fff; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.vd-immbar .vi-b { appearance: none; border: 0; background: none; color: #fff; height: 100%; padding: 0 9px; display: flex; align-items: center; gap: 4px; cursor: pointer; font: inherit; }
+.vd-immbar .vi-b svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.vd-immbar .vi-b em { font-style: normal; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vd-immbar .vd-immsp { flex: 1; }
+.vd-immbar .ic-pause, .vd-immbar .ic-play { display: inline-flex; }
+.vd-imm.is-playing .ic-play { display: none; }
+.vd-imm:not(.is-playing) .ic-pause { display: none; }
+@media (max-width: 760px) {
+  body.vd-imm-route .topbar { display: none !important; }
+}
+
 @media (max-width: 640px) {
   .vd-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 12px 10px; }
   .vd-mgrid { grid-template-columns: repeat(4, 1fr); }
