@@ -421,6 +421,7 @@
     <header class="sheet-top">
       <button class="icon-btn mp-collapse" id="btnCollapse" title="收起 (Esc)"><svg class="i"><use href="#i-down"/></svg></button>
       <button class="icon-btn mp-only mp-search" id="mpSearchBtn" title="搜索歌曲" aria-label="搜索歌曲"><svg class="i"><use href="#i-search"/></svg></button>
+      <button class="icon-btn mp-only mp-lrc-set-btn" id="mpLrcSetBtn" title="歌词设置" aria-label="歌词设置"><svg class="i"><use href="#i-settings"/></svg></button>
       <button class="icon-btn" id="btnSheetQueue" title="播放队列"><svg class="i"><use href="#i-list"/></svg></button>
     </header>
 
@@ -563,8 +564,11 @@
     <!-- 音乐播放页专属：全屏歌词页（由封面 / 双行歌词点开，替换舞台内容） -->
     <div class="mp-lrc-view" id="mpLrcView" aria-label="歌词页">
       <div class="mp-lrc-head">
-        <div class="mp-lrc-title" id="mpLrcTitle">—</div>
-        <div class="mp-lrc-artist" id="mpLrcArtist">—</div>
+        <div class="mp-lrc-cover" id="mpLrcCover" aria-hidden="true"><span class="sc-char"></span></div>
+        <div class="mp-lrc-meta">
+          <div class="mp-lrc-title" id="mpLrcTitle">—</div>
+          <div class="mp-lrc-artist" id="mpLrcArtist">—</div>
+        </div>
       </div>
       <div class="mp-lrc-scroll" id="mpLrcList"></div>
       <div class="mp-lrc-bottom">

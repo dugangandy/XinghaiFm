@@ -454,53 +454,99 @@
 
 /* ══════════════════════════════════════════════════════════════
    全屏歌词页（#mpLrcView 在 .sheet-inner 内，展开时替换舞台内容）
+   对齐 plan/lyric-redesign-mockup.html：封面小头 + 大字号左对齐歌词 +
+   上下雾化；底部沿用原有按钮布局；设置走 #mpLrcSetBtn → 底部抽屉。
    ══════════════════════════════════════════════════════════════ */
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view{
   display:none;
   flex:1;
   min-height:0;
   width:100%;
-  max-width:var(--mp-w);
+  max-width:420px;
   flex-direction:column;
-  padding:4px 0 0;
+  padding:0 0 0;
+  --lrc-size:1;
+  --lrc-lh:1.45;
 }
 :is(#sheet,.dv-ghost,.dv-root).is-music.mp-lrc-open .mp-lrc-view{display:flex}
 :is(#sheet,.dv-ghost,.dv-root).is-music.mp-lrc-open .sheet-inner > *:not(.sheet-top):not(.mp-lrc-view){display:none !important}
-:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-head{flex:none;text-align:center;padding:4px 0 8px}
+/* 顶栏：歌词页右上角「设置」替换原来「搜索」的位置；非歌词页仍显示搜索 */
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-set-btn{display:none}
+:is(#sheet,.dv-ghost,.dv-root).is-music.mp-lrc-open .mp-lrc-set-btn{display:inline-flex;grid-column:2;justify-self:end}
+:is(#sheet,.dv-ghost,.dv-root).is-music.mp-lrc-open :is(#mpSearchBtn,.mp-search){display:none}
+
+/* 头部：封面小图 + 歌名/歌手（收藏 / 返回封面仍在底部左侧） */
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-head{
+  flex:none;display:flex;align-items:center;gap:12px;padding:2px 0 0;
+}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-cover{
+  position:relative;flex:none;width:52px;height:52px;border-radius:7px;overflow:hidden;
+  display:grid;place-items:center;
+  background:linear-gradient(150deg,var(--c1,#3a3028),var(--c2,#161310));
+  box-shadow:0 4px 14px -6px rgba(0,0,0,.6);
+}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-cover .cover-img{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-cover .sc-char{
+  position:relative;z-index:0;font-size:20px;font-weight:600;color:rgba(255,255,255,.9);
+}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-cover.has-photo .sc-char{display:none}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-meta{flex:1;min-width:0}
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-title{
-  font-size:18px;line-height:1.4;font-weight:600;color:var(--mp-txt);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:17px;line-height:1.35;font-weight:600;color:var(--mp-txt);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;
 }
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-artist{
-  margin-top:2px;font-size:13px;line-height:1.5;color:var(--mp-txt2);
+  margin-top:2px;font-size:13px;line-height:1.45;color:var(--mp-txt2);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
+
+/* 歌词列表：左 / 居中 / 右对齐（--lrc-align），大字号，远近雾化 */
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-scroll{
+  position:relative;
   flex:1;min-height:0;
   overflow-y:auto;
   display:flex;flex-direction:column;
-  padding:var(--lrc-pad,80px) 8px;
+  padding:var(--lrc-pad,40px) 0;
   scrollbar-width:none;
   -webkit-overflow-scrolling:touch;
-  -webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 12%,#000 88%,transparent 100%);
-  mask-image:linear-gradient(180deg,transparent 0%,#000 12%,#000 88%,transparent 100%);
+  -webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 14%,#000 86%,transparent 100%);
+  mask-image:linear-gradient(180deg,transparent 0%,#000 14%,#000 86%,transparent 100%);
+  scroll-behavior:auto;
 }
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-scroll::-webkit-scrollbar{display:none}
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line{
   display:block;flex:none;width:100%;
-  padding:7px 4px;
+  padding:11px 0;
   border:0;border-radius:4px;background:none;
-  font:inherit;font-size:16px;line-height:1.5;font-weight:400;text-align:center;
-  color:rgba(244,246,250,.44);
+  font:inherit;
+  font-size:calc(21px * var(--lrc-size));
+  line-height:var(--lrc-lh);
+  font-weight:500;
+  text-align:left;
+  color:rgba(244,246,250,.56);
+  white-space:pre-wrap;
   word-break:break-word;
   cursor:pointer;
-  transition:color .16s;
+  transition:color .2s,opacity .2s;
 }
-:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line:hover{color:rgba(244,246,250,.72)}
-:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line.past{color:rgba(244,246,250,.34)}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view[data-lrc-align="center"] .mp-lrc-line{text-align:center}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view[data-lrc-align="right"] .mp-lrc-line{text-align:right}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line:hover{color:rgba(244,246,250,.78)}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line.past{color:rgba(244,246,250,.38)}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line.far{opacity:.74}
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-line.on{
-  font-size:17px;font-weight:600;color:#fff;
-  text-shadow:0 2px 16px rgba(255,255,255,.18);
+  font-size:calc(22px * var(--lrc-size));
+  font-weight:700;color:#fff;
+  text-shadow:0 2px 18px rgba(255,255,255,.16);
+}
+/* 歌词模糊：只给远离当前行的「远行」加 2px 轻模糊；关模糊时用透明度降级 */
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view[data-lrc-blur="on"] .mp-lrc-line.far{filter:blur(2px);opacity:.68}
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view[data-lrc-blur="off"] .mp-lrc-line.far{filter:none;opacity:.60}
+/* 字体：衬线体近似「腾讯体」 */
+:is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-view[data-lrc-font="serif"] .mp-lrc-line{
+  font-family:"Noto Serif SC","Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif;
 }
 :is(#sheet,.dv-ghost,.dv-root).is-music .mp-lrc-empty{
   flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -974,6 +1020,55 @@ html.fm-light :is(#sheet,.dv-ghost,.dv-root).is-music .mp-scrub .scrub-track{bac
 html.fm-light :is(#sheet,.dv-ghost,.dv-root).is-music .mp-scrub .scrub-buf{display:none}
 html.fm-light :is(#sheet,.dv-ghost,.dv-root).is-music .mp-scrub .scrub-fill{background:#f4f6fa !important}
 
+/* 浅色主题：音乐播放页保持深色（见上）；仅歌词页按浅色稿
+   （plan/lyric-redesign-phone-light.png / -settings-light.png）做专门覆盖：
+   淡紫白氛围底 + 深色歌词文字 + 深色进度条；只作用于 #sheet.is-music.mp-lrc-open，
+   非歌词页与发现页（.dv-ghost / .dv-root）不受影响。 */
+html.fm-light #sheet.is-music.mp-lrc-open{
+  --mp-txt:#1d1828;
+  --mp-txt2:rgba(29,24,40,.62);
+  --mp-txt3:rgba(29,24,40,.46);
+  --mp-line:rgba(29,24,40,.10);
+  --mp-fill:rgba(29,24,40,.07);
+  --mp-fill2:rgba(29,24,40,.12);
+  --mp-track:rgba(29,24,40,.16);
+  color:#1d1828;
+  background:#f2eef8;
+}
+html.fm-light #sheet.is-music.mp-lrc-open .sheet-art{
+  filter:blur(52px) saturate(1.05) brightness(1.18);
+}
+html.fm-light #sheet.is-music.mp-lrc-open .sheet-art-veil{
+  background:
+    linear-gradient(165deg,rgba(255,255,255,.62) 0%,rgba(244,239,252,.66) 46%,rgba(236,229,248,.88) 100%),
+    linear-gradient(180deg,rgba(255,255,255,.20) 0%,rgba(255,255,255,.10) 38%,rgba(238,231,250,.86) 100%);
+}
+html.fm-light #sheet.is-music.mp-lrc-open .sheet-top .icon-btn{color:#2a2438}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-title{color:#1d1828}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-artist{color:rgba(29,24,40,.62)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-cover{background:#ded5ee;box-shadow:0 4px 14px -6px rgba(60,40,90,.35)}
+/* 浅色无封面时封面块是浅紫底，首字换深色，否则白字几乎看不见 */
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-cover .sc-char{color:#3a2f52}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-line{color:rgba(29,24,40,.58)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-line:hover{color:rgba(29,24,40,.78)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-line.past{color:rgba(29,24,40,.38)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-line.on{color:#120f1a;text-shadow:0 2px 18px rgba(255,255,255,.5)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-act-btn{color:rgba(29,24,40,.66)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-act-btn:hover{background:rgba(29,24,40,.07);color:#120f1a}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-act-btn.liked{color:var(--mp-liked)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-scrub-row .tnum{color:rgba(29,24,40,.55)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-pill{
+  background:rgba(29,24,40,.10);
+  box-shadow:inset 0 0 0 1px rgba(29,24,40,.06);
+}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-tr{color:rgba(29,24,40,.86)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-tr:hover{background:rgba(29,24,40,.08);color:#120f1a}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-scrub .scrub-track{background:rgba(29,24,40,.16) !important}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-scrub .scrub-fill{background:#2a2438 !important}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-scrub .scrub-fill::after{background:#2a2438;box-shadow:0 1px 6px rgba(29,24,40,.3)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-empty{color:rgba(29,24,40,.44)}
+html.fm-light #sheet.is-music.mp-lrc-open .mp-lrc-empty strong{color:rgba(29,24,40,.62)}
+
 /* ══════════════════════════════════════════════════════════════
    更多抽屉（音乐播放页「更多」按钮，底部抽屉，挂在 #modalRoot）
    版式对齐 plan/kuwo-player-mockup.html：只保留已有能力
@@ -1216,3 +1311,151 @@ button.mp-more-row:hover{background:rgba(255,255,255,.05)}
 /*
   注意：画框只在音乐播放页（#sheet.is-music）生效，发现页 .dv-root / 有声书 / 视频不受影响。
 */
+
+/* ══════════════════════════════════════════════════════════════
+   歌词设置抽屉（#mpLrcSetBtn → openModal，挂在 #modalRoot；
+   版式对齐 plan/lyric-redesign-mockup.html 的设置抽屉）
+   ══════════════════════════════════════════════════════════════ */
+.radio-sheet-mask.mp-lrcset-mask{
+  background:rgba(3,5,9,.58);
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+.radio-sheet-modal.mp-lrcset-modal{
+  height:auto;
+  max-height:min(86dvh,720px);
+  max-width:420px;
+  background:#15131f;
+  border:0;
+  border-radius:22px 22px 0 0;
+  box-shadow:0 -18px 48px -18px rgba(0,0,0,.72),inset 0 1px 0 rgba(255,255,255,.06);
+  color:#f4f6fa;
+  padding-bottom:calc(16px + env(safe-area-inset-bottom,0px));
+}
+.radio-sheet-modal.mp-lrcset-modal .modal-body{
+  flex:0 1 auto;
+  min-height:0;
+  max-height:none;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  display:block;
+  padding:0;
+  gap:0;
+}
+.mp-lrcset{display:flex;flex-direction:column;padding:18px 20px 0;color:#f4f6fa}
+.mp-lrcset-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.mp-lrcset-title{margin:0;font-size:18px;line-height:1.4;font-weight:600;color:#f4f6fa}
+.mp-lrcset-close{
+  width:44px;height:44px;margin:-10px -10px -10px 0;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:0;border-radius:50%;background:none;color:rgba(244,246,250,.68);
+  cursor:pointer;transition:background .16s,color .16s;
+}
+.mp-lrcset-close:hover{background:rgba(255,255,255,.10);color:#fff}
+.mp-lrcset-close .i{width:20px;height:20px}
+.mp-lrcset-fonts{display:flex;gap:10px;margin-bottom:16px}
+.mp-lrcset-font{
+  min-width:66px;height:44px;padding:0 16px;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:0;border-radius:10px;
+  font:inherit;font-size:14px;line-height:1;font-weight:500;
+  color:rgba(244,246,250,.68);background:rgba(255,255,255,.07);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);
+  cursor:pointer;transition:box-shadow .16s,color .16s;
+}
+.mp-lrcset-font.is-serif{font-family:"Noto Serif SC","Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC","SimSun",serif}
+.mp-lrcset-font.on{color:#fff;box-shadow:inset 0 0 0 2px #fff}
+.mp-lrcset-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  min-height:64px;padding:0 16px;border-radius:12px;
+  background:rgba(255,255,255,.075);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);
+}
+.mp-lrcset-row + .mp-lrcset-row{margin-top:10px}
+.mp-lrcset-label{flex:none;font-size:15px;color:#f4f6fa}
+.mp-lrcset-switch{
+  position:relative;flex:none;width:52px;height:32px;padding:0;
+  border:0;border-radius:999px;background:rgba(255,255,255,.18);
+  cursor:pointer;transition:background .18s;
+}
+.mp-lrcset-switch::after{
+  content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;
+  border-radius:50%;background:#fff;transition:transform .18s;
+}
+.mp-lrcset-switch.on{background:#2ed3b7}
+.mp-lrcset-switch.on::after{transform:translateX(20px)}
+.mp-lrcset-size-row{gap:12px}
+.mp-lrcset-size-btn{
+  flex:none;min-width:32px;height:34px;padding:0 6px;
+  border:0;border-radius:8px;background:none;
+  font:inherit;font-size:13px;font-weight:600;line-height:1;
+  color:rgba(244,246,250,.68);cursor:pointer;
+  transition:background .16s,color .16s;
+}
+.mp-lrcset-size-row .mp-lrcset-size-btn:first-of-type{font-size:15px}
+.mp-lrcset-size-row .mp-lrcset-size-btn:last-of-type{font-size:16px;color:rgba(244,246,250,.82)}
+.mp-lrcset-size-btn:hover{background:rgba(255,255,255,.08);color:#fff}
+.mp-lrcset-range{
+  flex:1;min-width:0;height:28px;margin:0;
+  -webkit-appearance:none;appearance:none;background:none;cursor:pointer;
+  accent-color:#f4f6fa;
+}
+.mp-lrcset-range::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:rgba(255,255,255,.22)}
+.mp-lrcset-range::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;
+  width:16px;height:16px;margin-top:-6.5px;border-radius:50%;
+  background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.5);
+}
+.mp-lrcset-range::-moz-range-track{height:3px;border-radius:2px;background:rgba(255,255,255,.22)}
+.mp-lrcset-range::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:#fff}
+.mp-lrcset-aligns{flex:1;display:flex;gap:8px;justify-content:flex-end;min-width:0}
+.mp-lrcset-align{
+  flex:1;max-width:88px;height:36px;padding:0 8px;
+  border:0;border-radius:8px;
+  font:inherit;font-size:13px;font-weight:500;line-height:1;
+  color:rgba(244,246,250,.68);background:rgba(255,255,255,.06);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);
+  cursor:pointer;white-space:nowrap;
+  transition:background .16s,color .16s,box-shadow .16s;
+}
+.mp-lrcset-align.on{color:#fff;background:rgba(255,255,255,.13);box-shadow:inset 0 0 0 2px #fff}
+.mp-lrcset-copy{
+  margin-top:18px;width:100%;height:50px;
+  border:0;border-radius:12px;background:rgba(255,255,255,.09);
+  font:inherit;font-size:15px;font-weight:500;color:#f4f6fa;
+  cursor:pointer;transition:background .16s;
+}
+.mp-lrcset-copy:hover{background:rgba(255,255,255,.13)}
+.mp-lrcset-copy:active{background:rgba(255,255,255,.16)}
+.mp-lrcset-close:focus-visible,
+.mp-lrcset-font:focus-visible,
+.mp-lrcset-switch:focus-visible,
+.mp-lrcset-size-btn:focus-visible,
+.mp-lrcset-range:focus-visible,
+.mp-lrcset-align:focus-visible,
+.mp-lrcset-copy:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
+
+/* 浅色主题：歌词设置抽屉跟随变浅（与浅色效果图一致） */
+html.fm-light .radio-sheet-modal.mp-lrcset-modal{
+  background:#fbf9ff;color:#1d1828;
+  box-shadow:0 -18px 48px -18px rgba(60,40,90,.28),inset 0 1px 0 rgba(255,255,255,.8);
+}
+html.fm-light .mp-lrcset{color:#1d1828}
+html.fm-light .mp-lrcset-title{color:#1d1828}
+html.fm-light .mp-lrcset-close{color:rgba(29,24,40,.6)}
+html.fm-light .mp-lrcset-font{color:rgba(29,24,40,.66);background:rgba(29,24,40,.07);box-shadow:inset 0 0 0 1px rgba(29,24,40,.05)}
+html.fm-light .mp-lrcset-font.on{color:#1d1828;box-shadow:inset 0 0 0 2px #3a2f52}
+html.fm-light .mp-lrcset-row{background:rgba(29,24,40,.06);box-shadow:inset 0 0 0 1px rgba(29,24,40,.05)}
+html.fm-light .mp-lrcset-label{color:#1d1828}
+html.fm-light .mp-lrcset-switch{background:rgba(29,24,40,.18)}
+html.fm-light .mp-lrcset-switch.on{background:#2ed3b7}
+html.fm-light .mp-lrcset-size-btn{color:rgba(29,24,40,.5)}
+html.fm-light .mp-lrcset-size-row .mp-lrcset-size-btn:last-of-type{color:rgba(29,24,40,.7)}
+html.fm-light .mp-lrcset-size-btn:hover{background:rgba(29,24,40,.07);color:#1d1828}
+html.fm-light .mp-lrcset-range::-webkit-slider-runnable-track{background:rgba(29,24,40,.18)}
+html.fm-light .mp-lrcset-range::-webkit-slider-thumb{background:#3a2f52;box-shadow:0 2px 8px rgba(29,24,40,.35)}
+html.fm-light .mp-lrcset-range::-moz-range-track{background:rgba(29,24,40,.18)}
+html.fm-light .mp-lrcset-range::-moz-range-thumb{background:#3a2f52}
+html.fm-light .mp-lrcset-align{color:rgba(29,24,40,.66);background:rgba(29,24,40,.06);box-shadow:inset 0 0 0 1px rgba(29,24,40,.05)}
+html.fm-light .mp-lrcset-align.on{color:#1d1828;background:rgba(29,24,40,.10);box-shadow:inset 0 0 0 2px #3a2f52}
+html.fm-light .mp-lrcset-copy{color:#1d1828;background:rgba(29,24,40,.07)}
+html.fm-light .mp-lrcset-copy:hover{background:rgba(29,24,40,.11)}

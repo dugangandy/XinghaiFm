@@ -105,6 +105,7 @@
       mpLoop: $('mpLoop'), mpQueue: $('mpQueue'),
       /* 音乐播放页全屏歌词页 */
       mpLrcView: $('mpLrcView'), mpLrcTitle: $('mpLrcTitle'), mpLrcArtist: $('mpLrcArtist'), mpLrcList: $('mpLrcList'),
+      mpLrcCover: $('mpLrcCover'), mpLrcSetBtn: $('mpLrcSetBtn'),
       mpLrcCur: $('mpLrcCur'), mpLrcDur: $('mpLrcDur'), mpLrcScrub: $('mpLrcScrub'),
       mpLrcLike: $('mpLrcLike'), mpLrcBack: $('mpLrcBack'), mpLrcPlay: $('mpLrcPlay'), mpLrcNext: $('mpLrcNext'),
       /* 喜马拉雅播放页（XMPlus 版式，仅 #sheet.is-xmly 显示） */
@@ -1060,7 +1061,8 @@
     }
     pushLayer(close);
     setTimeout(function () {
-      const inp = body.querySelector('input');
+      /* 滑杆（range）不抢自动焦点：键盘焦点留在弹窗上，避免一打开就出现一圈焦点框 */
+      const inp = body.querySelector('input:not([type="range"])');
       if (inp) { inp.focus(); inp.select && inp.select(); }
       else if (modern) { try { box.focus({ preventScroll: true }); } catch (e) {} }
     }, 60);
@@ -16385,6 +16387,14 @@
   let mpLrcOpen = false;       // 全屏歌词页是否展开（#sheet.mp-lrc-open）
   let mpLrcState = '';         // '' 已就绪 / 'loading' 加载中 / 'empty' 暂无歌词
   let mpLrcNotice = '';        // 暂无歌词时的补充说明
+  /* 歌词页显示偏好：字体 / 模糊 / 字号 / 对齐（存 FM.store 的 mp.lrcPrefs） */
+  let mpLrcPrefs = { font: 'default', blur: true, size: 1, align: 'left' };
+  let mpLrcPrefsKey = '';      // 上次落到 #mpLrcView 的偏好指纹（值没变就不重复写属性）
+  let mpLrcSetModal = null;    // 歌词设置抽屉（openModal 返回句柄）
+  let mpLrcRaf = 0;            // 歌词页自动滚动的 rAF 句柄
+  let mpLrcLineEls = null;     // 歌词行节点缓存（O(1) 更新高亮 / 远行）
+  let mpLrcLastIdx = -2;       // 上一次画进 DOM 的高亮下标
+  let mpLrcPendingScroll = false;
 
   function mpQualityInfo() {
     const key = (FM.online && FM.online.quality) ? FM.online.quality() : 'exhigh';
@@ -16648,6 +16658,35 @@
       refs.mpLyricNext.hidden = !next;
     }
   }
+  /* 歌词页偏好：从 FM.store 读 / 写，默认 {font:'default', blur:true, size:1, align:'left'} */
+  function mpLrcReadPrefs() {
+    let v = null;
+    try { v = FM.store.read('mp.lrcPrefs', null); } catch (e) {}
+    const out = { font: 'default', blur: true, size: 1, align: 'left' };
+    if (v && typeof v === 'object') {
+      if (v.font === 'serif' || v.font === 'default') out.font = v.font;
+      if (typeof v.blur === 'boolean') out.blur = v.blur;
+      if (isFinite(Number(v.size))) out.size = Math.max(0.85, Math.min(1.3, Number(v.size)));
+      if (v.align === 'left' || v.align === 'center' || v.align === 'right') out.align = v.align;
+    }
+    return out;
+  }
+  function mpLrcSavePrefs() {
+    try { FM.store.write('mp.lrcPrefs', mpLrcPrefs); FM.store.touch('mp.lrcPrefs'); } catch (e) {}
+  }
+  /* 把偏好落到歌词页根节点（只改属性 / CSS 变量，不重绘列表）；
+     值没变就不写，滑杆高频 input 时少碰 DOM 属性与本地存储 */
+  function mpLrcApplyPrefs() {
+    const view = refs.mpLrcView;
+    if (!view) return;
+    const key = mpLrcPrefs.font + '|' + (mpLrcPrefs.blur ? 'on' : 'off') + '|' + mpLrcPrefs.align + '|' + mpLrcPrefs.size.toFixed(2);
+    if (key === mpLrcPrefsKey) return;
+    mpLrcPrefsKey = key;
+    view.setAttribute('data-lrc-font', mpLrcPrefs.font);
+    view.setAttribute('data-lrc-blur', mpLrcPrefs.blur ? 'on' : 'off');
+    view.setAttribute('data-lrc-align', mpLrcPrefs.align);
+    view.style.setProperty('--lrc-size', String(mpLrcPrefs.size));
+  }
   /* 全屏歌词页的上下留白：首末行都能滚到可视区正中 */
   function mpLrcPad() {
     const list = refs.mpLrcList;
@@ -16655,7 +16694,7 @@
     const h = list.clientHeight;
     if (h > 0) list.style.setProperty('--lrc-pad', Math.max(32, Math.round(h / 2 - 24)) + 'px');
   }
-  /* 全屏歌词页：重建标题 / 歌词行 / 空态 */
+  /* 全屏歌词页：重建标题 / 封面 / 歌词行 / 空态 */
   function mpRenderLrcPage() {
     const list = refs.mpLrcList;
     if (!list) return;
@@ -16670,39 +16709,89 @@
       }
       refs.mpLrcArtist.textContent = sub || '—';
     }
+    if (refs.mpLrcCover) {
+      const cov = refs.mpLrcCover;
+      const pic = music ? mpTrackCover(t) : '';
+      const a = (music && !t.music && t.albumId) ? (L.album(t.albumId) || null) : null;
+      const seed = (a && a.seed != null) ? a.seed : (t ? onlineSeed(t.title || '') : 0);
+      const c = U.coverColors(seed);
+      cov.style.setProperty('--c1', c[0]);
+      cov.style.setProperty('--c2', c[1]);
+      const ch = cov.querySelector('.sc-char');
+      if (ch) ch.textContent = U.initials((music && t.title) || '声');
+      if (pic) {
+        let img = cov.querySelector('img.cover-img');
+        if (!img) { img = document.createElement('img'); img.className = 'cover-img'; img.alt = ''; cov.insertBefore(img, cov.firstChild); }
+        if (img.getAttribute('src') !== pic) img.src = pic;
+        cov.classList.add('has-photo');
+      } else {
+        const img = cov.querySelector('img.cover-img');
+        if (img) img.remove();
+        cov.classList.remove('has-photo');
+      }
+    }
     if (!music || mpLrcState !== '' || !mpLrcLines.length) {
       const strong = mpLrcState === 'loading' ? '正在加载歌词…' : '暂无歌词';
       const note = mpLrcState === 'loading' ? '马上就好' : (mpLrcNotice || '暂未获取到歌词');
       list.innerHTML = '<div class="mp-lrc-empty"><strong>' + esc(strong) + '</strong><span>' + esc(note) + '</span></div>';
+      mpLrcLineEls = null;
+      mpLrcLastIdx = -2;
     } else {
+      /* 首句之前（mpLrcIdx < 0）所有行都是远行：没有「当前行」，全行 far */
       list.innerHTML = mpLrcLines.map(function (line, i) {
-        const cls = i === mpLrcIdx ? ' on' : (mpLrcIdx >= 0 && i < mpLrcIdx ? ' past' : '');
+        let cls = '';
+        if (i === mpLrcIdx) cls = ' on';
+        else {
+          if (mpLrcIdx >= 0 && i < mpLrcIdx) cls += ' past';
+          if (mpLrcIdx < 0 || Math.abs(i - mpLrcIdx) > 2) cls += ' far';
+        }
         return '<button type="button" class="mp-lrc-line' + cls + '" data-mp-lrc-seek="' + line[0] + '">' + esc(line[1]) + '</button>';
       }).join('');
+      mpLrcLineEls = list.children;
+      mpLrcLastIdx = mpLrcIdx;
     }
+    mpLrcApplyPrefs();
     mpLrcPad();
     mpSyncLrcPage(true);
   }
-  /* 全屏歌词页：只同步高亮与居中滚动（播放推进时高频调用） */
+  /* 全屏歌词页：只同步高亮 / 远近行的 class 与居中滚动。
+     行节点数组缓存 + 只动「旧当前行 / 新当前行」±2 范围内外的 class；
+     从首句前（prev < 0）进入或跨 > 8 行（点行 seek）时整表重刷一次；
+     滚动目标用 offsetTop 算（不读布局），自动滚动瞬移（不做 smooth 长动画）。 */
   function mpSyncLrcPage(scroll) {
     const list = refs.mpLrcList;
     if (!list || mpLrcState !== '' || !mpLrcLines.length) return;
-    const kids = list.children;
-    for (let i = 0; i < kids.length; i++) {
-      const el = kids[i];
-      if (!el.hasAttribute || !el.hasAttribute('data-mp-lrc-seek')) continue;
-      el.classList.toggle('on', i === mpLrcIdx);
-      el.classList.toggle('past', mpLrcIdx >= 0 && i < mpLrcIdx);
+    const kids = mpLrcLineEls || (mpLrcLineEls = list.children);
+    const n = kids.length;
+    if (!n || !kids[0] || !kids[0].hasAttribute || !kids[0].hasAttribute('data-mp-lrc-seek')) return;
+    const idx = mpLrcIdx;
+    if (idx !== mpLrcLastIdx) {
+      const prev = mpLrcLastIdx;
+      const prevValid = prev >= 0;
+      const idxValid = idx >= 0;
+      const full = !prevValid || !idxValid || Math.abs(idx - prev) > 8;
+      const from = full ? 0 : Math.max(0, Math.min(prev, idx) - 2);
+      const to = full ? n - 1 : Math.min(n - 1, Math.max(prev, idx) + 2);
+      for (let i = from; i <= to; i++) {
+        const el = kids[i];
+        el.classList.toggle('on', i === idx);
+        el.classList.toggle('past', idxValid && i < idx);
+        el.classList.toggle('far', !idxValid || Math.abs(i - idx) > 2);
+      }
+      mpLrcLastIdx = idx;
     }
-    const cur = mpLrcIdx >= 0 ? kids[mpLrcIdx] : null;
-    if (!cur || !cur.hasAttribute('data-mp-lrc-seek')) return;
-    const lr = list.getBoundingClientRect();
-    const cr = cur.getBoundingClientRect();
-    const top = Math.max(0, list.scrollTop + (cr.top - lr.top) - list.clientHeight / 2 + cr.height / 2);
-    if (scroll) {
-      if (typeof list.scrollTo === 'function') list.scrollTo({ top: top, behavior: 'smooth' });
-      else list.scrollTop = top;
-    }
+    if (!scroll || idx < 0) return;
+    mpLrcPendingScroll = true;
+    if (mpLrcRaf) return;
+    mpLrcRaf = requestAnimationFrame(function () {
+      mpLrcRaf = 0;
+      if (!mpLrcPendingScroll) return;
+      mpLrcPendingScroll = false;
+      const cur = mpLrcLineEls && mpLrcLineEls[mpLrcIdx];
+      if (!cur || !list.isConnected) return;
+      const top = Math.max(0, cur.offsetTop - list.clientHeight / 2 + cur.offsetHeight / 2);
+      list.scrollTop = top;
+    });
   }
   function mpPaintLyric(time) {
     if (!mpLrcLines.length) return;
@@ -16744,6 +16833,7 @@
   function mpCloseLyrics() {
     if (!mpLrcOpen && !(refs.sheet && refs.sheet.classList.contains('mp-lrc-open'))) return;
     mpLrcOpen = false;
+    if (mpLrcSetModal) { try { mpLrcSetModal.close(); } catch (e) {} mpLrcSetModal = null; }
     if (refs.sheet) refs.sheet.classList.remove('mp-lrc-open');
     mpSyncFrameH();
     /* 焦点原本在歌词页里：收起后还给封面/歌词预览，避免停在已隐藏的节点上 */
@@ -16751,6 +16841,123 @@
       const back = (refs.mpLyric && !refs.mpLyric.hidden) ? refs.mpLyric : refs.sheetCover;
       if (back) { try { back.focus({ preventScroll: true }); } catch (e) {} }
     }
+  }
+  /* 歌词设置抽屉：字体（默认 / 衬线≈腾讯体）、歌词模糊、字号、歌词位置、复制歌词。
+     挂在 #modalRoot 的底部抽屉里（与「更多」同构），不放进 .app 内，避免被底栏压住。 */
+  function mpCopyLyricText() {
+    const lines = mpLrcLines || [];
+    if (!lines.length) { toast('暂无歌词可复制'); return; }
+    const txt = lines.map(function (l) { return l[1] || ''; }).filter(Boolean).join('\n');
+    const fallback = function () {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        toast(ok ? '歌词已复制' : '复制失败，请手动选择歌词');
+      } catch (e) { toast('复制失败，请手动选择歌词'); }
+    };
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(txt).then(function () { toast('歌词已复制'); }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+  }
+  function mpOpenLrcSettings() {
+    if (mpLrcSetModal) return;
+    const body = U.el('div', { class: 'mp-lrcset' });
+    const fonts = [['default', '默认'], ['serif', '腾讯体']];
+    body.innerHTML =
+      '<div class="mp-lrcset-head"><h2 class="mp-lrcset-title" id="mpLrcSetTitle">歌词设置</h2>' +
+        '<button type="button" class="mp-lrcset-close" data-lrcset-close title="关闭" aria-label="关闭">' + icon('close') + '</button></div>' +
+      '<div class="mp-lrcset-fonts" role="group" aria-label="歌词字体">' +
+        fonts.map(function (f) {
+          return '<button type="button" class="mp-lrcset-font' + (f[0] === 'serif' ? ' is-serif' : '') +
+            (mpLrcPrefs.font === f[0] ? ' on' : '') + '" data-lrc-font-opt="' + f[0] + '" aria-pressed="' + (mpLrcPrefs.font === f[0] ? 'true' : 'false') + '">' + f[1] + '</button>';
+        }).join('') +
+      '</div>' +
+      '<div class="mp-lrcset-row"><span class="mp-lrcset-label">歌词模糊</span>' +
+        '<button type="button" class="mp-lrcset-switch' + (mpLrcPrefs.blur ? ' on' : '') + '" data-lrc-blur-switch role="switch" aria-checked="' + (mpLrcPrefs.blur ? 'true' : 'false') + '" aria-label="歌词模糊"></button></div>' +
+      '<div class="mp-lrcset-row mp-lrcset-size-row"><span class="mp-lrcset-label">字号</span>' +
+        '<button type="button" class="mp-lrcset-size-btn" data-lrc-size-step="-0.05" aria-label="减小字号">A-</button>' +
+        '<input type="range" class="mp-lrcset-range" data-lrc-size-range aria-label="字号" min="0.85" max="1.3" step="0.05" value="' + mpLrcPrefs.size.toFixed(2) + '">' +
+        '<button type="button" class="mp-lrcset-size-btn" data-lrc-size-step="0.05" aria-label="增大字号">A+</button></div>' +
+      '<div class="mp-lrcset-row"><span class="mp-lrcset-label">歌词位置</span>' +
+        '<div class="mp-lrcset-aligns" role="group" aria-label="歌词位置">' +
+          [['left', '左对齐'], ['center', '居中'], ['right', '右对齐']].map(function (it) {
+            return '<button type="button" class="mp-lrcset-align' + (mpLrcPrefs.align === it[0] ? ' on' : '') + '" data-lrc-align-opt="' + it[0] + '" aria-pressed="' + (mpLrcPrefs.align === it[0] ? 'true' : 'false') + '">' + it[1] + '</button>';
+          }).join('') +
+        '</div></div>' +
+      '<button type="button" class="mp-lrcset-copy" data-lrc-copy>复制歌词</button>';
+    const m = openModal({
+      head: false, body: body, cls: 'radio-sheet-modal mp-lrcset-modal',
+      maskCls: 'radio-sheet-mask mp-lrcset-mask', actions: [],
+      label: '歌词设置',
+      onClose: function () { mpLrcSetModal = null; }
+    });
+    mpLrcSetModal = m;
+    function paintOpts() {
+      body.querySelectorAll('[data-lrc-font-opt]').forEach(function (b) {
+        const on = b.getAttribute('data-lrc-font-opt') === mpLrcPrefs.font;
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      body.querySelectorAll('[data-lrc-blur-switch]').forEach(function (b) {
+        b.classList.toggle('on', mpLrcPrefs.blur); b.setAttribute('aria-checked', mpLrcPrefs.blur ? 'true' : 'false');
+      });
+      body.querySelectorAll('[data-lrc-align-opt]').forEach(function (b) {
+        const on = b.getAttribute('data-lrc-align-opt') === mpLrcPrefs.align;
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      const r = body.querySelector('[data-lrc-size-range]');
+      if (r && Math.abs(Number(r.value) - mpLrcPrefs.size) > 0.001) r.value = mpLrcPrefs.size.toFixed(2);
+    }
+    function setSize(v) {
+      const num = Number(v);
+      if (!isFinite(num)) return;
+      v = Math.max(0.85, Math.min(1.3, Math.round(num * 20) / 20));
+      if (Math.abs(v - mpLrcPrefs.size) < 0.001) return;
+      mpLrcPrefs.size = v;
+      mpLrcApplyPrefs();
+      mpLrcSavePrefs();
+      paintOpts();
+    }
+    body.addEventListener('click', function (e) {
+      if (e.target.closest('[data-lrcset-close]')) { m.close(); return; }
+      const fb = e.target.closest('[data-lrc-font-opt]');
+      if (fb) {
+        const nf = fb.getAttribute('data-lrc-font-opt') === 'serif' ? 'serif' : 'default';
+        if (nf !== mpLrcPrefs.font) { mpLrcPrefs.font = nf; mpLrcApplyPrefs(); mpLrcSavePrefs(); paintOpts(); }
+        return;
+      }
+      if (e.target.closest('[data-lrc-blur-switch]')) {
+        mpLrcPrefs.blur = !mpLrcPrefs.blur;
+        mpLrcApplyPrefs(); mpLrcSavePrefs(); paintOpts();
+        return;
+      }
+      const sb = e.target.closest('[data-lrc-size-step]');
+      if (sb) { setSize(mpLrcPrefs.size + Number(sb.getAttribute('data-lrc-size-step'))); return; }
+      const ab = e.target.closest('[data-lrc-align-opt]');
+      if (ab) {
+        const v = ab.getAttribute('data-lrc-align-opt');
+        if ((v === 'left' || v === 'center' || v === 'right') && v !== mpLrcPrefs.align) {
+          mpLrcPrefs.align = v;
+          mpLrcApplyPrefs(); mpLrcSavePrefs(); paintOpts();
+        }
+        return;
+      }
+      if (e.target.closest('[data-lrc-copy]')) { mpCopyLyricText(); return; }
+    });
+    const range = body.querySelector('[data-lrc-size-range]');
+    if (range) {
+      range.addEventListener('input', function () { setSize(range.value); });
+    }
+    paintOpts();
   }
   function mpLoadLyric(t) {
     const btn = refs.mpLyric;
@@ -16834,6 +17041,9 @@
     btn.setAttribute('aria-label', btn.title);
   }
   function mpOnTrackPaint(t, isMusicTrack) {
+    /* 只在真正换歌 / 切到非音乐时收掉歌词设置抽屉；同一首的重绘（收藏、封面、标记已听等）别打断用户调设置 */
+    const nextMid = (t && isMusicTrack && t.music && t.mid) ? String(t.mid) : '';
+    if (mpLrcSetModal && (!isMusicTrack || nextMid !== mpLrcMid)) { try { mpLrcSetModal.close(); } catch (e) {} mpLrcSetModal = null; }
     if (refs.sheet && !isMusicTrack) {
       refs.sheet.classList.remove('mp-open', 'mp-lrc-open');
       mpPanelOpen = false;
@@ -17820,6 +18030,8 @@
   }
   function mpBind() {
     mpLoadSavedQueues();
+    mpLrcPrefs = mpLrcReadPrefs();
+    mpLrcApplyPrefs();
     if (refs.mpLyric) refs.mpLyric.addEventListener('click', mpOpenLyrics);
     /* 收藏行以上的整块区域都可点进歌词页：顶栏空白、封面、歌曲信息、专辑行 / 歌词预览；
        按钮、可交互控件与收藏行（含）以下不抢点击，面板 / 遮罩也不在内 */
@@ -17869,6 +18081,7 @@
       mpSyncLrcPage(true);
     });
     if (refs.mpSearchBtn) refs.mpSearchBtn.addEventListener('click', mpOpenSearch);
+    if (refs.mpLrcSetBtn) refs.mpLrcSetBtn.addEventListener('click', mpOpenLrcSettings);
     if (refs.mpLike) refs.mpLike.addEventListener('click', mpLikeCurrent);
     if (refs.mpDownload) {
       refs.mpDownload.addEventListener('click', function () {
@@ -18668,6 +18881,7 @@
     refs.sheet.classList.remove('open');
     refs.sheet.classList.remove('mp-open');
     refs.sheet.classList.remove('mp-lrc-open');
+    if (mpLrcSetModal) { try { mpLrcSetModal.close(); } catch (e) {} mpLrcSetModal = null; }
     mpSwipeReset(true);
     if (dvOverlayKind) dvEndSheetOverlay();
     dvDrag = null;
@@ -18854,6 +19068,9 @@
         if (e.key === 'Escape') {
           if (state.view === 'audiobook' && state.abSearchOpen) { e.preventDefault(); closeAbSearch(); return; }
           document.activeElement.blur();
+          /* 弹层里没有文本输入框、只有 range 等控件时（如歌词设置字号滑杆），
+             Esc 仍按层关闭，不止是 blur：先收最上层弹层 */
+          if (layerStack.length) { e.preventDefault(); layerStack[layerStack.length - 1](); }
         }
         return;
       }
