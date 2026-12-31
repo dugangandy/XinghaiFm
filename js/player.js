@@ -1234,9 +1234,11 @@
     const o = opts || {};
     const nextQueue = list.slice();
     const at = (typeof i === 'number' && i >= 0 && i < nextQueue.length) ? i : -1;
+    /* 在同一队列里换曲（播放列表面板点行 / 上一首）默认沿用当前心动会话；显式传 tail:null 才摘掉 */
+    const keepTail = o.tail !== undefined ? o.tail : ((cur && nextQueue.some(function (t) { return t && t.id === cur.id; })) ? (heartTail ? heartTail.fn : null) : null);
     if (o.silent) {
       /* 心动会话：只有显式带了 tail 取批函数才挂上，其它任何 setQueue 都会摘掉 */
-      if (o.tail) setHeartTail(o.tail); else clearHeartTail();
+      if (keepTail) setHeartTail(keepTail); else clearHeartTail();
       queue = nextQueue;
       index = i;
       cur = queue[index] || null;
@@ -1253,10 +1255,10 @@
       load(nextQueue[at], {
         autoplay: o.autoplay !== false,
         queue: nextQueue, index: at, emitQueue: true,
-        tail: o.tail || null
+        tail: keepTail || null
       });
     } else {
-      if (o.tail) setHeartTail(o.tail); else clearHeartTail();
+      if (keepTail) setHeartTail(keepTail); else clearHeartTail();
       queue = nextQueue;
       index = i;
       ev.emit('queue', queue, index);
@@ -1313,7 +1315,8 @@
     queueRestored = false;
     const qi = queue.findIndex(t => t.id === track.id);
     if (qi >= 0) {
-      load(queue[qi], { autoplay: true, index: qi, emitQueue: true });
+      /* 队列内切歌（播放列表选歌 / 上一首等）沿用原队列的心动续播钩子 */
+      load(queue[qi], { autoplay: true, index: qi, emitQueue: true, tail: heartTail ? heartTail.fn : null });
     } else {
       const list = (track.xmly || track.yting) ? [] : FM.lib.albumTracks(track.albumId);
       const i = Math.max(0, list.findIndex(t => t.id === track.id));
