@@ -73,6 +73,8 @@ const XSTREAM = require('./xmly-stream');
 const YTING = require('./yting');
 /* 云听点播音频反代：*.radio.cn 白名单 / Range 透传 / 过期重解一次 / 大小与超时限制 */
 const YSTREAM = require('./yting-stream');
+/* 在线视频（MyDouyin sidecar + BFF）：/api/video/*，默认关闭（online:video:enabled=1 才开） */
+const VIDEO = require('./video');
 /* 版本号：打包前已把 package.json 的 version 自增，这里读出来给远程页面显示 */
 const APP_VERSION = (function () {
   try { return String(JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || ''); }
@@ -2875,6 +2877,82 @@ async function handleRequest(req, res) {
     }
   }
 
+  /* ── 在线视频（/api/video/<name>）：MyDouyin sidecar + BFF 适配层。
+     默认关闭（online:video:enabled=1 才开）；status 始终可读，其余全部 403 disabled。
+     读接口所有已登录用户可用；媒体 / 封面走 /api/video/stream、/api/video/image 同源代理，
+     sidecar 的地址、口令与平台登录态只留在服务端。 ── */
+  if (p.indexOf('/api/video/') === 0) {
+    const vsub = p.slice('/api/video/'.length);
+    const vstore = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (e) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (e) {} }
+    };
+    const vopts = {
+      root: APP_ROOT,
+      dataDir: process.env.FM_VIDEO_DIR || path.join(path.dirname(dataFilePath()), 'video'),
+      store: vstore,
+      log: function (m) { console.log(m); }
+    };
+    const textH = { 'content-type': 'text/plain; charset=utf-8' };
+    /* status 用 GET（旧前端）或 POST（统一走 FM.video.call）都能读，且始终可读 */
+    if (vsub === 'status' && (req.method === 'GET' || req.method === 'POST')) return json(res, await VIDEO.call('status', {}, vopts));
+    if (vsub === 'setEnabled') {
+      if (req.method !== 'POST') return send(res, 405, 'method not allowed', textH);
+      if (NO_AUTH) return send(res, 403, '--no-auth 免密模式不支持修改在线视频开关', textH);
+      if (!me || me.role !== 'admin') return send(res, 403, '只有管理员可以配置在线视频', Object.assign({}, textH, { 'x-video-code': 'forbidden' }));
+      if (!writeAllowed(ip, 5, 'video-enabled')) return send(res, 429, 'too many requests', textH);
+      const vb = await readBody(req, 4096);
+      if (vb === null) { req.destroy(); return; }
+      let j = null;
+      try { j = JSON.parse(vb || '{}'); } catch (e) { return send(res, 400, '请求格式错误', textH); }
+      if (!j || typeof j.enabled !== 'boolean') return send(res, 400, 'enabled 必须为布尔值', textH);
+      try {
+        await VIDEO.call('setEnabled', { enabled: j.enabled }, vopts);
+        return json(res, await VIDEO.call('status', {}, vopts));
+      } catch (e) {
+        return send(res, Number(e && e.status) || 500, (e && e.message) || '在线视频开关保存失败', Object.assign({}, textH, { 'x-video-code': (e && e.code) || '' }));
+      }
+    }
+    if ((vsub === 'stream' || vsub.indexOf('stream/') === 0) && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!VIDEO.enabledOf(vstore)) return send(res, 403, '在线视频已关闭', Object.assign({}, textH, { 'x-video-code': 'disabled' }));
+      let vid = '', vrel = '';
+      if (vsub === 'stream') {
+        vid = u.searchParams.get('id') || '';
+      } else {
+        /* HLS 子路径：/api/video/stream/<ticket>/stream.m3u8 与 .../seg_0.m4s */
+        const parts = vsub.slice('stream/'.length).split('/');
+        vid = parts.shift() || '';
+        vrel = parts.join('/');
+      }
+      return VIDEO.pipeTo(res, 'media', vid, req, {}, vrel);
+    }
+    if (vsub === 'image' && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!VIDEO.enabledOf(vstore)) return send(res, 403, '在线视频已关闭', Object.assign({}, textH, { 'x-video-code': 'disabled' }));
+      return VIDEO.pipeTo(res, 'image', u.searchParams.get('p') || '', req, {});
+    }
+    if (req.method !== 'POST') return send(res, 405, 'method not allowed', textH);
+    if (!VIDEO.enabledOf(vstore)) return send(res, 403, '在线视频已关闭', Object.assign({}, textH, { 'x-video-code': 'disabled' }));
+    let vbody = {};
+    try {
+      let raw = '';
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 131072) return send(res, 413, '请求体过大', textH);
+      }
+      if (raw) {
+        const j = JSON.parse(raw);
+        if (!j || typeof j !== 'object' || Array.isArray(j)) return send(res, 400, '请求格式错误', textH);
+        vbody = j;
+      }
+    } catch (e) { return send(res, 400, '请求格式错误', textH); }
+    try {
+      return json(res, await VIDEO.call(vsub, vbody, vopts));
+    } catch (e) {
+      const st = Number(e && e.status) || 502;
+      return send(res, st, (e && e.message) || '在线视频接口失败', Object.assign({}, textH, { 'x-video-code': (e && e.code) || '' }));
+    }
+  }
+
   /* ── 喜马拉雅有声书（/api/xmly/<name>）：逆向移动端协议，凭据只在服务端使用 ──
      读接口所有已登录用户可用；登录/导入/退出仅管理员。写接口走 writeAllowed 限流。
      错误回纯文本中文，并带 x-xmly-code 头（前端按 code 区分冷却/凭据失效等）。 */
@@ -3341,6 +3419,7 @@ server.on('error', function (e) {
 /* 进度现在是同步写库（一次事务），退出不用再补落盘；关掉数据库连接即可 */
 function shutdown() {
   if (watchTick) { clearInterval(watchTick); watchTick = 0; }
+  try { VIDEO.stop(); } catch (e) {}
   try { libWatcher.stopAll(); } catch (e) {}
   try { db.close(); } catch (e) {}
   process.exit(0);

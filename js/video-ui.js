@@ -1,0 +1,427 @@
+/* ── js/video-ui.js · 在线视频频道页（#/video/online）───────────────
+ * 路由：#/video/online                                → 来源列表
+ *       #/video/online/m/<mode>[/c/<channel>]         → 频道流
+ *       #/video/online/m/<mode>/d/<id>                → 详情 / 选集
+ *       #/video/online/m/<mode>/p/<id>/<ep>[/<route>] → 播放
+ * 页面只通过 FM.video 拿数据；播放复用浏览器 <video> / hls.js。 */
+(function () {
+  'use strict';
+  const FM = window.FM;
+  if (!FM) return;
+
+  const HOME = '#/video/online';
+  const PREFERRED = { bili: 'hot', hongguo: 'discover', live: 'rec_huya' };
+  const ST = {
+    status: null, statusAt: 0,
+    hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
+    token: 0
+  };
+
+  function esc(s) {
+    if (FM.util && FM.util.escape) return FM.util.escape(s);
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function go(h) { try { location.hash = h; } catch (e) {} }
+  /* 默认频道重定向用 replace：不压栈，浏览器后退直接回来源页而不是在两页间来回跳 */
+  function replaceHash(h) {
+    try { location.replace(String(h).replace(/^#/, '#')); } catch (e) { go(h); }
+  }
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(s) : m + ':' + p(s);
+  }
+  function isHevc(codec) { return /^(hvc1|hev1|hevc|h\.?265|bytevc1)/i.test(String(codec || '')); }
+  function canHevc() {
+    try {
+      const v = document.createElement('video');
+      if (v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')) return true;
+      return !!(window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"'));
+    } catch (e) { return false; }
+  }
+
+  function isRemoteDesktop() { return !!(FM.video && FM.video.isRemoteDesktop && FM.video.isRemoteDesktop()); }
+
+  /* ── 清理上一页的播放资源 ── */
+  function cleanup() {
+    if (ST.timer) { clearInterval(ST.timer); ST.timer = 0; }
+    if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
+    /* 先断掉 report 引用与 session：避免清 src / pause 时把 0 进度写给刚结束的会话 */
+    ST.report = null;
+    const session = ST.session;
+    ST.session = null;
+    if (ST.hls) { try { ST.hls.destroy(); } catch (e) {} ST.hls = null; }
+    const video = ST.video;
+    ST.video = null;
+    if (video) {
+      try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
+    }
+    if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
+  }
+
+  function parse(sub) {
+    const s = sub || [];
+    if (s[0] !== 'm' || !s[1]) return { k: 'home' };
+    const mode = s[1];
+    if (s[2] === 'd' && s[3]) return { k: 'detail', mode: mode, id: s[3] };
+    if (s[2] === 'p' && s[3]) {
+      return { k: 'play', mode: mode, id: s[3], ep: Math.max(0, Number(s[4]) || 0), routeId: s[5] || '' };
+    }
+    if (s[2] === 'c' && s[3]) return { k: 'feed', mode: mode, channel: s[3] };
+    return { k: 'feed', mode: mode, channel: '' };
+  }
+
+  /* 频道头部的来源页签：本地影视（#/video） / 在线视频（#/video/online）。
+     桌面「连远程后端」模式下视频流 / 封面无法经远程代理，不显示在线页签。 */
+  function channelHead(active) {
+    const localTab = (on) => '<button type="button" class="vd-src-btn' + (on ? ' on' : '') + '" role="tab" aria-selected="' + on + '" data-vd-go="#/video">本地影视</button>';
+    if (isRemoteDesktop()) {
+      return '<div class="vd-srcbar" role="tablist" aria-label="影视来源">' + localTab(true) + '</div>';
+    }
+    const on = active === 'online';
+    return '<div class="vd-srcbar" role="tablist" aria-label="影视来源">' +
+      localTab(!on) +
+      '<button type="button" class="vd-src-btn' + (on ? ' on' : '') + '" role="tab" aria-selected="' + on + '" data-vd-go="' + HOME + '">在线视频</button>' +
+    '</div>';
+  }
+
+  function shell(inner) {
+    return '<div class="vd-inner">' + inner + '</div>';
+  }
+  function msgBox(title, desc, extra) {
+    return '<div class="vd-empty"><div class="vd-empty-t">' + esc(title) + '</div>' +
+      '<p>' + esc(desc || '') + '</p>' + (extra || '') + '</div>';
+  }
+
+  async function loadStatus(force) {
+    const now = Date.now();
+    if (!force && ST.status && now - ST.statusAt < 15000) return ST.status;
+    const s = await FM.video.status();
+    ST.status = s; ST.statusAt = now;
+    return s;
+  }
+
+  function cardHtml(mode, it) {
+    const cover = FM.video.imageUrl(it.cover);
+    const t = String(it.title || '');
+    const sub = String(it.subtitle || it.author || '');
+    const badge = it.isLive ? (it.badge || '直播中') : (it.badge || '');
+    const kindClick = it.isLive ? 'play' : 'detail';
+    return '<button type="button" class="vd-card' + (it.isVertical ? ' vert' : '') + '" data-vd-card="' + esc(mode) + '|' + kindClick + '|' + esc(it.id) + '">' +
+      '<span class="vd-cover">' + (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '') +
+        (badge ? '<em class="vd-badge">' + esc(badge) + '</em>' : '') +
+        (it.isLive ? '<i class="vd-live">直播</i>' : (it.durationSec ? '<i class="vd-dur">' + esc(fmtDur(it.durationSec)) + '</i>' : '')) +
+      '</span>' +
+      '<span class="vd-title">' + esc(t) + '</span>' +
+      (sub ? '<span class="vd-sub">' + esc(sub) + '</span>' : '') +
+    '</button>';
+  }
+
+  /* ── 三个子页 ── */
+  async function renderHome(box, token) {
+    box.innerHTML = shell(msgBox('正在加载…', '读取可用来源'));
+    const st = await loadStatus(true);
+    if (token !== ST.token) return;
+    if (st && st.enabled && !st.ready && st.starting) {
+      box.innerHTML = shell(msgBox('正在启动视频组件…', '首次启动需要几秒，稍等片刻'));
+      if (!ST.homeTimer) {
+        ST.homeTimer = setTimeout(function () {
+          ST.homeTimer = 0;
+          if (token !== ST.token) return;
+          ST.status = null;
+          const page = box.closest('.vd-page');
+          if (page) rerender(page, []);
+        }, 1000);
+      }
+      return;
+    }
+    if (!st || !st.enabled) {
+      const btn = '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="enable">开启在线视频</button>' +
+        '<span class="vd-hint">开启后才会启动视频组件；可由管理员在需要时关闭</span></div>';
+      box.innerHTML = shell(msgBox('在线视频未开启', '默认关闭：开启后可从 B 站、红果短剧、聚合直播获取内容（由本机 MyDouyin 组件提供）。', btn));
+      return;
+    }
+    if (!st.ready) {
+      box.innerHTML = shell(msgBox('视频组件未就绪', (st.error || '在线视频组件未安装或启动失败') + '。桌面端请确认 tools/bin 下已放入 mydouyin-web；也可稍后重试。',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="retry">重试</button></div>'));
+      return;
+    }
+    const modes = st.modes || [];
+    if (!modes.length) { box.innerHTML = shell(msgBox('暂无可用来源', '当前白名单里没有可用模式')); return; }
+    box.innerHTML = shell('<div class="vd-sec-t">选择来源</div><div class="vd-modes">' + modes.map(function (m) {
+      return '<button type="button" class="vd-mode" data-vd-go="' + HOME + '/m/' + encodeURIComponent(m.id) + '">' +
+        '<b>' + esc(m.label || m.id) + '</b><span>' + esc(m.desc || '') + '</span>' +
+        (m.needsLogin && !m.signedIn ? '<em>需登录</em>' : '') +
+      '</button>';
+    }).join('') + '</div>');
+  }
+
+  async function pickChannel(mode, channels) {
+    const list = (channels || []).filter(function (c) { return c && c.id && c.id !== 'mine' && c.id !== 'dynamic'; });
+    const pref = PREFERRED[mode];
+    if (pref && list.some(function (c) { return c.id === pref; })) return pref;
+    const grid = list.find(function (c) { return c.kind === 'grid'; });
+    return (grid || list[0] || { id: '' }).id;
+  }
+
+  async function renderFeed(box, route, token) {
+    const mode = route.mode;
+    box.innerHTML = shell(msgBox('正在加载…', '读取频道流'));
+    let channel = route.channel;
+    try {
+      const ch = await FM.video.channels(mode);
+      if (token !== ST.token) return;
+      const list = (ch && ch.channels) || [];
+      if (!channel) channel = await pickChannel(mode, list);
+      if (token !== ST.token) return;
+      if (!channel) { box.innerHTML = shell(msgBox('没有可用频道', '该来源未返回频道')); return; }
+      if (!route.channel) { replaceHash(HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(channel)); return; }
+      const fd = await FM.video.feed(mode, channel, '');
+      if (token !== ST.token) return;
+      const items = (fd && fd.items) || [];
+      const pills = list.map(function (c) {
+        return '<button type="button" class="vd-pill' + (c.id === channel ? ' on' : '') + '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
+      }).join('');
+      box.innerHTML = shell(
+        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-go="' + HOME + '">来源</button><div class="vd-pills">' + pills + '</div></div>' +
+        (items.length ? '<div class="vd-grid">' + items.map(function (it) { return cardHtml(mode, it); }).join('') + '</div>'
+          : msgBox('这里没有内容', '换个频道或稍后再试'))
+      );
+    } catch (e) {
+      if (token !== ST.token) return;
+      box.innerHTML = shell(msgBox('加载失败', (e && e.message) || '频道流读取失败',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="retry">重试</button></div>'));
+    }
+  }
+
+  async function renderDetail(box, route, token) {
+    box.innerHTML = shell(msgBox('正在加载…', '读取详情'));
+    try {
+      const d = await FM.video.detail(route.mode, route.id);
+      if (token !== ST.token) return;
+      const card = (d && d.card) || {};
+      const routes = (d && d.routes) || [];
+      const route0 = routes[0] || { id: '', episodes: [] };
+      const eps = route0.episodes || [];
+      const cover = FM.video.imageUrl(card.cover);
+      const backTo = HOME + '/m/' + encodeURIComponent(route.mode) + '/c/' + encodeURIComponent(PREFERRED[route.mode] || '');
+      const epHtml = eps.length
+        ? '<div class="vd-eps">' + eps.map(function (ep, i) {
+            const idx = ep.index != null ? ep.index : i;
+            return '<button type="button" class="vd-ep" data-vd-ep="' + esc(route.mode) + '|' + esc(route.id) + '|' + idx + '|' + esc(route0.id || '') + '">' +
+              '<span>' + esc(ep.title || ('第 ' + (i + 1) + ' 集')) + '</span>' +
+              (ep.durationSec ? '<em>' + esc(fmtDur(ep.durationSec)) + '</em>' : '') +
+            '</button>';
+          }).join('') + '</div>'
+        : '';
+      const firstIdx = eps.length ? (eps[0].index != null ? eps[0].index : 0) : 0;
+      const playBtn = '<div class="vd-actions"><button type="button" class="vd-btn primary" data-vd-ep="' + esc(route.mode) + '|' + esc(route.id) + '|' + firstIdx + '|' + esc(route0.id || '') + '">播放' + (card.totalEpisodes > 1 ? '第 1 集' : '') + '</button></div>';
+      box.innerHTML = shell(
+        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-back="1">返回</button></div>' +
+        '<div class="vd-detail">' +
+          (cover ? '<div class="vd-detail-cover"><img alt="" src="' + esc(cover) + '"></div>' : '') +
+          '<div class="vd-detail-main">' +
+            '<h2>' + esc(card.title || '') + '</h2>' +
+            '<div class="vd-meta">' + [card.subtitle, card.author, card.score].filter(Boolean).map(esc).join(' · ') + '</div>' +
+            (d.description ? '<p class="vd-desc">' + esc(d.description) + '</p>' : '') +
+            playBtn +
+          '</div>' +
+        '</div>' + epHtml
+      );
+    } catch (e) {
+      if (token !== ST.token) return;
+      box.innerHTML = shell(msgBox('加载失败', (e && e.message) || '详情读取失败',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-back="1">返回</button></div>'));
+    }
+  }
+
+  function progressBody(session, video, finished) {
+    const dur = isFinite(video.duration) ? video.duration : (session.durationSec || 0);
+    return {
+      mode: session.source, id: session.id, sessionId: session.sessionId,
+      positionSec: Math.max(0, Math.floor(video.currentTime || 0)), durationSec: Math.max(0, Math.floor(dur || 0)),
+      episodeIndex: session.currentEpisodeIndex || 0, ref: 0,
+      finished: !!finished, flush: !!finished
+    };
+  }
+
+  function mountStream(video, session, streamUrl, onFatal) {
+    const isHls = session.streamType === 'hls' || /\.m3u8(\?|$)/i.test(streamUrl);
+    if (ST.hls) { try { ST.hls.destroy(); } catch (e) {} ST.hls = null; }
+    try { video.removeAttribute('src'); } catch (e) {}
+    if (!isHls) { video.src = streamUrl; return; }
+    const Hls = window.Hls;
+    if (Hls && Hls.isSupported() && !video.canPlayType('application/vnd.apple.mpegurl')) {
+      const hls = new Hls({ enableWorker: false });
+      ST.hls = hls;
+      hls.on(Hls.Events.ERROR, function (ev, data) {
+        if (data && data.fatal) {
+          try { hls.destroy(); } catch (e) {}
+          if (ST.hls === hls) ST.hls = null;
+          if (typeof onFatal === 'function') onFatal();
+        }
+      });
+      hls.loadSource(streamUrl);
+      hls.attachMedia(video);
+    } else {
+      video.src = streamUrl;
+    }
+  }
+
+  async function renderPlay(box, route, token) {
+    box.innerHTML = shell(msgBox('正在解析播放地址…', '通常 1~3 秒'));
+    try {
+      const session = await FM.video.play({
+        mode: route.mode, id: route.id,
+        /* 详情页把真实 routeId 带进 hash；直播 / 直接打开播放链接时沿用默认 route-0 */
+        routeId: route.routeId || 'route-0', episodeIndex: route.ep
+      });
+      if (token !== ST.token) { try { FM.video.release(session.sessionId); } catch (e) {} return; }
+      ST.session = session;
+      let stream = session.streamUrl;
+      let transcodeNote = '';
+      if (!session.isLive && session.streamType !== 'hls' && isHevc(session.videoCodec) && !canHevc()) {
+        try {
+          const tr = await FM.video.transcode(session.sessionId);
+          if (tr && tr.streamUrl) { stream = tr.streamUrl; transcodeNote = '当前设备不支持 HEVC，已切到 H.264 转码流（从 0 播放，不可拖动）'; }
+        } catch (e) {}
+      }
+      if (token !== ST.token) return;
+      if (!stream) { box.innerHTML = shell(msgBox('无法播放', '没有拿到可用的播放地址', '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-back="1">返回</button></div>')); return; }
+      box.innerHTML = shell(
+        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-back="1">返回</button>' +
+          '<div class="vd-play-title">' + esc(session.title || '') + '</div></div>' +
+        '<div class="vd-player-wrap"><video id="vdVideo" class="vd-video" controls autoplay playsinline preload="metadata"></video>' +
+          '<div id="vdPlayErr" class="vd-play-err" hidden></div></div>' +
+        '<div class="vd-meta">' + [session.author, transcodeNote].filter(Boolean).map(esc).join(' · ') + '</div>'
+      );
+      const video = document.getElementById('vdVideo');
+      ST.video = video;
+      const failBox = function (msg) {
+        if (ST.video !== video) return;
+        const errEl = document.getElementById('vdPlayErr');
+        if (errEl) { errEl.hidden = false; errEl.textContent = msg; }
+      };
+      video.addEventListener('error', function () { failBox('此内容无法播放（编码或线路不受支持）'); });
+      mountStream(video, session, stream, function () { failBox('视频流加载失败，请返回重试或换一个内容'); });
+      video.addEventListener('loadedmetadata', function () {
+        if (ST.video !== video) return;
+        const pos = Number(session.resumePositionSec) || 0;
+        if (!session.isLive && pos > 3 && isFinite(video.duration) && pos < video.duration - 2) {
+          try { video.currentTime = pos; } catch (e) {}
+        }
+      });
+      /* report 绑定本次的 video + session：旧页面残留的 pause / 定时器 / 切后台事件一律丢弃，
+         不会把上一个视频的 currentTime 写给新会话 */
+      const report = function (finished) {
+        if (ST.video !== video || ST.session !== session) return;
+        try { FM.video.progress(progressBody(session, video, finished)); } catch (e) {}
+      };
+      ST.report = report;
+      video.addEventListener('pause', function () { if (!video.ended) report(false); });
+      video.addEventListener('ended', function () { report(true); });
+      if (ST.timer) clearInterval(ST.timer);
+      ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
+    } catch (e) {
+      if (token !== ST.token) return;
+      box.innerHTML = shell(msgBox('无法播放', (e && e.message) || '播放地址解析失败',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-back="1">返回</button></div>'));
+    }
+  }
+
+  /* 渲染入口：sub 为 #/video/online 之后的路径段数组 */
+  function view(sub) {
+    cleanup();
+    const token = ++ST.token;
+    const box = document.createElement('div');
+    box.className = 'vd-page';
+    if (isRemoteDesktop()) {
+      box.innerHTML = channelHead('online') + '<div class="vd-body">' +
+        shell(msgBox('在线视频需在本机访问', '当前桌面端连接的是远程后端，视频流与封面无法经远程代理播放。请在本机桌面端、浏览器或手机端打开在线视频。',
+          '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="#/video">返回本地影视</button></div>')) + '</div>';
+      return box;
+    }
+    const route = parse(sub);
+    box.innerHTML = channelHead('online') + '<div class="vd-body"></div>';
+    const body = box.querySelector('.vd-body');
+    if (route.k === 'home') renderHome(body, token);
+    else if (route.k === 'feed') renderFeed(body, route, token);
+    else if (route.k === 'detail') renderDetail(body, route, token);
+    else renderPlay(body, route, token);
+    return box;
+  }
+
+  function rerender(oldRoot, sub) {
+    const nv = view(sub);
+    if (oldRoot && oldRoot.parentNode) oldRoot.parentNode.replaceChild(nv, oldRoot);
+  }
+
+  /* ── 全局事件委托（页面由 ui.js 重建，监听挂在 document 上不会丢） ── */
+  document.addEventListener('click', function (ev) {
+    const el = ev.target && ev.target.closest ? ev.target.closest('[data-vd-go],[data-vd-card],[data-vd-ep],[data-vd-back],[data-vd-act]') : null;
+    if (!el) return;
+    if (el.hasAttribute('data-vd-go')) { ev.preventDefault(); go(el.getAttribute('data-vd-go')); return; }
+    if (el.hasAttribute('data-vd-back')) {
+      ev.preventDefault();
+      const page = el.closest('.vd-page');
+      const sub = (function () {
+        const raw = (location.hash || '').replace(/^#\/?/, '');
+        try { return decodeURIComponent(raw).split('/').filter(Boolean).slice(2); } catch (e) { return []; }
+      })();
+      const r = parse(sub);
+      if (r.k === 'detail') { go(HOME + '/m/' + encodeURIComponent(r.mode)); return; }
+      if (r.k === 'play') { go(HOME + '/m/' + encodeURIComponent(r.mode) + '/d/' + encodeURIComponent(r.id)); return; }
+      go(HOME);
+      return;
+    }
+    if (el.hasAttribute('data-vd-card')) {
+      ev.preventDefault();
+      const p = String(el.getAttribute('data-vd-card')).split('|');
+      const mode = p[0], kind = p[1], id = p[2];
+      if (kind === 'play') go(HOME + '/m/' + encodeURIComponent(mode) + '/p/' + encodeURIComponent(id) + '/0');
+      else go(HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id));
+      return;
+    }
+    if (el.hasAttribute('data-vd-ep')) {
+      ev.preventDefault();
+      const p = String(el.getAttribute('data-vd-ep')).split('|');
+      let h = HOME + '/m/' + encodeURIComponent(p[0]) + '/p/' + encodeURIComponent(p[1]) + '/' + encodeURIComponent(p[2] || '0');
+      if (p[3]) h += '/' + encodeURIComponent(p[3]);
+      go(h);
+      return;
+    }
+    if (el.hasAttribute('data-vd-act')) {
+      ev.preventDefault();
+      const act = el.getAttribute('data-vd-act');
+      const page = el.closest('.vd-page');
+      if (act === 'enable') {
+        el.disabled = true;
+        FM.video.call('setEnabled', { enabled: true }).then(function () {
+          ST.status = null;
+          rerender(page, []);
+        }).catch(function (e) {
+          el.disabled = false;
+          const msg = (e && e.message) || '开启失败';
+          const hint = page && page.querySelector('.vd-hint');
+          if (hint) hint.textContent = msg;
+          else if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
+        });
+      } else if (act === 'retry') {
+        ST.status = null;
+        rerender(page, []);
+      }
+    }
+  });
+
+  /* 切后台只挂一次：真正的上报由当前播放页设置的 ST.report 完成（切页后 ST.report 为空或已换人） */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && typeof ST.report === 'function') {
+      try { ST.report(false); } catch (e) {}
+    }
+  });
+
+  FM.videoUI = { channelHead: channelHead, view: view };
+})();

@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('fmNative', {
   xmly: (name, params) => ipcRenderer.invoke('fm:xmly', name, params),
   /* 云听点播有声书代理：返回 { ok, data } 或 { ok:false, error, status, code } */
   yting: (name, params) => ipcRenderer.invoke('fm:yting', name, params),
+  /* 在线视频（MyDouyin sidecar + BFF）：返回 { ok, data } 或 { ok:false, error, status, code } */
+  video: (name, params) => ipcRenderer.invoke('fm:video', name, params),
   /* 打开云听官方页面（仅限 https://*.radio.cn） */
   openExternal: (url) => ipcRenderer.invoke('fm:openExternal', url),
   /* 转码：flv 先重封装成 mp4 再播，返回 { url } 或 { error }。

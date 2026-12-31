@@ -23,6 +23,7 @@ const GEO = require('./tools/geo');
 const NETEASE = require('./tools/netease');
 const XMLY = require('./tools/xmly');
 const YTING = require('./tools/yting');
+const VIDEO = require('./tools/video');
 
 const ROOT = __dirname;
 /* ape / wv / wma 能扫进来但 Chromium 解不了（点了明确提示不支持）；
@@ -303,6 +304,11 @@ function registerProtocol() {
     const segs = u.pathname.split('/').filter(Boolean).map(function (s) {
       try { return decodeURIComponent(s); } catch (e) { return s; }
     });
+    if (segs[0] === 'vstream') {
+      /* fm://app/vstream/<ticket>/<file|子路径>；也兼容 fm://app/vstream?id=<ticket> */
+      return VIDEO.protocolMedia(u.searchParams.get('id') || segs[1] || '', segs.slice(2).join('/'), request.headers.get('range') || '');
+    }
+    if (segs[0] === 'vimage') return VIDEO.protocolImage(u.searchParams.get('p') || '', request.headers.get('range') || '');
     if (segs[0] === MEDIA_PREFIX) return serveMedia(request, segs.slice(1).join('/'));
     if (segs[0] === COVER_PREFIX) return serveCover(segs.slice(1).join('/'), u.searchParams.get('lib') || '');
     if (segs[0] === TC_PREFIX) return serveTc(request, segs.slice(1).join('/'));
@@ -1212,6 +1218,28 @@ function bindIpc() {
     }
   });
 
+  /* 在线视频（MyDouyin sidecar + BFF）：桌面本地走主进程（网页/远程走 tools/serve.js 的 /api/video/*）。
+     默认关闭（online:video:enabled=1 才开）；sidecar 地址 / 口令 / 平台登录态只留在主进程。 */
+  ipcMain.handle('fm:video', async function (e, name, params) {
+    const db = getDb();
+    const store = {
+      get: function (k, d) { try { return DB.getSetting(db, k, d); } catch (err) { return d; } },
+      set: function (k, v) { try { DB.setSetting(db, k, v); } catch (err) {} }
+    };
+    const dbFile = process.env.FM_DATA_FILE ? path.resolve(process.env.FM_DATA_FILE) : path.join(app.getPath('userData'), 'fm.db');
+    const opts = {
+      root: ROOT,
+      dataDir: process.env.FM_VIDEO_DIR || path.join(path.dirname(dbFile), 'video'),
+      store: store,
+      log: function (m) { console.log(m); }
+    };
+    try {
+      return { ok: true, data: await VIDEO.call(String(name), params || {}, opts) };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '在线视频接口失败', status: (err && err.status) || 502, code: (err && err.code) || '' };
+    }
+  });
+
   /* 云听点播专辑 / 有声书：桌面本地走主进程（网页/远程走 tools/serve.js 的 /api/yting/*）。
      只读、匿名可用；开关 online:yting:enabled 默认开启（设置 → 有声书来源可关），status 可读，其余禁用。 */
   /* 外部链接（云听官方 App 入口等）：只放行 radio.cn 的 https 链接，其余一律拒绝 */
@@ -1414,6 +1442,7 @@ if (!gotLock) {
 
   app.on('will-quit', function () {
     if (watchTick) { clearInterval(watchTick); watchTick = 0; }
+    try { VIDEO.stop(); } catch (e) {}
     try { libWatcher.stopAll(); } catch (e) {}
   });
 }

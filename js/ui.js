@@ -1139,13 +1139,14 @@
     const dvOpen = onlineDiscoverPlayerActive();
     document.body.classList.toggle('dv-open', dvOpen);
     const xmlyTabs = state.view === 'xmly' && !!(FM.xmlyUI && FM.xmlyUI.showTabbar && FM.xmlyUI.showTabbar());
-    const show = isPhone() && (isTopTab(state.view) || xmlyTabs) && !state.q && !(state.view === 'radio' && state.radioId) &&
+    const videoTabs = state.view === 'videoOnline';
+    const show = isPhone() && (isTopTab(state.view) || xmlyTabs || videoTabs) && !state.q && !(state.view === 'radio' && state.radioId) &&
       !(state.view === 'music' && (onlineState.dailyOpen || onlineState.artistOpen || onlineState.plazaOpen || onlineState.recOpen || onlineDiscoverPlayerActive()));
     if (!refs.tabbar) { document.body.classList.remove('has-tabbar'); return; }
     document.body.classList.toggle('has-tabbar', show);
     if (show) {
       refs.tabbar.innerHTML = TOP_TABS.map(function (t) {
-        const on = state.view === t.key || (state.view === 'xmly' && t.key === 'audiobook');
+        const on = state.view === t.key || (state.view === 'xmly' && t.key === 'audiobook') || (state.view === 'videoOnline' && t.key === 'video');
         /* 描边 + 填充两枚图标都画出来，激活时换成填充：
            只靠颜色区分选中态，低亮度或色弱用户分不出来（见评审报告的图标一节） */
         return '<button class="tb-item' + (on ? ' on' : '') + '"' + (on ? ' aria-current="page"' : '') + ' data-tab="' + t.key + '">' +
@@ -1520,6 +1521,7 @@
       const on = (state.view === it.key
         || (it.key === 'home' && state.view === 'hot')   /* 热听榜单是首页快捷入口的子页 */
         || (it.key === 'audiobook' && (state.view === 'abcat' || state.view === 'xmly'))   /* 有声书分类全部页 / 喜马拉雅在线仍属于有声书频道 */
+        || (it.key === 'video' && state.view === 'videoOnline')   /* 在线视频仍属于影视频道 */
         || (it.key === 'downloads' && state.view.indexOf('dl') === 0)   /* dlAlbum / dlRemove */
         || (it.key === 'fav' && state.view === 'favTracks')) && !state.q;
       return '<button class="nav-item' + (sub ? ' sub' : '') + (on ? ' active' : '') + '" data-hash="' + it.hash + '">' +
@@ -1888,6 +1890,8 @@
     document.body.classList.toggle('abcat-route', abcatRoute);
     /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
     document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
+    /* 在线视频：复用影视频道头部（本地影视 / 在线视频来源页签），手机端同样收起壳层顶栏 */
+    document.body.classList.toggle('vd-route', state.view === 'videoOnline' && !state.q);
     /* 主播详情页：整页铺暖色底（沿用全屏播放器 #9C4324 色系，见 css/xmly.css） */
     const xmlyAnchor = state.view === 'xmly' && !state.q && !!state.xmlySub && state.xmlySub[0] === 'anchor';
     document.body.classList.toggle('xmly-anchor-route', xmlyAnchor);
@@ -1976,6 +1980,7 @@
     state.catKind = '';
     state.albumLib = '';
     state.xmlySub = null;
+    state.videoSub = null;
     refs.searchInput.value = '';
     refs.searchClear.hidden = true;
     /* 顺带刷一下占位：从搜索结果点进专辑时会 push 一条历史，回来后提示词要跟着换 */
@@ -1993,6 +1998,8 @@
     else if (seg[0] === 'audiobook' && seg[1] === 'cat' && seg[2]) { state.view = 'abcat'; state.cat = seg[2]; }
     /* 有声书频道下的喜马拉雅在线：#/audiobook/online[/推荐|分类|榜单|搜索|专辑|我的|下载] */
     else if (seg[0] === 'audiobook' && seg[1] === 'online') { state.view = 'xmly'; state.xmlySub = seg.slice(2); }
+    /* 影视频道下的在线视频：#/video/online[/m/<mode>[/c/<频道>|/d/<id>|/p/<id>/<集>]] */
+    else if (seg[0] === 'video' && seg[1] === 'online') { state.view = 'videoOnline'; state.videoSub = seg.slice(2); }
     else if (seg[0] === 'downloads' && seg[2] === 'more') { state.view = 'dlMore'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[2] === 'remove') { state.view = 'dlRemove'; state.albumId = seg[1]; }
     else if (seg[0] === 'downloads' && seg[1]) { state.view = 'dlAlbum'; state.albumId = seg[1]; }
@@ -2087,7 +2094,7 @@
     if (state.view === 'home' && !state.q) {
       /* 首页不再看活动库是否为空：完全没有任何资源库才走欢迎页，其余交给 viewHome 显示来源区块 / 占位 */
       if (!(FM.fs.libs() || []).length) { v.classList.remove('dl-view'); renderWelcome(); return; }
-    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio' && state.view !== 'music' && state.view !== 'xmly') {
+    } else if (state.view !== 'home' && !foreignView0 && viewAlbums && !viewAlbums.length && state.view !== 'stats' && state.view !== 'me' && state.view !== 'radio' && state.view !== 'music' && state.view !== 'xmly' && state.view !== 'video' && state.view !== 'videoOnline') {
       v.classList.remove('dl-view'); renderWelcome(); return;
     }
     v.classList.toggle('dl-view', state.view === 'dlMore' || state.view === 'dlRemove');
@@ -2110,6 +2117,7 @@
     else if (state.view === 'audiobook') node = viewKind('audio');
     else if (state.view === 'abcat') node = viewAudiobookCat();
     else if (state.view === 'xmly') node = (FM.xmlyUI && FM.xmlyUI.view) ? FM.xmlyUI.view(state.xmlySub || []) : viewHome();
+    else if (state.view === 'videoOnline') node = (FM.videoUI && FM.videoUI.view) ? FM.videoUI.view(state.videoSub || []) : viewKind('video');
     else if (state.view === 'video') node = viewKind('video');
     else if (state.view === 'radio') node = renderRadioRoute(state.radioId);
     else if (state.view === 'music') node = viewKind('music');
@@ -10659,13 +10667,15 @@
     const name = browseName(B);
     const foreign = B.foreign;
     const wrap = U.el('div');
+    /* 影视频道的来源页签：本地影视 / 在线视频（与有声书频道的来源切换同位置） */
+    const vhead = (FM.videoUI && FM.videoUI.channelHead) ? FM.videoUI.channelHead('local') : '';
     const head = '<div class="view-head"><div>' +
           '<div class="page-title">影视</div>' +
           '<div class="page-sub">' + esc(name) + '</div>' +
         '</div></div>';
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
-      wrap.innerHTML = head + abNoIndexHtml(B, 'video');
+      wrap.innerHTML = vhead + head + abNoIndexHtml(B, 'video');
       bindAbScan(wrap, B);
       if (foreign && B.libId) wrap.dataset.browse = B.libId;
       return wrap;
@@ -10673,7 +10683,7 @@
     const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
     if (foreign && B.libId) wrap.dataset.browse = B.libId;
     const emptyHead = foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视';
-    wrap.innerHTML = head +
+    wrap.innerHTML = vhead + head +
       (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
         : '<div class="empty"><div class="empty-art">' + icon('video') + '</div>' +
           '<h3>' + emptyHead + '</h3><p>当前影视来源库没有视频文件。</p></div>');

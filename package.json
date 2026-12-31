@@ -6,6 +6,7 @@
   "main": "main.js",
   "author": "local",
   "license": "MIT",
+  "mydouyin": { "version": "0.3.45", "commit": "d5ca70f7f231e050e65ae8f9860cbfa009e99d1f" },
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -14,9 +15,10 @@
     "init-db": "node tools/init-db.js",
     "recalc:album-top": "node tools/recalc-album-top.js",
     "bump": "node tools/bump-version.js",
-    "dist": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
+    "dist": "node tools/fetch-sidecar.js --optional && electron-builder --win",
+    "dist:mac": "node tools/fetch-sidecar.js --optional && electron-builder --mac",
     "dist:apk": "node tools/build-apk.js",
+    "sidecar": "node tools/fetch-sidecar.js",
     "pack:mac": "electron-packager . 星海FM --platform=darwin --arch=x64 --asar --icon=build/icon.icns --out=dist/mac --overwrite --app-bundle-id=local.xinghai.fm --ignore=\"^/(dist|\\.tmp-electron)\""
   },
   "build": {
@@ -43,6 +45,8 @@
       "tools/netease.js",
       "tools/xmly-crypto.js",
       "tools/xmly.js",
+      "tools/video.js",
+      "tools/bin/**",
       "tools/xmly-stream.js",
       "tools/yting.js",
       "tools/yting-stream.js",

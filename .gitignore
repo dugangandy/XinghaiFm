@@ -34,3 +34,6 @@ Thumbs.db
 
 # 本地下载的 JDK/Gradle 工具链（tools/build-apk.js 会从这里找 Gradle）
 android/.tools/
+
+# 本地构建的视频 sidecar 二进制（npm run sidecar 生成）
+tools/bin/

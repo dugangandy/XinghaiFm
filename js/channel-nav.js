@@ -81,11 +81,12 @@
     if (v === 'album') return albumChannel || 'home';
     if (v === 'cat') return 'home';
     if (v === 'abcat' || v === 'xmly') return 'audiobook';
+    if (v === 'videoOnline') return 'video';
     if (v === 'hot') return 'home';
     if (v === 'fav' || v === 'favTracks' || v === 'continue' || v === 'recent' ||
         v === 'stats' || v === 'albumManage' || v === 'downloads' ||
         v === 'dlAlbum' || v === 'dlMore' || v === 'dlRemove') return 'me';
-    if (v === 'home' || v === 'audiobook' || v === 'radio' || v === 'music' || v === 'video' || v === 'me') return v;
+    if (v === 'home' || v === 'audiobook' || v === 'radio' || v === 'music' || v === 'video' || v === 'me' || v === 'videoOnline') return v === 'videoOnline' ? 'video' : v;
     return 'home';
   }
 
