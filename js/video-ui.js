@@ -170,7 +170,8 @@
     hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
     token: 0,
     sheetTok: 0,          /* 切换平台抽屉打开序号：关闭/清理时递增，作废在途的异步构建 */
-    imm: null            /* 刷剧沉浸流状态：{ io, feed, items, cursor, active, seq, rate, loading } */
+    imm: null,           /* 刷剧沉浸流状态：{ io, feed, items, cursor, active, seq, rate, loading } */
+    hg: null             /* 固定顶栏频道外壳：{ root, tabsEl, body, mode, channel, channels, seq } */
   };
 
   function esc(s) {
@@ -216,18 +217,25 @@
     }
     if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
   }
-  /* 退出刷剧沉浸流：断开观察器 + 撤掉 body.vd-imm（壳层顶栏/全屏填充随之恢复） */
+  /* 退出刷剧沉浸流：断开观察器（播放与外壳布局由 stopMedia / stopChannelShell 负责） */
   function stopImmersive() {
     const imm = ST.imm;
     ST.imm = null;
     if (imm && imm.io) { try { imm.io.disconnect(); } catch (e) {} }
+  }
+  /* 拆除红果频道外壳（顶栏+内容区）并恢复页面布局类 */
+  function stopChannelShell() {
+    const hg = ST.hg;
+    ST.hg = null;
+    if (hg) hg.seq++;
+    stopImmersive();
     try { document.body.classList.remove('vd-imm-route'); } catch (e) {}
   }
   /* ── 清理上一页的播放资源 ── */
   function cleanup() {
     closePlatSheet();
     if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
-    stopImmersive();
+    stopChannelShell();
     stopMedia();
   }
 
@@ -410,15 +418,17 @@
       if (token !== ST.token) return;
       if (!channel) { box.innerHTML = shell(msgBox('没有可用频道', '该来源未返回频道')); return; }
       if (!route.channel) { replaceHash(HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(channel)); return; }
+      /* 红果（及任何带 short_feed 频道的模式）→ 固定顶栏页签外壳，切页签只在内容区过渡 */
+      if (mode === 'hongguo' || list.some(function (c) { return c && c.kind === 'short_feed'; })) {
+        const hg = buildHongguoShell(box, mode, channel, list);
+        if (!hg) return;
+        try { document.body.classList.add('vd-imm-route'); } catch (e) {}
+        await loadHongguoChannel(hg, channel, 0);
+        return;
+      }
       const fd = await FM.video.feed(mode, channel, '');
       if (token !== ST.token) return;
       const items = (fd && fd.items) || [];
-      const chan = list.find(function (c) { return c.id === channel; }) || {};
-      /* 红果「刷剧」频道（kind=short_feed）→ 全屏竖屏滑动沉浸流（mockup video-online-feed-*） */
-      if (chan.kind === 'short_feed' && items.length) {
-        renderImmersive(box, mode, channel, list, items, (fd && fd.cursor) || '', token);
-        return;
-      }
       const pills = list.map(function (c) {
         return '<button type="button" class="vd-pill' + (c.id === channel ? ' on' : '') + '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
       }).join('');
@@ -622,25 +632,160 @@
     });
   }
 
-  function renderImmersive(box, mode, channel, channels, items, cursor, token) {
-    const tabs = (channels || []).filter(function (c) { return c && c.id && c.kind !== 'mine' && c.id !== 'mine' && c.id !== 'dynamic'; });
-    const tabsHtml = tabs.map(function (c) {
-      return '<button type="button" class="vd-immtab' + (c.id === channel ? ' on' : '') + '" data-vd-go="' +
-        HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
+  /* ── 固定顶栏频道页（红果 / 任何带 short_feed 的模式）──────────────
+   * 所有频道（short_feed 沉浸流 / 其余网格）共用一个外壳：
+   *   .vd-hg（全屏铺满，body.vd-imm-route）→ 顶栏 .vd-immhead（绝对定位，不重建）
+   *   + .vd-hgbody 内容区（叠层 stage：旧 stage 退场 / 加载态 / 新 stage 入场）。
+   * 页签切换由 route() 拦截转给 trySwitchFeed：外壳 DOM 不重建、页签条位置与滚动不重置。 */
+  function hgStageClass(dir) {
+    return dir > 0 ? 'vd-an-in-r' : (dir < 0 ? 'vd-an-in-l' : 'vd-an-in-f');
+  }
+  function retireStage(stage, dir) {
+    if (!stage || !stage.parentNode) return;
+    stage.classList.remove('vd-an-in-r', 'vd-an-in-l', 'vd-an-in-f');
+    stage.classList.add(dir > 0 ? 'vd-an-out-l' : (dir < 0 ? 'vd-an-out-r' : 'vd-an-out-f'));
+    stage.style.pointerEvents = 'none';
+    let gone = false;
+    const drop = function () {
+      if (gone) return;
+      gone = true;
+      if (stage.parentNode) stage.parentNode.removeChild(stage);
+    };
+    stage.addEventListener('animationend', function (ev) { if (ev.target === stage) drop(); });
+    setTimeout(drop, 300);
+  }
+  function hgTabsHtml(mode, channel, tabs) {
+    return tabs.map(function (c) {
+      const on = c.id === channel;
+      return '<button type="button" class="vd-immtab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') +
+        '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '" data-vd-chan="' + esc(c.id) + '">' +
+        esc(c.title || c.id) + '</button>';
     }).join('');
+  }
+  function buildHongguoShell(box, mode, channel, channels) {
+    /* kind=mine（追剧等登录态页）不进顶栏页签，与沉浸流页签/mockup 口径一致 */
+    const tabs = (channels || []).filter(function (c) {
+      return c && c.id && c.kind !== 'mine' && c.id !== 'mine' && c.id !== 'dynamic';
+    });
     box.innerHTML = shell(
-      '<div class="vd-imm">' +
-        '<header class="vd-immhead">' +
+      '<div class="vd-hg" data-vd-hg="1">' +
+        '<header class="vd-immhead vd-hghead">' +
           platPill(mode, true) +
-          '<div class="vd-immtabs">' + tabsHtml + '</div>' +
+          '<div class="vd-immtabs" role="tablist" aria-label="频道">' + hgTabsHtml(mode, channel, tabs) + '</div>' +
         '</header>' +
-        '<div class="vd-immfeed">' + items.map(function (it, i) { return slideHtml(mode, it, i); }).join('') + '</div>' +
+        '<div class="vd-hgbody"></div>' +
       '</div>'
     );
-    const root = box.querySelector('.vd-imm');
-    const feed = box.querySelector('.vd-immfeed');
-    if (!root || !feed) return;
-    try { document.body.classList.add('vd-imm-route'); } catch (e) {}
+    const root = box.querySelector('.vd-hg');
+    const tabsEl = box.querySelector('.vd-immtabs');
+    const body = box.querySelector('.vd-hgbody');
+    if (!root || !tabsEl || !body) return null;
+    return (ST.hg = { root: root, tabsEl: tabsEl, body: body, mode: mode, channel: channel, channels: tabs, seq: 0 });
+  }
+  function paintHgTabs(hg, channel) {
+    if (!hg || !hg.tabsEl) return;
+    const els = hg.tabsEl.querySelectorAll('[data-vd-chan]');
+    let target = null;
+    for (let i = 0; i < els.length; i++) {
+      const on = els[i].getAttribute('data-vd-chan') === channel;
+      els[i].classList.toggle('on', on);
+      els[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) target = els[i];
+    }
+    /* 选中项被挤出可视区（窄屏）时才横向滚出来；页签条本身位置不动 */
+    if (!target) return;
+    const tr = target.getBoundingClientRect();
+    const er = hg.tabsEl.getBoundingClientRect();
+    const want = tr.left < er.left ? tr.left - er.left - 8 : (tr.right > er.right ? tr.right - er.right + 8 : 0);
+    if (!want) return;
+    try { hg.tabsEl.scrollBy({ left: want, behavior: 'smooth' }); }
+    catch (e) { hg.tabsEl.scrollLeft = Math.max(0, hg.tabsEl.scrollLeft + want); }
+  }
+  function buildGridStage(mode, items) {
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-hggrid' + (items.length ? '' : ' vd-hgempty');
+    st.innerHTML = items.length
+      ? '<div class="vd-grid">' + items.map(function (it) { return cardHtml(mode, it); }).join('') + '</div>'
+      : msgBox('这里没有内容', '换个频道或稍后再试');
+    return st;
+  }
+  function buildImmersiveStage(hg, items) {
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-imm';
+    st.innerHTML = '<div class="vd-immfeed">' + items.map(function (it, i) { return slideHtml(hg.mode, it, i); }).join('') + '</div>';
+    return st;
+  }
+  async function loadHongguoChannel(hg, channel, dir) {
+    if (!hg) return;
+    const token = ST.token;
+    const seq = ++hg.seq;
+    hg.channel = channel;
+    try {
+      const known = hg.channels.find(function (c) { return c.id === channel; }) || {};
+      paintHgTabs(hg, channel);
+      hg.root.classList.toggle('is-imm', known.kind === 'short_feed');
+      /* 旧内容退场：先停旧沉浸流的观察器与播放会话，再让旧 stage 动画撤掉；
+         上一次切换还没撤完的 stage 直接摘掉，避免快速连点时叠层 */
+      stopImmersive();
+      stopMedia();
+      const olds = hg.body.querySelectorAll('.vd-hgstage');
+      for (let i = 0; i < olds.length; i++) {
+        const st = olds[i];
+        if (st.classList.contains('vd-an-out-l') || st.classList.contains('vd-an-out-r') || st.classList.contains('vd-an-out-f')) {
+          if (st.parentNode) st.parentNode.removeChild(st);
+          continue;
+        }
+        retireStage(st, dir);
+      }
+      const loading = document.createElement('div');
+      loading.className = 'vd-hgstage vd-hglastage ' + hgStageClass(dir);
+      loading.innerHTML = '<div class="vd-hgload"><span class="vd-hgspin"></span><em>加载中…</em></div>';
+      hg.body.appendChild(loading);
+      const fd = await FM.video.feed(hg.mode, channel, '');
+      if (ST.hg !== hg || seq !== hg.seq || token !== ST.token) return;
+      const items = (fd && fd.items) || [];
+      const cursor = (fd && fd.cursor) || '';
+      const immMode = known.kind === 'short_feed' && items.length > 0;
+      hg.root.classList.toggle('is-imm', immMode);
+      retireStage(loading, 0);
+      const stage = immMode ? buildImmersiveStage(hg, items) : buildGridStage(hg.mode, items);
+      stage.classList.add(hgStageClass(dir));
+      hg.body.appendChild(stage);
+      if (immMode) wireImmersiveFeed(stage, hg.mode, channel, items, cursor, token);
+    } catch (e) {
+      if (ST.hg !== hg || seq !== hg.seq || token !== ST.token) return;
+      const loading = hg.body.querySelector('.vd-hglastage');
+      if (loading) retireStage(loading, 0);
+      const st = document.createElement('div');
+      st.className = 'vd-hgstage vd-hggrid ' + hgStageClass(dir);
+      st.innerHTML = msgBox('加载失败', (e && e.message) || '频道流读取失败',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="hgRetry">重试</button></div>');
+      hg.body.appendChild(st);
+    }
+  }
+  /* 同一频道页内切页签：ui.js route() 在整页重建前调用；返回 true 表示已在原页内完成 */
+  function trySwitchFeed(prevSub, nextSub) {
+    const a = parse(prevSub), b = parse(nextSub);
+    if (a.k !== 'feed' || b.k !== 'feed' || !a.mode || a.mode !== b.mode) return false;
+    const hg = ST.hg;
+    if (!hg || hg.mode !== a.mode || !hg.root || !document.body.contains(hg.root)) return false;
+    if (!b.channel) return false;
+    if (b.channel === hg.channel) return true;
+    let oi = -1, ni = -1;
+    for (let i = 0; i < hg.channels.length; i++) {
+      if (hg.channels[i].id === hg.channel) oi = i;
+      if (hg.channels[i].id === b.channel) ni = i;
+    }
+    const dir = oi >= 0 && ni >= 0 && ni !== oi ? (ni > oi ? 1 : -1) : 0;
+    loadHongguoChannel(hg, b.channel, dir);
+    return true;
+  }
+
+  /* 刷剧沉浸流（kind=short_feed）：内容区 stage 内铺竖排 scroll-snap 屏，激活那屏解析并播放。
+     外壳（顶栏页签）不归本函数管：切换频道由 loadHongguoChannel 整体换 stage 并停旧播放。 */
+  function wireImmersiveFeed(root, mode, channel, items, cursor, token) {
+    const feed = root.querySelector('.vd-immfeed');
+    if (!feed) return;
     const imm = ST.imm = {
       root: root, feed: feed, mode: mode, channel: channel, items: items.slice(),
       cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null
@@ -1016,6 +1161,9 @@
         const cap = el.closest('.vd-immcap');
         if (!cap) return;
         el.textContent = cap.classList.toggle('open') ? '收起' : '展开';
+      } else if (act === 'hgRetry') {
+        const hg = ST.hg;
+        if (hg && page && page.contains(hg.root)) loadHongguoChannel(hg, hg.channel, 0);
       } else if (act === 'retry') {
         ST.status = null;
         rerender(page, []);
@@ -1043,5 +1191,5 @@
     }
   });
 
-  FM.videoUI = { view: view, platPill: platPill };
+  FM.videoUI = { view: view, platPill: platPill, trySwitchFeed: trySwitchFeed };
 })();

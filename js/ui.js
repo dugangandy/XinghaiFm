@@ -1946,6 +1946,7 @@
 
   function route() {
     const prevView = state.view;
+    const prevVideoSub = state.view === 'videoOnline' && Array.isArray(state.videoSub) ? state.videoSub.slice() : null;
     const firstRoute = !routeStarted;
     const prevAlbumChannel = prevView === 'album' && state.albumId ? channelOfAlbum() : '';
     routeStarted = true;
@@ -2043,6 +2044,11 @@
     abcatTail = null;
     abcatRowOpts = null;
     if (bootVisible()) { bootPending = true; return; }   // 启动遮罩还在：等撤遮罩前再画
+    /* 在线视频：同模式切频道在原页内完成（顶栏/页签不重建，仅内容区过渡），不整页重画 */
+    if (prevVideoSub && state.view === 'videoOnline' && FM.videoUI && FM.videoUI.trySwitchFeed &&
+        FM.videoUI.trySwitchFeed(prevVideoSub, state.videoSub || [])) {
+      return;
+    }
     renderMain();
     renderNav();
     renderCats();

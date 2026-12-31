@@ -136,7 +136,7 @@ body.vd-imm-route .vd-body { flex: 1; min-height: 0; display: flex; flex-directi
 body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .vd-imm { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #000; color: #fff; overflow: hidden; }
 .vd-imm svg { display: block; }
-.vd-immhead { position: absolute; left: 0; right: 0; top: 0; z-index: 6; height: calc(var(--sat, 0px) + 54px); padding: calc(var(--sat, 0px) + 8px) 12px 0; display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0)); pointer-events: none; }
+.vd-immhead { --vd-immhead-h: 54px; position: absolute; left: 0; right: 0; top: 0; z-index: 6; height: calc(var(--sat, 0px) + var(--vd-immhead-h, 54px)); padding: calc(var(--sat, 0px) + 8px) 12px 0; display: flex; align-items: center; gap: 8px; background: linear-gradient(180deg, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0)); pointer-events: none; }
 .vd-immhead > * { pointer-events: auto; }
 .vd-immbrand { appearance: none; flex: none; display: inline-flex; align-items: center; gap: 3px; height: 32px; padding: 0 9px 0 6px; border-radius: 16px; border: .5px solid rgba(255, 255, 255, .18); background: rgba(0, 0, 0, .42); color: rgba(255, 255, 255, .8); cursor: pointer; }
 .vd-immbrand .bp { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: linear-gradient(135deg, #38BDF8 0%, #0EA5E9 100%); color: #fff; }
@@ -181,6 +181,35 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 .vd-immbar .ic-pause, .vd-immbar .ic-play { display: inline-flex; }
 .vd-imm.is-playing .ic-play { display: none; }
 .vd-imm:not(.is-playing) .ic-pause { display: none; }
+
+/* ── 固定顶栏频道页外壳：顶栏/页签固定，仅内容区过渡 ────────────────
+   .vd-hg 铺满页面（body.vd-imm-route），.vd-immhead 绝对定位在顶部不动；
+   .vd-hgbody 内叠放 stage（沉浸流 / 网格 / 加载态），切页签只换 stage 并播入退场动画。
+   顶栏高度统一走 --vd-immhead-h，网格/加载态的顶部避让与它联动。 */
+.vd-hg { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--txt); overflow: hidden; }
+.vd-hg.is-imm { background: #000; color: #fff; }
+.vd-hgbody { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.vd-hgstage { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
+.vd-hgstage.vd-imm { background: #000; color: #fff; }
+.vd-hggrid { overflow-y: auto; overflow-x: hidden; padding: calc(var(--sat, 0px) + var(--vd-immhead-h, 54px) + 10px) 14px calc(var(--tabbar-h, 0px) + var(--sab, 0px) + 22px); -webkit-overflow-scrolling: touch; }
+.vd-hgempty { justify-content: center; }
+.vd-hgstage.vd-hglastage { align-items: center; justify-content: center; padding-top: calc(var(--sat, 0px) + var(--vd-immhead-h, 54px)); }
+.vd-hgload { display: flex; flex-direction: column; align-items: center; gap: 12px; color: rgba(255, 255, 255, .66); font-size: 13px; }
+.vd-hgload em { font-style: normal; }
+.vd-hgspin { width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, .16); border-top-color: var(--vd-accent, #ff4d3d); animation: vdspin .8s linear infinite; }
+@keyframes vdspin { to { transform: rotate(360deg); } }
+.vd-hgstage.vd-an-in-r { animation: vdHgInR .24s cubic-bezier(.22, .9, .24, 1) both; }
+.vd-hgstage.vd-an-in-l { animation: vdHgInL .24s cubic-bezier(.22, .9, .24, 1) both; }
+.vd-hgstage.vd-an-in-f { animation: vdHgInF .2s ease both; }
+.vd-hgstage.vd-an-out-l { animation: vdHgOutL .18s ease both; }
+.vd-hgstage.vd-an-out-r { animation: vdHgOutR .18s ease both; }
+.vd-hgstage.vd-an-out-f { animation: vdHgOutF .14s ease both; }
+@keyframes vdHgInR { from { opacity: 0; transform: translateX(22px); } to { opacity: 1; transform: none; } }
+@keyframes vdHgInL { from { opacity: 0; transform: translateX(-22px); } to { opacity: 1; transform: none; } }
+@keyframes vdHgInF { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vdHgOutL { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(-22px); } }
+@keyframes vdHgOutR { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(22px); } }
+@keyframes vdHgOutF { from { opacity: 1; } to { opacity: 0; } }
 
 /* ── 应用图标（MyDouyin 风格 squircle：奶油底/彩色渐变底 + 彩色符号） ── */
 .vd-appic { width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; font-weight: 800; letter-spacing: -.02em; flex: none; background: #F3F1E9; color: #16161A; box-shadow: 0 2px 6px rgba(0, 0, 0, .18); }
