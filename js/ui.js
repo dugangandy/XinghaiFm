@@ -5908,13 +5908,20 @@
     const ql = mpQualityInfo().label;
     if (ql) tags.push('<span class="mp-tag">' + esc(ql) + '</span>');
     const creditTxt = t.album ? ('专辑：' + t.album) : '来源：网易云音乐';
+    let liked = false;
+    try { liked = !!(t.mid && FM.online.isLiked(t.mid)); } catch (e) {}
     const isCur = slot === 'cur';
     /* 播放态只挂在当前页：邻页是静止快照，不显示暂停图标 / playing 态 */
     const playing = isCur && !!P.playing;
     const imgAttrs = ' alt="" referrerpolicy="no-referrer" draggable="false"';
     const coverImg = pic ? '<img class="cover-img" src="' + esc(pic) + '"' + imgAttrs + '>' : '';
+    /* 整页氛围背景：模糊封面（500y500，与播放页同一份缓存）+ 渐变兜底；随页面一起滑动 */
+    let bg = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
+    if (pic) bg = 'url("' + String(pic).replace(/["\\\n\r]/g, '') + '"), ' + bg;
     return '<section class="dv-ghost is-music dv-song' + (playing ? ' playing' : '') + '" data-slot="' + slot + '"' +
       ' data-mid="' + esc(String(t.mid || '')) + '"' + (isCur ? '' : ' inert aria-hidden="true"') + '>' +
+      '<div class="sheet-art" aria-hidden="true" style="background-image:' + esc(bg) + '"></div>' +
+      '<div class="sheet-art-veil" aria-hidden="true"></div>' +
       '<div class="sheet-inner">' +
         '<div class="sheet-stage">' +
           '<div class="sheet-cover' + (pic ? ' has-photo' : '') + '" style="--c1:' + c[0] + ';--c2:' + c[1] + '">' +
@@ -5933,31 +5940,6 @@
             '<span class="mp-lrc-cur"></span><span class="mp-lrc-next" hidden></span>' +
           '</button>' +
         '</div>' +
-      '</div>' +
-    '</section>';
-  }
-  function dvPagerInner() {
-    const list = dvList();
-    const i = dvCurIndex();
-    if (i < 0) return '';
-    return dvGhostHtml(list[i - 1], 'prev') + dvGhostHtml(list[i], 'cur') + dvGhostHtml(list[i + 1], 'next');
-  }
-  /* 固定外壳 · 顶栏（收起 / 搜索）：不参与上下滑动 */
-  function dvTopHtml() {
-    return '<header class="sheet-top">' +
-      '<button type="button" class="icon-btn mp-collapse" data-dv-act="collapse" title="收起" aria-label="收起">' + icon('down') + '</button>' +
-      '<button type="button" class="icon-btn mp-only mp-search" data-dv-act="search" title="搜索歌曲" aria-label="搜索歌曲">' + icon('search') + '</button>' +
-    '</header>';
-  }
-  /* 固定外壳 · 底部播放控制（收藏 / 进度 / 播放键）：不参与上下滑动 */
-  function dvBottomHtml() {
-    const t = dvCurrentTrack();
-    if (!t) return '';
-    let liked = false;
-    try { liked = !!(t.mid && FM.online.isLiked(t.mid)); } catch (e) {}
-    const playing = !!P.playing;
-    const loopOn = P.loop !== 'all';
-    return '<div class="dv-chrome-bottom">' +
         '<div class="mp-actions">' +
           '<button type="button" class="mp-act-btn' + (liked ? ' liked' : '') + '" data-dv-act="like" title="' + (liked ? '取消收藏' : '收藏') + '" aria-label="' + (liked ? '取消收藏' : '收藏') + '" aria-pressed="' + (liked ? 'true' : 'false') + '">' + icon(liked ? 'heart-fill' : 'heart') + '</button>' +
           '<button type="button" class="mp-act-btn" data-dv-act="download" title="下载" aria-label="下载" hidden>' + icon('download') + '</button>' +
@@ -5971,6 +5953,29 @@
           '</div>' +
           '<span class="tnum mp-dur">0:00</span>' +
         '</div>' +
+      '</div>' +
+    '</section>';
+  }
+  function dvPagerInner() {
+    const list = dvList();
+    const i = dvCurIndex();
+    if (i < 0) return '';
+    return dvGhostHtml(list[i - 1], 'prev') + dvGhostHtml(list[i], 'cur') + dvGhostHtml(list[i + 1], 'next');
+  }
+  /* 固定浮层 · 顶部操作按钮（收起 / 搜索）：只固定按钮本身，不随页面滑动 */
+  function dvTopHtml() {
+    return '<header class="sheet-top dv-top-fixed">' +
+      '<button type="button" class="icon-btn mp-collapse" data-dv-act="collapse" title="收起" aria-label="收起">' + icon('down') + '</button>' +
+      '<button type="button" class="icon-btn mp-only mp-search" data-dv-act="search" title="搜索歌曲" aria-label="搜索歌曲">' + icon('search') + '</button>' +
+    '</header>';
+  }
+  /* 固定浮层 · 底部播放控制按钮（进度条以下）：不随页面滑动 */
+  function dvBottomHtml() {
+    const t = dvCurrentTrack();
+    if (!t) return '';
+    const playing = !!P.playing;
+    const loopOn = P.loop !== 'all';
+    return '<div class="dv-bot-fixed">' +
         '<div class="sheet-controls">' +
           '<button type="button" class="icon-btn mp-only mp-loop-btn' + (loopOn ? ' on' : '') + '" data-dv-act="loop" title="播放模式：' + esc(P.loopLabel) + '" aria-label="播放模式：' + esc(P.loopLabel) + '">' + icon(P.loopIcon) + '</button>' +
           '<button type="button" class="icon-btn big mp-prev" data-dv-act="prev" title="上一首" aria-label="上一首">' + icon('prev') + '</button>' +
@@ -5992,15 +5997,9 @@
         ? '<span>播放列表已清空</span><button type="button" class="dv-retry" data-dv-reload>重新加载心动推荐</button>'
         : '<span>' + esc(err || '还没有可播放的心动歌曲') + '</span><button type="button" class="dv-retry" data-dv-retry>重试</button>');
     return '<div class="dv-root is-music' + (loading ? ' is-loading' : '') + (empty ? ' is-empty' : '') + '" id="dvRoot" data-mid="' + esc(String((dvCurrentTrack() || {}).mid || '')) + '">' +
-      '<div class="dv-bg" aria-hidden="true"><div class="sheet-art"></div><div class="sheet-art-veil"></div></div>' +
-      (list.length
-        ? dvTopHtml() +
-          '<div class="dv-frame">' +
-            '<div class="dv-pager" data-dv-pager>' + dvPagerInner() + '</div>' +
-            '<div class="dv-wait" aria-hidden="true"><span class="dv-spin"></span><span>正在加载下一首…</span></div>' +
-          '</div>' +
-          dvBottomHtml()
-        : '<div class="dv-frame"><div class="dv-wait" aria-hidden="true"><span class="dv-spin"></span><span>正在加载下一首…</span></div></div>') +
+      '<div class="dv-pager" data-dv-pager>' + (list.length ? dvPagerInner() : '') + '</div>' +
+      (list.length ? dvTopHtml() + dvBottomHtml() : '') +
+      '<div class="dv-wait" aria-hidden="true"><span class="dv-spin"></span><span>正在加载下一首…</span></div>' +
       '<div class="dv-state">' + stateHtml + '</div>' +
     '</div>';
   }
@@ -6103,16 +6102,16 @@
   }
   function dvPaintTimeNow() {
     if (scrubbing) return;
-    const root = dvRootEl();
+    const page = dvCurPage();
     const t = dvCurrentTrack();
-    if (!root || !t) return;
+    if (!page || !t) return;
     const dur = (P.media && isFinite(P.media.duration) && P.media.duration > 0) ? P.media.duration : (Number(t.duration) || 0);
     const pos = (P.media && P.media.currentTime) || 0;
     const pct = dur > 0 ? Math.max(0, Math.min(100, pos / dur * 100)) : 0;
-    const tc = root.querySelector('.mp-cur'); if (tc) tc.textContent = fmtT(pos);
-    const td = root.querySelector('.mp-dur'); if (td) td.textContent = fmtT(dur);
-    const sc = root.querySelector('.mp-scrub'); if (sc) sc.style.setProperty('--p', pct + '%');
-    dvApplyLyricToPage(dvCurPage(), pos);
+    const tc = page.querySelector('.mp-cur'); if (tc) tc.textContent = fmtT(pos);
+    const td = page.querySelector('.mp-dur'); if (td) td.textContent = fmtT(dur);
+    const sc = page.querySelector('.mp-scrub'); if (sc) sc.style.setProperty('--p', pct + '%');
+    dvApplyLyricToPage(page, pos);
   }
   function dvPaintState() {
     const root = dvRootEl();
@@ -6139,19 +6138,20 @@
     btn.setAttribute('aria-label', '播放模式：' + P.loopLabel);
   }
   function dvPaintLike() {
-    const root = dvRootEl();
-    if (!root) return;
-    const t = dvCurrentTrack();
-    const mid = t && t.mid ? String(t.mid) : '';
-    const btn = root.querySelector('[data-dv-act="like"]');
-    if (!btn || !mid) return;
-    let on = false;
-    try { on = !!FM.online.isLiked(mid); } catch (e) {}
-    btn.classList.toggle('liked', on);
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.title = on ? '取消收藏' : '收藏';
-    btn.setAttribute('aria-label', btn.title);
-    btn.innerHTML = icon(on ? 'heart-fill' : 'heart');
+    const pager = dvPagerEl();
+    if (!pager) return;
+    pager.querySelectorAll('.dv-ghost').forEach(function (page) {
+      const mid = page.dataset.mid || '';
+      const btn = page.querySelector('[data-dv-act="like"]');
+      if (!btn || !mid) return;
+      let on = false;
+      try { on = !!FM.online.isLiked(mid); } catch (e) {}
+      btn.classList.toggle('liked', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = on ? '取消收藏' : '收藏';
+      btn.setAttribute('aria-label', btn.title);
+      btn.innerHTML = icon(on ? 'heart-fill' : 'heart');
+    });
   }
   function dvPaintLoading(on) {
     if (dvLoadTimer) { clearTimeout(dvLoadTimer); dvLoadTimer = 0; }
@@ -6216,32 +6216,19 @@
     dvPaintLoading(false);
   }
 
-  /* 外壳背景（固定不动的氛围层）：给 .dv-bg 里的 .sheet-art 换图，复用音乐播放器同一套模糊样式。
-     取 500y500 与播放页封面同尺寸，命中浏览器 / 安卓同一份图片缓存；url 用引号包裹，避免特殊字符破坏 CSS */
-  function dvPaintAmbient(t) {
+  /* 固定浮层（顶部操作按钮 / 底部播放控制）叠在整页之上：把二者高度写进 CSS 变量，
+     页面内容只在二者之间的可视区里排版，避免被固定控件遮挡；--dv-page-h 用于封面按剩余高度收缩 */
+  function dvSyncChromeSize() {
     const root = dvRootEl();
     if (!root) return;
-    const art = root.querySelector('.dv-bg .sheet-art');
-    if (!art) return;
-    const tr = t || dvCurrentTrack();
-    if (!tr) return;
-    /* 先用封面色板渐变兜底（无图 / 加载中都不至于全黑） */
-    const c = U.coverColors(onlineSeed(String(tr.title || '')));
-    art.style.backgroundImage = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
-    const rawPic = tr.image || tr.pic || '';
-    if (rawPic) {
-      const url = FM.online.picFor(rawPic, '500y500');
-      art.style.backgroundImage = 'url("' + String(url).replace(/["\\\n\r]/g, '') + '"), linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
-    }
-  }
-  /* 画框高度写进 CSS 变量：封面按剩余高度收缩，短屏也整页装进画框不裁切 */
-  function dvSyncFrameSize() {
-    const root = dvRootEl();
-    if (!root) return;
-    const frame = root.querySelector('.dv-frame');
-    if (!frame) return;
-    const h = frame.clientHeight || 0;
-    if (h > 0) root.style.setProperty('--dv-frame-h', h + 'px');
+    const top = root.querySelector('.dv-top-fixed');
+    const bot = root.querySelector('.dv-bot-fixed');
+    const th = top ? (top.offsetHeight || 0) : 0;
+    const bh = bot ? (bot.offsetHeight || 0) : 0;
+    root.style.setProperty('--dv-top-h', th + 'px');
+    root.style.setProperty('--dv-bot-h', bh + 'px');
+    const total = root.clientHeight || 0;
+    if (total > 0) root.style.setProperty('--dv-page-h', Math.max(0, total - th - bh) + 'px');
   }
 
   function dvRebuildPager() {
@@ -6254,10 +6241,9 @@
     pager.innerHTML = dvPagerInner();
     const root = dvRootEl();
     if (root) root.setAttribute('data-mid', String((dvCurrentTrack() || {}).mid || ''));
-    dvPaintAmbient();
-    dvSyncFrameSize();
+    dvSyncChromeSize();
     dvSetWaiting(false);
-    dvBindScrubIn(root || pager);
+    dvBindScrubIn(pager);
     dvPrefetchLyrics();
     dvSyncLyricsOnPager();
     if (dvTimeRaf) { cancelAnimationFrame(dvTimeRaf); dvTimeRaf = 0; }
@@ -6490,8 +6476,8 @@
   function dvOpenQueue() { dvOpenSheetOverlay('queue'); }
   function dvOpenLyrics() { dvOpenSheetOverlay('lyrics'); }
 
-  /* 手势：画框内上下拖动跟手 + 松手按位移/速度吸附翻页，边界橡胶带阻尼（判定在 js/discover-player.js）；
-     拖动时相邻曲目的歌曲内容在裁剪的 .dv-frame 里跟手滑入，外壳（顶栏/背景/底部控制）不动 */
+  /* 手势：上下拖动整页跟手 + 松手按位移/速度吸附翻页，边界橡胶带阻尼（判定在 js/discover-player.js）；
+     拖动时相邻曲目的完整页（含背景）跟手滑入，整体就是整页滑动，只有顶部操作按钮与底部播放控制固定不动 */
   function dvBindPager(pager) {
     pager.addEventListener('dragstart', function (e) { e.preventDefault(); });
     /* 指针丢失兜底：系统手势 / 切窗口 / 来电等导致 pointerup 收不到时，别让 dvDrag 永久卡住后续滑动 */
@@ -6507,6 +6493,8 @@
     pager.addEventListener('pointerdown', function (e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (dvDrag || onlineState.dvSwitching) return;
+      /* 进度条有自己的拖动逻辑，不让它触发翻页 */
+      if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
       /* 不在这里 setPointerCapture：那会把按钮的 click 吞掉。先只记起点，
          方向锁确认是纵向翻页后再捕获（轻点按钮仍然是 click） */
       dvDrag = { y: e.clientY, x: e.clientX, t: performance.now(), dy: 0, lock: 0, id: e.pointerId };
@@ -6563,7 +6551,7 @@
       dvDrag = null;
       if (st.lock === 1) dvSnapTo(0, 220);
     });
-    /* 兜底监听只挂一次（pager 元素跨重建复用）：窗口失焦 / 在画框外松手时收尾 */
+    /* 兜底监听只挂一次（pager 元素跨重建复用）：窗口失焦 / 在页面外松手时收尾 */
     if (!pager.__dvWinBind) {
       pager.__dvWinBind = true;
       window.addEventListener('blur', abort);
@@ -6572,7 +6560,8 @@
   }
   function dvBindScrubIn(container) {
     if (!container) return;
-    const scrub = container.querySelector('.mp-scrub');
+    const page = container.querySelector('.dv-ghost[data-slot="cur"]') || container;
+    const scrub = page.querySelector('.mp-scrub');
     if (scrub && !scrub.__dvScrub) {
       scrub.__dvScrub = true;
       setupScrub(scrub, { seek: function (r) { P.seekRatio(r); }, preview: null });
@@ -6589,9 +6578,8 @@
     if (pager && !pager.__dvPtr) { pager.__dvPtr = true; dvBindPager(pager); }
     dvDrag = null;
     if (dvLoadTimer) { clearTimeout(dvLoadTimer); dvLoadTimer = 0; }
-    dvBindScrubIn(container);
-    dvPaintAmbient();
-    dvSyncFrameSize();
+    dvBindScrubIn(pager || container);
+    dvSyncChromeSize();
     dvPrefetchLyrics();
     dvSyncLyricsOnPager();
     if (dvTimeRaf) { cancelAnimationFrame(dvTimeRaf); dvTimeRaf = 0; }
@@ -6640,10 +6628,11 @@
       if (act === 'lyrics') { dvOpenLyrics(); return; }
       return;
     }
-    /* 歌曲画框（封面 / 歌曲信息 / 专辑行 / 歌词预览）点开歌词页；底部操作行在固定外壳里，不参与 */
+    /* 歌曲页（封面 / 歌曲信息 / 专辑行 / 歌词预览）点开歌词页；收藏行与进度行不参与点击开歌词 */
     const page = tgt.closest('.dv-ghost[data-slot="cur"]');
     if (!page) return;
     if (tgt.closest('button, a, input, select, textarea, [role="button"], [tabindex], [contenteditable="true"]')) return;
+    if (tgt.closest('.mp-actions, .sheet-scrub-row')) return;
     const inner = page.querySelector('.sheet-inner');
     if (!inner || !inner.contains(tgt)) return;
     dvOpenLyrics();
@@ -11994,7 +11983,7 @@
       renderNav();
       renderMain({ quiet: true });
     }
-    if (onlineDiscoverPlayerActive()) dvSyncFrameSize();
+    if (onlineDiscoverPlayerActive()) dvSyncChromeSize();
     homeColsSync();
   }, 200));
 

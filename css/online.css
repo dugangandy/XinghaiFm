@@ -3230,16 +3230,14 @@ body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-sub .i{width:11px;
 
 /* ════════════════════════════════════════════════════════════
  * 发现页 · 整页沉浸单曲播放器（手机 / 平板）
- * 外壳固定、画框滑动（「相框里换画」）：
- *   .dv-root.is-music  固定外壳，复用 css/player-music.css 的 .is-music 样式
- *     ├ .dv-bg         整屏氛围背景（当前曲目的模糊封面）
- *     ├ .sheet-top     固定顶栏：收起 / 搜索
- *     ├ .dv-frame      裁剪画框：middle 区域，只有这里在滑动
- *     │   └ .dv-pager  prev / cur / next 三张「歌曲画框页」
- *     └ 底部固定     .mp-actions 操作行 + .sheet-scrub-row 进度 + .sheet-controls 播放键
- * 每张画框页（.dv-ghost.dv-song）只画歌曲内容：封面 / 标题 / 专辑或歌词。
- * 上滑=下一首 / 下滑=上一首：拖动时歌曲内容在画框内跟手滑入，松手吸附，
- * 顶栏与底部控制自始至终不动（像相框里换画）。
+ * 整页滑动 + 固定控件浮层（不是相框裁切）：
+ *   .dv-root.is-music           播放器根容器
+ *     ├ .dv-pager               整页滑动容器：prev / cur / next 三张完整播放器页
+ *     │   └ .dv-ghost.is-music  一页 = 整屏（模糊背景 + 封面 + 信息 + 收藏行 + 进度行）
+ *     ├ .sheet-top.dv-top-fixed 固定浮层：顶部操作按钮（收起 / 搜索），不随页面滑动
+ *     └ .dv-bot-fixed           固定浮层：进度条以下的底部播放控制按钮，不随页面滑动
+ * 上滑=下一首 / 下滑=上一首：整页（含背景）一起上下滑动，看起来就是整个页面在滑；
+ * 只有顶部操作按钮与底部播放控制固定不动，没有整块固定的顶部/底部区域。
  * 数据：心动模式 heart 批次（js/ui.js onlineDiscoverPlayerHtml / dv*）
  * ════════════════════════════════════════════════════════════ */
 .online-view.is-discover-player{position:fixed;inset:0;z-index:55;margin:0;padding:0;background:#07080c;overflow:hidden}
@@ -3248,12 +3246,6 @@ body.dv-open #playerbar{display:none}
 .online-view.is-discover-player .online-body{height:100%;padding:0;margin:0;overflow:hidden}
 .dv-root{position:absolute;inset:0;overflow:hidden;color:#f4f6fa;
   -webkit-user-select:none;user-select:none}
-/* 固定外壳：flex 竖排 —— 顶栏固定高度 / 画框占满剩余 / 底部控制固定高度 */
-.dv-root.is-music{display:flex;flex-direction:column;overflow:hidden;isolation:isolate;background:#07080c}
-/* 整屏氛围背景：复用 player-music.css 的 .is-music .sheet-art 模糊封面样式，作为不动的底 */
-.dv-bg{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none}
-/* 裁剪画框：只让中间的歌曲画框页滑动，顶栏/底部控制不动；两端的裁剪边就是「相框」的边 */
-.dv-frame{position:relative;z-index:2;flex:1 1 auto;min-height:0;overflow:hidden;touch-action:none}
 .dv-pager{position:absolute;inset:0;overflow:visible;will-change:transform;touch-action:none}
 .dv-ghost{position:absolute;inset:0;overflow:hidden;backface-visibility:hidden}
 .dv-ghost[data-slot="cur"]{z-index:2}
@@ -3262,95 +3254,98 @@ body.dv-open #playerbar{display:none}
 .dv-ghost[data-slot="next"]{transform:translateY(100%)}
 .dv-ghost[data-slot="prev"]::after,.dv-ghost[data-slot="next"]::after{
   content:"";position:absolute;inset:0;z-index:9;pointer-events:none;background:rgba(4,5,8,.28)}
-/* player-music.css 的选择器带 #sheet（优先级 1,2,0），画框页/外壳的覆盖规则统一用 #dvRoot 前缀压过它；
-   播放器在手机竖屏媒体查询里也改了 .sheet-inner 内边距/间距，这里再加一层 .dv-frame 保证优先级更高 */
-/* ── 外壳顶栏（固定）：样式来自 .is-music .sheet-top，这里只改定位/宽度 ── */
-.dv-root#dvRoot.is-music > .sheet-top{position:relative;z-index:5;flex:none;margin:0;
-  padding-left:5vw;padding-right:5vw;max-width:none;width:100%}
-/* ── 外壳底部固定控制区 ── */
-.dv-root#dvRoot.is-music > .dv-chrome-bottom{position:relative;z-index:4;flex:none;display:flex;flex-direction:column;
-  align-items:center;padding:0 5vw calc(22px + env(safe-area-inset-bottom,0px));width:100%;max-width:none}
-.dv-root#dvRoot.is-music > .dv-chrome-bottom > .mp-actions{
-  margin:0;width:100%;max-width:var(--mp-w);padding:18px 6px 0}
-.dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-scrub-row{
-  margin-top:6px;width:100%;max-width:var(--mp-w)}
-.dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls{
-  margin-top:12px;margin-inline:0;width:100%;max-width:var(--mp-w)}
-/* ── 画框页（.dv-ghost.dv-song）：透明底，只画歌曲内容（封面 / 标题 / 专辑或歌词），
-      随 .dv-pager 在画框里滑动；背景是外壳上不动的 .dv-bg，滑到哪都是同一张底 ── */
-.dv-root#dvRoot.is-music .dv-frame .dv-song{inset:0;height:100%;display:block;background:none;overflow:hidden}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .cover-img{pointer-events:none;-webkit-user-drag:none}
-/* 画框内不渲染顶栏/底部控制（它们是外壳上的固定元素） */
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-top,
-.dv-root#dvRoot.is-music .dv-frame .dv-song .mp-actions,
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-scrub-row,
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-controls{display:none !important}
-.dv-root#dvRoot.is-music .dv-frame .dv-song > .sheet-inner{position:relative;z-index:2;flex:none;height:100%;min-height:0;
-  width:100%;max-width:none;margin:0;padding:6px 5vw 8px;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;
+/* player-music.css 的选择器带 #sheet（优先级 1,2,0），这里的覆盖规则统一用 #dvRoot 前缀压过它 */
+/* ── 固定浮层 · 顶部操作按钮：只固定按钮本身，不加整块固定背景（内容仍整页滑动）── */
+.dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed{position:absolute;left:0;right:0;top:0;z-index:8;
+  width:100%;max-width:none;margin:0;
+  padding:calc(8px + env(safe-area-inset-top,0px)) 5vw 4px;
+  background:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  pointer-events:none}
+.dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed .icon-btn{pointer-events:auto;filter:drop-shadow(0 1px 4px rgba(0,0,0,.45))}
+/* ── 固定浮层 · 底部播放控制（进度条以下）：只固定按钮，不锁死区域 ── */
+.dv-root#dvRoot.is-music > .dv-bot-fixed{position:absolute;left:0;right:0;bottom:0;z-index:8;
+  display:flex;justify-content:center;
+  padding:10px 5vw calc(22px + env(safe-area-inset-bottom,0px));
+  pointer-events:none}
+.dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls{margin:0;margin-inline:0;width:100%;max-width:var(--mp-w);pointer-events:none}
+.dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls button{pointer-events:auto}
+/* ── 整页（.dv-ghost.is-music）：模糊背景 + 内容（封面 / 信息 / 收藏行 / 进度行）随 .dv-pager 整页滑动 ── */
+.dv-root#dvRoot.is-music .dv-ghost .cover-img{pointer-events:none;-webkit-user-drag:none}
+/* 页面内容区：上下留出固定浮层的高度，只在二者之间排版；手势交给 pager，禁用原生滚动 */
+.dv-root#dvRoot.is-music .dv-ghost > .sheet-inner{position:relative;z-index:2;flex:1 1 auto;height:100%;min-height:0;
+  width:100%;max-width:none;margin:0;
+  padding:var(--dv-top-h,48px) 5vw var(--dv-bot-h,84px);
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:0;
   overflow:hidden;touch-action:none;overscroll-behavior:contain}
-/* 画框内版式：封面 + 歌曲信息作为一组居中；封面按画框剩余高度收缩，短屏也整页装进画框不裁切 */
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-stage{margin:0 auto;
-  width:100%;max-width:min(var(--mp-w),calc(var(--dv-frame-h,100vh) - 190px))}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-cover{width:100%}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .dv-song-info{width:100%;max-width:var(--mp-w);
+.dv-root#dvRoot.is-music .dv-ghost > .sheet-inner > *{flex:none;width:100%;max-width:var(--mp-w)}
+/* 封面按固定浮层之间的剩余高度收缩，短屏也能整页装进可视区不裁切；
+   封面与「收藏行+进度行」各吃掉剩余空白（上下 margin-top:auto），像播放器一样：封面居中偏上、操作+进度贴底 */
+.dv-root#dvRoot.is-music .dv-ghost .sheet-stage{grid-area:auto;margin:auto auto 0;
+  width:100%;max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 220px))}
+.dv-root#dvRoot.is-music .dv-ghost .sheet-cover{width:100%}
+.dv-root#dvRoot.is-music .dv-ghost .dv-song-info{width:100%;max-width:var(--mp-w);
   display:flex;flex-direction:column;align-items:stretch}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-meta{margin-top:24px;padding-top:0;width:100%;max-width:var(--mp-w)}
+.dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:20px;padding-top:0;width:100%;max-width:var(--mp-w)}
 /* me.css 给 .mp-title 设了居中，播放页是左对齐排版，这里压回左对齐 */
-.dv-root#dvRoot.is-music .dv-frame .dv-song .mp-title{text-align:left}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .mp-credit{margin-top:14px}
-.dv-root#dvRoot.is-music .dv-frame .dv-song .mp-lyric{margin-top:14px}
+.dv-root#dvRoot.is-music .dv-ghost .mp-title{text-align:left}
+.dv-root#dvRoot.is-music .dv-ghost .mp-credit{margin-top:12px}
+.dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:12px}
+.dv-root#dvRoot.is-music .dv-ghost .mp-actions{margin:auto 0 0;width:100%;max-width:var(--mp-w);padding:18px 6px 0}
+.dv-root#dvRoot.is-music .dv-ghost .sheet-scrub-row{margin-top:6px;width:100%;max-width:var(--mp-w)}
 /* ── 空态 / 加载态 / 等待提示 ── */
 .dv-state{position:absolute;inset:0;z-index:18;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;padding:24px;text-align:center;color:rgba(246,244,247,.7);font-size:14px}
 .dv-root.is-empty .dv-state,.dv-root.is-loading .dv-state{display:flex}
 .dv-root.is-empty .dv-pager,.dv-root.is-loading .dv-pager{visibility:hidden}
 .dv-root.is-empty > .sheet-top,.dv-root.is-loading > .sheet-top,
-.dv-root.is-empty > .dv-chrome-bottom,.dv-root.is-loading > .dv-chrome-bottom{visibility:hidden}
+.dv-root.is-empty > .dv-bot-fixed,.dv-root.is-loading > .dv-bot-fixed{visibility:hidden}
 .dv-state .dv-spin{width:30px;height:30px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#22d3ee;animation:dvspin .8s linear infinite}
 .dv-state .dv-retry{margin-top:4px;height:36px;padding:0 18px;border-radius:999px;background:#f4f6fa;color:#0b0c10;font-weight:700;font-size:13px;border:0}
 @keyframes dvspin{to{transform:rotate(360deg)}}
 .dv-wait{position:absolute;left:0;right:0;top:50%;z-index:17;display:none;flex-direction:column;align-items:center;gap:12px;color:rgba(246,244,247,.78);font-size:13px;pointer-events:none}
 .dv-wait .dv-spin{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#22d3ee;animation:dvspin .8s linear infinite}
 .dv-root.is-waiting .dv-wait{display:flex}
-/* 矮屏竖屏（≤860 高）：收紧画框内留白，保证封面+信息能装进画框 */
-@media (max-width:619.98px) and (orientation:portrait) and (max-height:860px){
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-meta{margin-top:18px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .mp-credit,
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .mp-lyric{margin-top:10px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+/* 矮屏竖屏（≤860 高）：收紧留白，保证整页内容（封面+信息+收藏+进度）装进固定控件之间的可视区 */
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:870px){
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:16px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-credit,
+  .dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:10px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-actions{padding-top:10px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 230px))}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 }
-@media (max-width:619.98px) and (orientation:portrait) and (max-height:700px){
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-meta{margin-top:12px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-stage{max-width:min(var(--mp-w),calc(var(--dv-frame-h,100vh) - 160px))}
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:720px){
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:12px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 220px))}
 }
-/* 手机横屏（矮屏 ≤560，宽 ≤979.98）：画框高度很有限，封面与文字左右并排装在画框里，
-   底部控制收紧成一排，保证画框仍占中间主体、上下外壳固定 */
+/* 手机横屏（矮屏 ≤560，宽 ≤979.98）：固定控件收紧；整页在矮屏改左右两栏（左封面，右信息+收藏行+进度行） */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
-  .dv-root#dvRoot.is-music > .sheet-top{height:36px;padding-top:2px;padding-bottom:2px}
-  .dv-root#dvRoot.is-music > .sheet-top .icon-btn{width:32px;height:32px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom{padding:0 5vw calc(6px + env(safe-area-inset-bottom,0px))}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .mp-actions{padding:0 4px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .mp-actions .mp-act-btn{width:32px;height:32px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .mp-actions .mp-act-btn .i{width:20px;height:20px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-scrub-row{margin-top:2px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-scrub-row .mp-scrub{height:22px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls{margin-top:2px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls .icon-btn{width:36px;height:36px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls .icon-btn .i{width:24px;height:24px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls .mp-play{width:44px;height:44px}
-  .dv-root#dvRoot.is-music > .dv-chrome-bottom > .sheet-controls .mp-play .i{width:22px;height:22px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song > .sheet-inner{
-    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"stage info";
-    align-items:center;justify-content:center;column-gap:28px;padding:0 24px 4px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-stage{grid-area:stage;justify-self:center;
+  .dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed{padding-top:calc(2px + env(safe-area-inset-top,0px));padding-bottom:2px}
+  .dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed .icon-btn{width:32px;height:32px}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed{padding:2px 5vw calc(6px + env(safe-area-inset-bottom,0px))}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls .icon-btn{width:36px;height:36px}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls .icon-btn .i{width:24px;height:24px}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls .mp-play{width:44px;height:44px}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls .mp-play .i{width:22px;height:22px}
+  .dv-root#dvRoot.is-music .dv-ghost > .sheet-inner{
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    grid-template-areas:"stage info" "stage actions" "stage scrub";
+    align-content:center;align-items:center;justify-items:center;
+    column-gap:28px;padding:var(--dv-top-h,36px) 24px var(--dv-bot-h,60px)}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{grid-area:stage;justify-self:center;
     width:100%;max-width:min(100%,46vh);margin:0}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-cover{width:100%}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sc-char{white-space:nowrap;font-size:clamp(36px,7vh,64px)}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .dv-song-info{grid-area:info;align-self:center;max-width:min(100%,360px)}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .sheet-meta{margin-top:4px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .mp-title{font-size:18px}
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .mp-credit,
-  .dv-root#dvRoot.is-music .dv-frame .dv-song .mp-lyric{margin-top:6px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-cover{width:100%}
+  .dv-root#dvRoot.is-music .dv-ghost .sc-char{white-space:nowrap;font-size:clamp(36px,7vh,64px)}
+  .dv-root#dvRoot.is-music .dv-ghost .dv-song-info{grid-area:info;width:100%;max-width:min(100%,360px)}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:0}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-title{font-size:18px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-credit,
+  .dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:4px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-actions{grid-area:actions;width:100%;max-width:min(100%,360px);
+    margin:6px 0 0;padding:0 4px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-act-btn{width:32px;height:32px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-act-btn .i{width:20px;height:20px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-scrub-row{grid-area:scrub;width:100%;max-width:min(100%,360px);margin-top:2px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-scrub-row .mp-scrub{height:22px}
 }
 
 
