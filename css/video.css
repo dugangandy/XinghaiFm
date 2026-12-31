@@ -1,4 +1,8 @@
-/* ── css/video.css · 在线视频频道（#/video/online） ──────────────── */
+/* ── css/video.css · 在线视频频道（#/video/online）────────────────
+ * 视觉基准：plan/video-online-mockup.html（MyDouyin 安卓端风格）。
+ * 主题跟随全局令牌（--panel/--txt/--line…，base.css 深浅自动切换）；
+ * 平台强调色用 --vd-accent（js 里按来源注入），播放器常暗不变。
+ * 媒体地址一律同源代理；本文件不含任何第三方资源引用。 ─────────── */
 .vd-page { padding: 4px 0 28px; }
 
 /* 影视频道的来源页签：本地影视 / 在线视频（与有声书频道的来源切换同位置） */
@@ -15,58 +19,73 @@
 .vd-actions { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; }
 .vd-hint { font-size: 12px; color: var(--txt-2); opacity: .8; }
 .vd-btn { appearance: none; border: 1px solid var(--line-2); background: var(--panel-3); color: var(--txt); font: inherit; font-size: 13px; line-height: 34px; padding: 0 18px; border-radius: 999px; cursor: pointer; }
-.vd-btn.primary { background: var(--cyan, #38bdf8); color: #04121c; border-color: transparent; font-weight: 600; }
+.vd-btn.primary { background: var(--vd-accent, var(--cyan)); color: #fff; border-color: transparent; font-weight: 600; }
 .vd-btn:disabled { opacity: .55; cursor: default; }
 
 .vd-sec-t { font-size: 13px; color: var(--txt-2); margin: 4px 0 10px; }
-.vd-modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
-.vd-mode { text-align: left; appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font: inherit; border-radius: 16px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
-.vd-mode:hover { border-color: var(--line-2); background: var(--panel-3); }
-.vd-mode b { font-size: 15px; }
-.vd-mode span { font-size: 12px; color: var(--txt-2); line-height: 1.5; }
-.vd-mode em { font-style: normal; font-size: 11px; color: var(--warn-ink, #f59e0b); }
 
+/* ── 切换平台（来源选择页）：Adaptive(76) 网格 + 98px 卡片三态 ── */
+.vd-mgroup { font-size: 12px; font-weight: 600; color: var(--txt-2); margin: 14px 4px 8px; }
+.vd-mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
+.vd-mcard { appearance: none; border: 1px solid var(--line); background: var(--panel-3); color: var(--txt); font: inherit; border-radius: 12px; height: 98px; padding: 11px 4px 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; min-width: 0; }
+.vd-mcard.on { border-color: var(--line-2); }
+.vd-mcard.on:hover { background: var(--panel); border-color: var(--line-2); }
+.vd-mcard.off { color: var(--txt-2); cursor: default; opacity: .82; }
+.vd-mic { width: 48px; height: 48px; border-radius: 11px; display: grid; place-items: center; font-size: 19px; font-weight: 800; color: #fff; flex: none; letter-spacing: -.02em; }
+.vd-mcard.off .vd-mic { background: var(--panel-3); color: var(--txt-2); box-shadow: inset 0 0 0 1px var(--line); }
+.vd-mcard b { font-size: 12px; font-weight: 500; max-width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vd-mcard.on b { font-weight: 600; }
+.vd-mtag { position: absolute; right: 5px; top: 5px; font-style: normal; font-size: 9px; font-weight: 600; line-height: 14px; padding: 0 4px; border-radius: 5px; color: var(--warn-ink, #f59e0b); background: var(--panel-3); border: 1px solid var(--line); }
+.vd-mcard.off .vd-mtag { color: var(--txt-2); }
+
+/* ── 频道流：frosted 工具栏 + 下划线频道页签 ── */
 .vd-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; min-width: 0; }
 .vd-back { appearance: none; flex: 0 0 auto; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font: inherit; font-size: 12px; line-height: 30px; padding: 0 12px; border-radius: 999px; cursor: pointer; }
-.vd-pills { display: flex; gap: 6px; overflow-x: auto; min-width: 0; padding-bottom: 2px; }
-.vd-pill { appearance: none; flex: 0 0 auto; border: 1px solid var(--line); background: transparent; color: var(--txt-2); font: inherit; font-size: 12px; line-height: 28px; padding: 0 12px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
-.vd-pill.on { color: var(--txt); background: var(--panel-3); border-color: var(--line-2); font-weight: 600; }
+.vd-pills { display: flex; gap: 2px; overflow-x: auto; min-width: 0; padding-bottom: 2px; }
+.vd-pill { appearance: none; flex: 0 0 auto; border: 0; background: transparent; color: var(--txt-2); font: inherit; font-size: 14px; line-height: 34px; padding: 0 10px; border-radius: 0; cursor: pointer; white-space: nowrap; position: relative; font-weight: 500; }
+.vd-pill.on { color: var(--txt); font-weight: 600; }
+.vd-pill.on::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); bottom: 3px; width: 18px; height: 2.5px; border-radius: 2px; background: var(--vd-accent, var(--cyan)); }
 .vd-play-title { font-size: 13px; color: var(--txt); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.vd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 14px 12px; }
+/* ── 卡片网格：竖屏 3:4 海报 / 横屏 16:10，角标 topStart/bottomEnd ── */
+.vd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 14px 10px; }
 .vd-card { appearance: none; border: 0; background: transparent; padding: 0; text-align: left; color: var(--txt); font: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.vd-cover { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: linear-gradient(135deg, rgba(56, 189, 248, .16), rgba(168, 85, 247, .14)); border: 1px solid var(--line); }
+.vd-cover { position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden; background: linear-gradient(135deg, rgba(56, 189, 248, .16), rgba(168, 85, 247, .14)); border: 1px solid var(--line); }
 .vd-card.vert .vd-cover { aspect-ratio: 3 / 4; }
 .vd-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vd-badge { position: absolute; left: 8px; top: 8px; font-style: normal; font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 6px; background: rgba(0, 0, 0, .58); color: #fff; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vd-dur { position: absolute; right: 8px; bottom: 8px; font-style: normal; font-size: 11px; line-height: 18px; padding: 0 5px; border-radius: 5px; background: rgba(0, 0, 0, .62); color: #fff; }
-.vd-live { position: absolute; right: 8px; top: 8px; font-style: normal; font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 6px; background: #ef4444; color: #fff; }
-.vd-title { font-size: 13px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
-.vd-sub { font-size: 11px; color: var(--txt-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vd-dur { position: absolute; right: 6px; bottom: 6px; font-style: normal; font-size: 11px; line-height: 18px; padding: 0 5px; border-radius: 6px; background: rgba(0, 0, 0, .62); color: #fff; font-variant-numeric: tabular-nums; }
+.vd-live { position: absolute; right: 8px; top: 8px; font-style: normal; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border-radius: 999px; background: #22c55e; color: #fff; letter-spacing: .03em; }
+.vd-title { font-size: 14px; line-height: 19px; height: 38px; font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.vd-sub { font-size: 12px; line-height: 16px; color: var(--txt-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vd-meta { font-size: 12px; color: var(--txt-2); }
+.vd-meta .vd-score { color: var(--warn-ink, #f59e0b); font-weight: 600; font-variant-numeric: tabular-nums; }
 
+/* ── 详情：2:3 封面 + 标题/评分/简介 + 选集网格 ── */
 .vd-detail { display: flex; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
-.vd-detail-cover { flex: 0 0 132px; width: 132px; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden; background: var(--panel-3); align-self: flex-start; }
+.vd-detail-cover { flex: 0 0 140px; width: 140px; aspect-ratio: 2 / 3; border-radius: 14px; overflow: hidden; background: var(--panel-3); align-self: flex-start; }
 .vd-detail-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vd-detail-main { min-width: 0; flex: 1 1 auto; }
-.vd-detail-main h2 { margin: 0 0 6px; font-size: 18px; line-height: 1.35; word-break: break-word; }
-.vd-desc { font-size: 13px; line-height: 1.75; color: var(--txt-2); margin: 8px 0 0; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; }
+.vd-detail-main h2 { margin: 2px 0 6px; font-size: 19px; line-height: 26px; font-weight: 700; word-break: break-word; }
+.vd-desc { font-size: 13px; line-height: 1.75; color: var(--txt-2); margin: 8px 0 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; word-break: break-word; }
 .vd-detail-main .vd-actions { justify-content: flex-start; margin-top: 12px; }
 
-.vd-eps { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; max-height: 46vh; overflow: auto; padding-right: 2px; }
-.vd-ep { appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font: inherit; font-size: 12px; border-radius: 10px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; }
+.vd-eps { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; max-height: 46vh; overflow: auto; padding-right: 2px; }
+.vd-ep { appearance: none; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font: inherit; font-size: 13px; font-weight: 600; border-radius: 10px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; text-align: left; min-width: 0; }
 .vd-ep:hover { border-color: var(--line-2); background: var(--panel-3); }
 .vd-ep span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vd-ep em { font-style: normal; font-size: 11px; color: var(--txt-2); }
+.vd-ep em { font-style: normal; font-size: 11px; font-weight: 400; color: var(--txt-2); font-variant-numeric: tabular-nums; }
 
+/* ── 播放页：舞台常暗 ── */
 .vd-player-wrap { position: relative; background: #000; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); }
 .vd-video { display: block; width: 100%; max-height: 72vh; background: #000; }
 .vd-play-err { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, .72); text-align: center; }
 .vd-inner > .vd-meta { margin-top: 8px; }
 
 @media (max-width: 640px) {
-  .vd-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 12px 10px; }
+  .vd-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 12px 10px; }
+  .vd-mgrid { grid-template-columns: repeat(4, 1fr); }
   .vd-detail { flex-direction: column; }
-  .vd-detail-cover { width: 108px; flex-basis: auto; aspect-ratio: 3 / 4; }
+  .vd-detail-cover { width: 108px; flex-basis: auto; aspect-ratio: 2 / 3; }
   .vd-eps { max-height: none; }
 }

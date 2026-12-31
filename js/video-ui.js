@@ -11,6 +11,21 @@
 
   const HOME = '#/video/online';
   const PREFERRED = { bili: 'hot', hongguo: 'discover', live: 'rec_huya' };
+  /* 平台强调色（MyDouyin 深色态取值），注入 --vd-accent 驱动页签下划线 / 主按钮 */
+  const ACCENT = { bili: '#FB7299', hongguo: '#FF4D3D', live: '#10B981' };
+  /* 切换平台页的展示目录：与效果图 plan/video-online-mockup.html 一致。
+     仅 KNOWN_MODES（B 站/红果/聚合直播）可能点亮；其余灰显占位——
+     真实可用性以后端 status.modes 为准，这里只是「设计目标」展示。 */
+  const PLATFORMS = [
+    { id: 'douyin',  label: '抖音',    glyph: '♪', tag: 'login' },
+    { id: 'tiktok',  label: 'TikTok',  tag: 'login' },
+    { id: 'hongguo', label: '红果',    glyph: '果', grad: 'linear-gradient(135deg,#FF5A5F,#E23D2D)' },
+    { id: 'bili',    label: 'B 站',    glyph: 'B',  grad: 'linear-gradient(135deg,#FB7299,#D64371)' },
+    { id: 'youtube', label: 'YouTube', glyph: '▶', tag: 'login' },
+    { id: 'renren',  label: '人人',    glyph: '人', tag: 'login' },
+    { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off' },
+    { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)' }
+  ];
   const ST = {
     status: null, statusAt: 0,
     hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
@@ -151,12 +166,30 @@
     }
     const modes = st.modes || [];
     if (!modes.length) { box.innerHTML = shell(msgBox('暂无可用来源', '当前白名单里没有可用模式')); return; }
-    box.innerHTML = shell('<div class="vd-sec-t">选择来源</div><div class="vd-modes">' + modes.map(function (m) {
-      return '<button type="button" class="vd-mode" data-vd-go="' + HOME + '/m/' + encodeURIComponent(m.id) + '">' +
-        '<b>' + esc(m.label || m.id) + '</b><span>' + esc(m.desc || '') + '</span>' +
-        (m.needsLogin && !m.signedIn ? '<em>需登录</em>' : '') +
+    const avail = {};
+    modes.forEach(function (m) { if (m && m.id) avail[m.id] = m; });
+    const mcard = function (p) {
+      const m = avail[p.id];
+      const on = !!m;
+      const tag = !on ? (p.tag === 'login' ? '需登录' : '未开放')
+        : (m.needsLogin && !m.signedIn ? '需登录' : '');
+      const mic = '<span class="vd-mic"' + (on && p.grad ? ' style="background:' + p.grad + '"' : '') + '>' +
+        esc(p.glyph || p.label.charAt(0)) + '</span>';
+      const act = on ? 'data-vd-go="' + HOME + '/m/' + encodeURIComponent(p.id) + '"'
+        : 'data-vd-act="locked" data-vd-lock="' + esc(tag || '未开放') + '"';
+      return '<button type="button" class="vd-mcard' + (on ? ' on' : ' off') + '" ' + act + '>' +
+        mic + '<b>' + esc(p.label) + '</b>' +
+        (tag ? '<i class="vd-mtag">' + esc(tag) + '</i>' : '') +
       '</button>';
-    }).join('') + '</div>');
+    };
+    const netdisk = '<button type="button" class="vd-mcard on" data-vd-go="#/video">' +
+      '<span class="vd-mic" style="background:linear-gradient(135deg,#38BDF8,#0EA5E9)">盘</span><b>本地电影库</b></button>';
+    box.innerHTML = shell(
+      '<div class="vd-sec-t">选择来源</div>' +
+      '<div class="vd-mgrid">' + PLATFORMS.map(mcard).join('') + '</div>' +
+      '<div class="vd-mgroup">网盘</div>' +
+      '<div class="vd-mgrid">' + netdisk + '</div>'
+    );
   }
 
   async function pickChannel(mode, channels) {
@@ -186,7 +219,7 @@
         return '<button type="button" class="vd-pill' + (c.id === channel ? ' on' : '') + '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
       }).join('');
       box.innerHTML = shell(
-        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-go="' + HOME + '">来源</button><div class="vd-pills">' + pills + '</div></div>' +
+        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-go="' + HOME + '">平台</button><div class="vd-pills">' + pills + '</div></div>' +
         (items.length ? '<div class="vd-grid">' + items.map(function (it) { return cardHtml(mode, it); }).join('') + '</div>'
           : msgBox('这里没有内容', '换个频道或稍后再试'))
       );
@@ -219,13 +252,15 @@
         : '';
       const firstIdx = eps.length ? (eps[0].index != null ? eps[0].index : 0) : 0;
       const playBtn = '<div class="vd-actions"><button type="button" class="vd-btn primary" data-vd-ep="' + esc(route.mode) + '|' + esc(route.id) + '|' + firstIdx + '|' + esc(route0.id || '') + '">播放' + (card.totalEpisodes > 1 ? '第 1 集' : '') + '</button></div>';
+      const metaHtml = [card.subtitle, card.author].filter(Boolean).map(esc).join(' · ') +
+        (card.score ? (card.subtitle || card.author ? ' · ' : '') + '<span class="vd-score">★ ' + esc(card.score) + '</span>' : '');
       box.innerHTML = shell(
         '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-back="1">返回</button></div>' +
         '<div class="vd-detail">' +
           (cover ? '<div class="vd-detail-cover"><img alt="" src="' + esc(cover) + '"></div>' : '') +
           '<div class="vd-detail-main">' +
             '<h2>' + esc(card.title || '') + '</h2>' +
-            '<div class="vd-meta">' + [card.subtitle, card.author, card.score].filter(Boolean).map(esc).join(' · ') + '</div>' +
+            (metaHtml ? '<div class="vd-meta">' + metaHtml + '</div>' : '') +
             (d.description ? '<p class="vd-desc">' + esc(d.description) + '</p>' : '') +
             playBtn +
           '</div>' +
@@ -345,6 +380,8 @@
       return box;
     }
     const route = parse(sub);
+    const accent = ACCENT[route.mode];
+    if (accent) { try { box.style.setProperty('--vd-accent', accent); } catch (e) {} }
     box.innerHTML = channelHead('online') + '<div class="vd-body"></div>';
     const body = box.querySelector('.vd-body');
     if (route.k === 'home') renderHome(body, token);
@@ -409,6 +446,11 @@
           if (hint) hint.textContent = msg;
           else if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
         });
+      } else if (act === 'locked') {
+        const msg = el.getAttribute('data-vd-lock') === '需登录'
+          ? '该平台需要登录后使用（登录功能尚未开放）'
+          : '该平台尚未开放';
+        if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
       } else if (act === 'retry') {
         ST.status = null;
         rerender(page, []);
