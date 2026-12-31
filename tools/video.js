@@ -188,7 +188,7 @@ function start(opts) {
     let st;
     try { st = await fsp.stat(bin); } catch (e) { st = null; }
     if (!st || !st.isFile()) {
-      throw err(503, 'no-sidecar', '未安装视频组件（缺少 mydouyin-web 可执行文件）');
+      throw err(503, 'no-sidecar', '未安装视频组件（缺少 mydouyin-web，当前设备 ' + process.platform + '-' + process.arch + '；请在该设备运行 npm run sidecar）');
     }
     await fsp.mkdir(dataDir, { recursive: true });
     await reapStale(dataDir, log);

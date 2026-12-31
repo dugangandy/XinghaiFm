@@ -23,11 +23,25 @@ const VERSION = String(META.version || '');
 const COMMIT = String(META.commit || '');
 const FORCE = process.argv.includes('--force');
 const OPTIONAL = process.argv.includes('--optional');
-const IS_WIN = process.platform === 'win32';
+/* --target=<platform>-<arch> 可交叉编译别的平台（纯 Go，CGO_ENABLED=0）：
+ *   npm run sidecar -- --target=darwin-arm64   # macOS Apple Silicon → tools/bin/darwin-arm64/
+ *   npm run sidecar -- --target=darwin-x64     # macOS Intel        → tools/bin/darwin-x64/
+ *   npm run sidecar -- --target=linux-x64      # Linux 服务器       → tools/bin/linux-x64/
+ * 目录名用 Node 的 process.arch 写法（x64 / arm64），与 tools/video.js 的 binaryPath 一致 */
+const argTarget = (process.argv.find(function (a) { return a.indexOf('--target=') === 0; }) || '').slice('--target='.length);
+const TARGET_ID = argTarget || (process.platform + '-' + process.arch);
+const GO_OS = ({ win32: 'windows', darwin: 'darwin', linux: 'linux' })[String(TARGET_ID).split('-')[0]] || '';
+const NODE_ARCH = String(TARGET_ID).split('-')[1] || '';
+const GO_ARCH = ({ x64: 'amd64', amd64: 'amd64', arm64: 'arm64' })[NODE_ARCH] || '';
+const IS_WIN = TARGET_ID.indexOf('win32-') === 0;
 const BIN_NAME = IS_WIN ? 'mydouyin-web.exe' : 'mydouyin-web';
-const BIN_DIR = path.join(ROOT, 'tools', 'bin', process.platform + '-' + process.arch);
+const BIN_DIR = path.join(ROOT, 'tools', 'bin', TARGET_ID);
 const TARGET = path.join(BIN_DIR, BIN_NAME);
 const STAMP = path.join(BIN_DIR, '.built.json');
+if (!GO_OS || !GO_ARCH) {
+  console.error('[sidecar] 不支持的 --target：' + TARGET_ID + '（可用：win32-x64 / darwin-arm64 / darwin-x64 / linux-x64 / linux-arm64）');
+  process.exit(OPTIONAL ? 0 : 1);
+}
 
 function run(cmd, args, opts) {
   const r = spawnSync(cmd, args, Object.assign({ stdio: 'inherit', cwd: ROOT }, opts || {}));
@@ -42,7 +56,7 @@ function run(cmd, args, opts) {
 function stampMatches() {
   try {
     const j = JSON.parse(fs.readFileSync(STAMP, 'utf8'));
-    return !!(j && j.commit === COMMIT && String(j.version || '') === VERSION);
+    return !!(j && j.commit === COMMIT && String(j.version || '') === VERSION && String(j.target || '') === TARGET_ID);
   } catch (e) { return false; }
 }
 
@@ -80,17 +94,17 @@ try {
   }
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const ldflags = '-s -w' + (VERSION ? ' -X douyin/internal/webclient.Version=' + VERSION : '');
-  console.log('[sidecar] 构建 ' + BIN_NAME + '（Go 1.27.3+，首次会下载工具链与依赖，较慢）…');
+  console.log('[sidecar] 构建 ' + BIN_NAME + '（' + GO_OS + '/' + GO_ARCH + '，Go 1.27.3+，首次会下载工具链与依赖，较慢）…');
   run('go', ['build', '-tags', 'mydouyin_web', '-trimpath', '-ldflags', ldflags, '-o', TARGET, './cmd/mydouyin-web'], {
     cwd: SRC,
-    env: Object.assign({}, process.env, { CGO_ENABLED: '0', GOFLAGS: '-mod=mod' })
+    env: Object.assign({}, process.env, { CGO_ENABLED: '0', GOFLAGS: '-mod=mod', GOOS: GO_OS, GOARCH: GO_ARCH })
   });
   for (const f of ['LICENSE', 'NOTICE']) {
     const from = path.join(SRC, f);
     if (fs.existsSync(from)) fs.copyFileSync(from, path.join(BIN_DIR, f + '.MyDouyin.txt'));
   }
   fs.writeFileSync(STAMP, JSON.stringify({
-    version: VERSION, commit: COMMIT, bin: BIN_NAME,
+    version: VERSION, commit: COMMIT, target: TARGET_ID, goos: GO_OS, goarch: GO_ARCH, bin: BIN_NAME,
     size: fs.statSync(TARGET).size, builtAt: new Date().toISOString()
   }, null, 2) + '\n');
   const sz = fs.statSync(TARGET).size;
