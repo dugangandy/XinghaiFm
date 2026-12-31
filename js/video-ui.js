@@ -18,12 +18,12 @@
      真实可用性以后端 status.modes 为准，这里只是「设计目标」展示。
      group/desc/proxy 供「设置 · 平台显隐与分组」页复用（文案对齐 MyDouyin 安卓端 modeTagline）。 */
   const PLATFORMS = [
-    { id: 'douyin',  label: '抖音',    glyph: '♪', tag: 'login', group: '短视频', desc: '短视频、精选长视频与直播' },
-    { id: 'tiktok',  label: 'TikTok',  tag: 'login', proxy: true, group: '短视频', desc: 'For You · 字幕译中 · 海外代理隔离' },
-    { id: 'hongguo', label: '红果',    glyph: '果', grad: 'linear-gradient(135deg,#FF5A5F,#E23D2D)', group: '红果', desc: '免登录看真人短剧与漫剧' },
+    { id: 'douyin',  label: '抖音',    glyph: '♪', appGlyph: '♪', tag: 'login', group: '短视频', desc: '短视频、精选长视频与直播' },
+    { id: 'tiktok',  label: 'TikTok',  glyph: 'T', appGlyph: '♪', tag: 'login', proxy: true, group: '短视频', desc: 'For You · 字幕译中 · 海外代理隔离' },
+    { id: 'hongguo', label: '红果',    glyph: '果', appGlyph: '▶', grad: 'linear-gradient(135deg,#FF5A5F,#E23D2D)', group: '红果', desc: '免登录看真人短剧与漫剧' },
     { id: 'bili',    label: 'B 站',    glyph: 'B',  grad: 'linear-gradient(135deg,#FB7299,#D64371)', group: '视频社区', desc: 'App / 网页双推荐 · 分段弹幕' },
     { id: 'youtube', label: 'YouTube', glyph: '▶', tag: 'login', proxy: true, group: '视频社区', desc: '纯原生硬解 · 双语字幕与章节' },
-    { id: 'renren',  label: '人人',    glyph: '人', tag: 'login', group: '影视剧集', desc: '美剧、韩剧、日剧、电影与动漫' },
+    { id: 'renren',  label: '人人',    glyph: '人', appGlyph: 'R', tag: 'login', group: '影视剧集', desc: '美剧、韩剧、日剧、电影与动漫' },
     { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off', group: '影视剧集', desc: '订阅源、网盘与 M3U 直播' },
     { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)', group: '聚合直播', desc: '虎牙、斗鱼、B 站、抖音等聚合直播' }
   ];
@@ -40,9 +40,73 @@
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg>',
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>',
     list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
-    share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>'
+    share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>',
+    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
   };
   function allPlats() { return PLATFORMS.concat([NETDISK]); }
+  /* 应用图标类名（MyDouyin 风格 squircle：奶油底/彩色渐变底 + 彩色符号） */
+  const APPIC_CLS = { douyin: 'dy', tiktok: 'tt', hongguo: 'hg', bili: 'bb', youtube: 'yt', renren: 'rr', tvbox: 'tv', live: 'lv', netdisk: 'nd' };
+  function platOf(id) { return allPlats().find(function (x) { return x.id === id; }) || null; }
+  function appicHtml(p) {
+    if (!p) return '';
+    return '<span class="vd-appic ' + (APPIC_CLS[p.id] || '') + '">' + esc(p.appGlyph || p.glyph || String(p.label || '影').charAt(0)) + '</span>';
+  }
+  /* 首页/频道页左上角的平台胶囊：当前平台应用图标 + 下拉，点击呼出切换平台抽屉 */
+  function platPill(mode, onDark) {
+    const p = platOf(mode);
+    return '<button type="button" class="vd-ppill' + (onDark ? ' ondark' : '') + '" data-vd-act="openPlat" data-vd-mode="' + esc(mode || '') + '" aria-label="切换平台" title="切换平台">' +
+      appicHtml(p || { id: '', label: mode || '影', glyph: '影' }) +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>';
+  }
+
+  /* ── 切换平台底部抽屉（mockup video-online-switcher-dark：点左上角平台胶囊呼出） ── */
+  function closePlatSheet() {
+    const w = document.querySelector('[data-vd-sheet]');
+    if (w && w.parentNode) w.parentNode.removeChild(w);
+  }
+  function sheetCardHtml(p, curMode, avail) {
+    const isDisk = p.id === 'netdisk';
+    const m = avail[p.id];
+    const on = isDisk || !!m;
+    const sel = on && p.id === curMode;
+    const tag = !on && p.tag === 'off' ? '未开放' : '';
+    const act = isDisk ? 'data-vd-go="#/video"'
+      : (on ? 'data-vd-go="' + HOME + '/m/' + encodeURIComponent(p.id) + '"'
+        : 'data-vd-act="locked"');
+    const style = sel && ACCENT[p.id] ? ' style="--sel:' + ACCENT[p.id] + '"' : '';
+    return '<button type="button" class="vd-mcard' + (on ? ' on' : ' off') + (sel ? ' sel' : '') + '" ' + act + style + '>' +
+      appicHtml(p) + '<b>' + esc(p.label) + '</b>' +
+      (tag ? '<i class="vd-mtag">' + tag + '</i>' : '') +
+    '</button>';
+  }
+  function platSheetHtml(curMode, avail) {
+    const prefs = readPrefs();
+    const plats = allPlats().filter(function (p) { return platVisible(prefs, p.id); });
+    const built = plats.filter(function (p) { return p.id !== 'netdisk'; });
+    const disk = plats.filter(function (p) { return p.id === 'netdisk'; });
+    return '<div class="vd-sheetwrap" data-vd-sheet="1">' +
+      '<div class="vd-sheetdim" data-vd-act="closePlat"></div>' +
+      '<div class="vd-sheet" role="dialog" aria-modal="true" aria-label="切换平台">' +
+        '<div class="vd-sgrab"></div>' +
+        '<div class="vd-shead"><h2>切换平台</h2><span class="vd-shint">长按拖动排序</span>' +
+          '<button type="button" class="vd-sclose" data-vd-act="closePlat" aria-label="关闭">' + IC.close + '</button></div>' +
+        (built.length ? '<b class="vd-sglab">内置平台</b><div class="vd-sheetgrid">' + built.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
+        (disk.length ? '<b class="vd-sglab">网盘</b><div class="vd-sheetgrid">' + disk.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
+      '</div></div>';
+  }
+  function openPlatSheet(mode) {
+    closePlatSheet();
+    const build = function (st) {
+      const avail = {};
+      ((st && st.modes) || []).forEach(function (m) { if (m && m.id) avail[m.id] = m; });
+      const d = document.createElement('div');
+      d.innerHTML = platSheetHtml(mode, avail);
+      if (d.firstChild) document.body.appendChild(d.firstChild);
+    };
+    /* avail 取缓存 status（15s）；直开频道页时还没拉过就先异步取一次（失败按空处理） */
+    if (ST.status) { build(ST.status); return; }
+    loadStatus(false).then(build, function () { build(null); });
+  }
   /* 平台显隐偏好（仅界面偏好，存 FM.store；不改后端白名单）：
      hidden = 被关掉的平台 id；defaultHide + known 快照 = 开启后版本新增的平台默认隐藏 */
   function readPrefs() {
@@ -145,6 +209,7 @@
   }
   /* ── 清理上一页的播放资源 ── */
   function cleanup() {
+    closePlatSheet();
     if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
     stopImmersive();
     stopMedia();
@@ -247,8 +312,7 @@
       const on = !!m;
       /* 不再显示「需登录」角标：未点亮的平台仅「未开放」保留角标 */
       const tag = !on && p.tag === 'off' ? '未开放' : '';
-      const mic = '<span class="vd-mic"' + (on && p.grad ? ' style="background:' + p.grad + '"' : '') + '>' +
-        esc(p.glyph || p.label.charAt(0)) + '</span>';
+      const mic = appicHtml(p);
       const act = on ? 'data-vd-go="' + HOME + '/m/' + encodeURIComponent(p.id) + '"'
         : 'data-vd-act="locked" data-vd-lock="' + esc(tag || '未开放') + '"';
       return '<button type="button" class="vd-mcard' + (on ? ' on' : ' off') + '" ' + act + '>' +
@@ -260,7 +324,7 @@
     const plats = PLATFORMS.filter(function (p) { return platVisible(prefs, p.id); });
     const diskOn = platVisible(prefs, NETDISK.id);
     const netdisk = '<button type="button" class="vd-mcard on" data-vd-go="#/video">' +
-      '<span class="vd-mic" style="background:' + NETDISK.grad + '">' + esc(NETDISK.glyph) + '</span><b>' + esc(NETDISK.label) + '</b></button>';
+      appicHtml(NETDISK) + '<b>' + esc(NETDISK.label) + '</b></button>';
     const cards = plats.map(mcard).join('');
     const bodyHtml = (cards || diskOn)
       ? (cards ? '<div class="vd-mgrid">' + cards + '</div>' : '') +
@@ -367,7 +431,7 @@
         return '<button type="button" class="vd-pill' + (c.id === channel ? ' on' : '') + '" data-vd-go="' + HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(c.id) + '">' + esc(c.title || c.id) + '</button>';
       }).join('');
       box.innerHTML = shell(
-        '<div class="vd-toolbar"><button type="button" class="vd-back" data-vd-go="' + HOME + '">平台</button><div class="vd-pills">' + pills + '</div></div>' +
+        '<div class="vd-toolbar">' + platPill(mode) + '<div class="vd-pills">' + pills + '</div></div>' +
         (items.length ? '<div class="vd-grid">' + items.map(function (it) { return cardHtml(mode, it); }).join('') + '</div>'
           : msgBox('这里没有内容', '换个频道或稍后再试'))
       );
@@ -575,7 +639,7 @@
     box.innerHTML = shell(
       '<div class="vd-imm">' +
         '<header class="vd-immhead">' +
-          '<button type="button" class="vd-immbrand" data-vd-go="' + HOME + '" aria-label="切换平台"><span class="bp">' + IC.play + '</span>' + IC.back + '</button>' +
+          platPill(mode, true) +
           '<div class="vd-immtabs">' + tabsHtml + '</div>' +
         '</header>' +
         '<div class="vd-immfeed">' + items.map(function (it, i) { return slideHtml(mode, it, i); }).join('') + '</div>' +
@@ -888,6 +952,12 @@
       ev.preventDefault();
       const act = el.getAttribute('data-vd-act');
       const page = el.closest('.vd-page');
+      if (act === 'openPlat') {
+        if (document.querySelector('[data-vd-sheet]')) { closePlatSheet(); return; }
+        openPlatSheet(el.getAttribute('data-vd-mode') || '');
+        return;
+      }
+      if (act === 'closePlat') { closePlatSheet(); return; }
       if (act === 'enable') {
         el.disabled = true;
         FM.video.call('setEnabled', { enabled: true }).then(function () {
@@ -958,6 +1028,10 @@
         rerender(page, []);
       }
     }
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') closePlatSheet();
   });
 
   /* 切后台只挂一次：真正的上报由当前播放页设置的 ST.report 完成（切页后 ST.report 为空或已换人） */

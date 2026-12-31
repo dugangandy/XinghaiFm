@@ -184,6 +184,41 @@ body.vd-imm-route .vd-srcbar { display: none; }
   body.vd-imm-route .topbar { display: none !important; }
 }
 
+
+/* ── 应用图标（MyDouyin 风格 squircle：奶油底/彩色渐变底 + 彩色符号） ── */
+.vd-appic { width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; font-weight: 800; letter-spacing: -.02em; flex: none; background: #F3F1E9; color: #16161A; box-shadow: 0 2px 6px rgba(0, 0, 0, .18); }
+.vd-appic.tt { background: #0B0B0F; color: #25F4EE; text-shadow: .8px 0 0 #FE2C55; }
+.vd-appic.hg { color: #E23D2D; }
+.vd-appic.bb { color: #FB7299; }
+.vd-appic.yt { color: #FF0033; }
+.vd-appic.rr { color: #1E3A8A; }
+.vd-appic.tv { color: #2563EB; }
+.vd-appic.lv { background: linear-gradient(135deg, #34D399, #059669); color: #fff; }
+.vd-appic.nd { background: linear-gradient(135deg, #38BDF8, #0EA5E9); color: #fff; }
+.vd-mcard.off .vd-appic { opacity: .62; filter: saturate(.7); }
+.vd-mcard.sel { border-color: var(--sel, var(--vd-accent, var(--cyan))); border-width: 1.5px; background: color-mix(in srgb, var(--sel, var(--vd-accent, var(--cyan))) 14%, var(--panel)); }
+.vd-mcard.sel b { font-weight: 700; }
+
+/* ── 左上角平台胶囊（首页/频道页切换平台入口，mockup：点左上角图标弹抽屉） ── */
+.vd-ppill { appearance: none; flex: none; display: inline-flex; align-items: center; gap: 3px; height: 34px; padding: 0 6px 0 4px; border-radius: 17px; border: 1px solid var(--line); background: var(--panel); color: var(--txt-2); cursor: pointer; }
+.vd-ppill .vd-appic { width: 26px; height: 26px; border-radius: 8px; font-size: 14px; box-shadow: none; }
+.vd-ppill > svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vd-ppill.ondark { border: .5px solid rgba(255, 255, 255, .18); background: rgba(0, 0, 0, .42); color: rgba(255, 255, 255, .8); }
+
+/* ── 切换平台底部抽屉（mockup video-online-switcher-dark） ── */
+.vd-sheetwrap { position: fixed; inset: 0; z-index: 1200; }
+.vd-sheetdim { position: absolute; inset: 0; background: rgba(0, 0, 0, .5); }
+.vd-sheet { position: absolute; left: 0; right: 0; bottom: 0; max-width: 520px; margin: 0 auto; border-radius: 24px 24px 0 0; background: var(--bg-2, #080b14); border: 1px solid var(--line); border-bottom: 0; padding: 6px 0 calc(14px + var(--sab, 0px)); box-shadow: 0 -18px 50px rgba(0, 0, 0, .4); }
+.vd-sgrab { width: 44px; height: 4px; border-radius: 2px; background: var(--line-2); margin: 4px auto 2px; }
+.vd-shead { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 20px; }
+.vd-shead h2 { margin: 0; flex: 1; font-size: 19px; line-height: 26px; font-weight: 700; }
+.vd-shint { font-size: 12px; color: var(--txt-2); }
+.vd-sclose { appearance: none; border: 0; width: 34px; height: 34px; border-radius: 50%; background: var(--panel-3); color: var(--txt-2); display: grid; place-items: center; cursor: pointer; }
+.vd-sclose svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.vd-sheet .vd-sglab { margin: 12px 20px 6px; }
+.vd-sheetgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; padding: 0 16px; }
+.vd-mgrid { max-width: 560px; }
+
 @media (max-width: 640px) {
   .vd-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 12px 10px; }
   .vd-mgrid { grid-template-columns: repeat(4, 1fr); }
