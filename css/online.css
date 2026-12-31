@@ -3281,17 +3281,28 @@ body.dv-open #playerbar{display:none}
 /* 封面按固定浮层之间的剩余高度收缩，短屏也能整页装进可视区不裁切；
    封面与「收藏行+进度行」各吃掉剩余空白（上下 margin-top:auto），像播放器一样：封面居中偏上、操作+进度贴底 */
 .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{grid-area:auto;margin:auto auto 0;
-  width:100%;max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 220px))}
+  width:100%;max-width:min(var(--mp-w),max(120px,calc(var(--dv-page-h,calc(100vh - 130px)) - 220px)))}
 .dv-root#dvRoot.is-music .dv-ghost .sheet-cover{width:100%}
 .dv-root#dvRoot.is-music .dv-ghost .dv-song-info{width:100%;max-width:var(--mp-w);
   display:flex;flex-direction:column;align-items:stretch}
 .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:20px;padding-top:0;width:100%;max-width:var(--mp-w)}
 /* me.css 给 .mp-title 设了居中，播放页是左对齐排版，这里压回左对齐 */
 .dv-root#dvRoot.is-music .dv-ghost .mp-title{text-align:left}
-.dv-root#dvRoot.is-music .dv-ghost .mp-credit{margin-top:12px}
-.dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:12px}
+.dv-root#dvRoot.is-music .dv-ghost .mp-credit{margin-top:14px}
+.dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:14px}
 .dv-root#dvRoot.is-music .dv-ghost .mp-actions{margin:auto 0 0;width:100%;max-width:var(--mp-w);padding:18px 6px 0}
 .dv-root#dvRoot.is-music .dv-ghost .sheet-scrub-row{margin-top:6px;width:100%;max-width:var(--mp-w)}
+/* 手机竖屏：封面位置还原优化前的观感 —— 紧跟顶部按钮下方固定 16px（旧版 = 按钮栏 48 + 间距 4 + 12），
+   标题距封面 70px（矮屏 48px），不再被剩余空白推到中部 */
+@media (max-width:619.98px) and (orientation:portrait){
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{margin:16px auto 0}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:70px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-credit,
+  .dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:20px}
+  /* 底部两行恢复旧版手机竖屏的左右 10px 出血（收藏/更多、播放控制） */
+  .dv-root#dvRoot.is-music .dv-ghost .mp-actions{margin:auto -10px 0;width:calc(100% + 20px);max-width:calc(var(--mp-w) + 20px)}
+  .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls{margin-inline:-10px;width:calc(100% + 20px);max-width:calc(var(--mp-w) + 20px)}
+}
 /* ── 空态 / 加载态 / 等待提示 ── */
 .dv-state{position:absolute;inset:0;z-index:18;display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;padding:24px;text-align:center;color:rgba(246,244,247,.7);font-size:14px}
 .dv-root.is-empty .dv-state,.dv-root.is-loading .dv-state{display:flex}
@@ -3304,18 +3315,19 @@ body.dv-open #playerbar{display:none}
 .dv-wait{position:absolute;left:0;right:0;top:50%;z-index:17;display:none;flex-direction:column;align-items:center;gap:12px;color:rgba(246,244,247,.78);font-size:13px;pointer-events:none}
 .dv-wait .dv-spin{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#22d3ee;animation:dvspin .8s linear infinite}
 .dv-root.is-waiting .dv-wait{display:flex}
-/* 矮屏竖屏（≤860 高）：收紧留白，保证整页内容（封面+信息+收藏+进度）装进固定控件之间的可视区 */
+/* 矮屏竖屏：保留旧版「标题距封面 48px」的间距，封面按固定控件之间的可视区收缩以装下整页内容 */
 @media (max-width:619.98px) and (orientation:portrait) and (max-height:870px){
-  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:16px}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:48px}
   .dv-root#dvRoot.is-music .dv-ghost .mp-credit,
-  .dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:10px}
+  .dv-root#dvRoot.is-music .dv-ghost .mp-lyric{margin-top:16px}
   .dv-root#dvRoot.is-music .dv-ghost .mp-actions{padding-top:10px}
-  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 230px))}
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{max-width:min(var(--mp-w),max(120px,calc(var(--dv-page-h,calc(100vh - 130px)) - 272px)))}
   .dv-root#dvRoot.is-music > .dv-bot-fixed{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
 }
-@media (max-width:619.98px) and (orientation:portrait) and (max-height:720px){
-  .dv-root#dvRoot.is-music .dv-ghost .sheet-meta{margin-top:12px}
-  .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{max-width:min(var(--mp-w),calc(var(--dv-page-h,60vh) - 220px))}
+/* 平板竖屏：旧版是「顶留白 / 信息与收藏之间 / 底部控制上方」三处平分空白（整列垂直居中），
+   这里给进度行也补 margin-bottom:auto，还原封面偏上的居中观感 */
+@media (min-width:620px) and (max-width:1023.98px) and (orientation:portrait){
+  .dv-root#dvRoot.is-music .dv-ghost .sheet-scrub-row{margin-bottom:auto}
 }
 /* 手机横屏（矮屏 ≤560，宽 ≤979.98）：固定控件收紧；整页在矮屏改左右两栏（左封面，右信息+收藏行+进度行） */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
@@ -3328,11 +3340,12 @@ body.dv-open #playerbar{display:none}
   .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls .mp-play .i{width:22px;height:22px}
   .dv-root#dvRoot.is-music .dv-ghost > .sheet-inner{
     display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    grid-template-rows:auto auto auto;
     grid-template-areas:"stage info" "stage actions" "stage scrub";
     align-content:center;align-items:center;justify-items:center;
     column-gap:28px;padding:var(--dv-top-h,36px) 24px var(--dv-bot-h,60px)}
   .dv-root#dvRoot.is-music .dv-ghost .sheet-stage{grid-area:stage;justify-self:center;
-    width:100%;max-width:min(100%,46vh);margin:0}
+    width:100%;max-width:min(100%,54vh);margin:0}
   .dv-root#dvRoot.is-music .dv-ghost .sheet-cover{width:100%}
   .dv-root#dvRoot.is-music .dv-ghost .sc-char{white-space:nowrap;font-size:clamp(36px,7vh,64px)}
   .dv-root#dvRoot.is-music .dv-ghost .dv-song-info{grid-area:info;width:100%;max-width:min(100%,360px)}

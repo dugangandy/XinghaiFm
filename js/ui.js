@@ -5834,22 +5834,25 @@
 
   /* ════════════════════════════════════════════════════════════
    * 发现页 · 整页沉浸单曲播放器（手机 / 平板）
-   * 复用音乐播放器：每首歌一张 .dv-ghost.is-music 歌曲画框页（与 #sheet.is-music
-   * 同一套 DOM 结构与 css/player-music.css 样式）；歌词 / 播放列表 / 搜索 / 更多
-   * 直接复用音乐播放器自己的能力。
+   * 整页滑动 + 固定控件浮层：每首歌是一整屏 .dv-ghost.is-music 完整页
+   * （模糊背景 + 封面 + 信息 + 收藏行 + 进度行，与 #sheet.is-music 复用
+   *  css/player-music.css 样式）；上滑=下一首 / 下滑=上一首时整页一起滑动，
+   * 只有顶部操作按钮（收起 / 搜索）与进度条以下的播放控制按钮固定不动
+   * （.dv-top-fixed / .dv-bot-fixed 浮层，只固定按钮，不锁死顶部/底部区域）。
+   * 歌词 / 播放列表 / 搜索 / 更多直接复用音乐播放器自己的能力。
    * 数据：心动模式 heart 批次（整批入队 + tail 自动续批）
-   * 交互：上滑=下一首 / 下滑=上一首。顶栏（收起/搜索）与底部播放控制
-   *   （操作行 / 进度 / 播放键）是固定外壳不参与位移，只有中间的歌曲画框
-   *   （封面 / 标题 / 歌词）在裁剪容器里上下滑动切换 —— 像相框里换画
    * ════════════════════════════════════════════════════════════ */
   let dvMql = null;
   let dvTimeRaf = 0;
   let dvDrag = null;
+  let dvWinBound = false;
+  let dvPagerAbort = null;
+  let dvPagerEnd = null;
   let dvLoadTimer = 0;
   let dvOverlayKind = '';
   let dvSheetObs = null;
   let dvSlideTimer = 0;
-  const DV_SLIDE_MS = 300;   /* 画框滑出动画时长（与 dvCommitDir 的 transition 保持一致） */
+  const DV_SLIDE_MS = 300;   /* 整页滑出动画时长（与 dvCommitDir 的 transition 保持一致） */
   const dvLrcCache = new Map();   /* mid -> { state: 'loading' | '' | 'empty', lines: [[秒, 文本], ...] } */
 
   function isDiscoverPlayerWidth() {
@@ -5898,9 +5901,8 @@
     const page = pager && pager.querySelector ? pager.querySelector('.dv-ghost[data-slot="cur"]') : null;
     return page || null;
   }
-  /* 歌曲画框内容（封面 / 标题 / 专辑或歌词）：只属于被裁剪的舞台区域，
-     随 .dv-pager 上下滑动切换；背景氛围把这一页的主色传给外层 .dv-root，
-     画框滑动的是内容，外壳（背景 / 顶栏 / 底部控制）保持不动 */
+  /* 整页歌曲内容（模糊背景 + 封面 / 标题 / 专辑或歌词 + 收藏行 + 进度行）：
+     整页随 .dv-pager 上下滑动切换；顶部操作按钮与底部播放控制是外壳上的固定浮层，不随页滑动 */
   function dvGhostHtml(t, slot) {
     if (!t) return '';
     const title = String(t.title || '未知歌曲');
@@ -6559,11 +6561,16 @@
       dvDrag = null;
       if (st.lock === 1) dvSnapTo(0, 220);
     });
-    /* 兜底监听只挂一次（pager 元素跨重建复用）：窗口失焦 / 在页面外松手时收尾 */
-    if (!pager.__dvWinBind) {
-      pager.__dvWinBind = true;
-      window.addEventListener('blur', abort);
-      window.addEventListener('pointerup', function (e) { if (dvDrag && e.pointerId === dvDrag.id) end(); });
+    /* 当前绑定对应的收尾函数：整页重绘会换掉 pager 元素，重新绑定后这里指向最新闭包 */
+    dvPagerAbort = abort;
+    dvPagerEnd = end;
+    /* 窗口失焦 / 在页面外松手：window 级兜底监听全局只挂一次，避免每次重建 body 都累积监听 */
+    if (!dvWinBound) {
+      dvWinBound = true;
+      window.addEventListener('blur', function () { if (dvPagerAbort) dvPagerAbort(); });
+      window.addEventListener('pointerup', function (e) {
+        if (dvDrag && e.pointerId === dvDrag.id && dvPagerEnd) dvPagerEnd();
+      });
     }
   }
   function dvBindScrubIn(container) {
