@@ -441,8 +441,23 @@
            不走资源库取址与转码。cors 标记让跨域媒体声明 anonymous，频谱才有数据。
            直播恢复/重挂时先刷新线路：旧 URL 的 key 有有效期，重试旧地址只会继续 403 */
         if (track.radio) {
+          let refreshed = false;
+          /* 启动恢复出来的广播（直播 / 回听）：线路与回听地址都有时效，起播前先刷新一次，
+             刷新失败仍退回快照里保存的旧地址再试 */
+          if (track.__radioRefresh) {
+            track.__radioRefresh = false;
+            refreshed = true;
+            try {
+              if (track.live) {
+                if (FM.ytradio && FM.ytradio.refreshLive) await FM.ytradio.refreshLive(track);
+              } else if (FM.ytradio && FM.ytradio.refreshBack) {
+                await FM.ytradio.refreshBack(track);
+              }
+            } catch (e) {}
+            if (my !== loadToken) return;
+          }
           let urls = (track.urls || []).slice();
-          if (track.live && o.refresh && FM.ytradio && FM.ytradio.refreshLive) {
+          if (track.live && o.refresh && !refreshed && FM.ytradio && FM.ytradio.refreshLive) {
             try {
               const fresh = await FM.ytradio.refreshLive(track);
               if (my !== loadToken) return;
@@ -950,6 +965,7 @@
     pausedAt = 0; pausedTrackId = null; pausedAway = false;
     clearRadioRecover();
     clearHeartTail();
+    clearSavedOther();
     eachEl(stopEl);
     queue = [];
     index = -1;
@@ -1783,7 +1799,101 @@
     return t || null;
   }
 
-  function restoreLast() {
+  /* ── 非资源库频道（在线音乐 / 喜马拉雅 / 云听 / 广播）的上次播放 ──
+     这些曲目不在资源库里，rememberTrack 不写 lastTracks（那是库内曲目的记录）。
+     以前只记库内曲目：听完在线音乐重开 App，底栏会去恢复当前活动库（比如「电影」库）
+     上次的本地曲目，显示成完全不相干的内容。这里给它们单独存一份快照（不写服务端
+     lastTrack，避免假 id 顶掉别的设备的上次收听），启动时优先按全局最近一次播放恢复。 */
+  const LAST_OTHER_KEY = 'player.lastOther';
+  const LAST_OTHER_QUEUE_MAX = 300;
+  function isOtherTrack(t) {
+    return !!(t && (t.radio || t.music || t.xmly || t.yting));
+  }
+  function clearSavedOther() {
+    try { if (FM.store && FM.store.drop) FM.store.drop(LAST_OTHER_KEY); } catch (e) {}
+  }
+  /* 落盘用的曲目快照：在线音乐 / 有声书的签名直链带时效也不该长期留存在本机，
+     去掉直链只留元数据，恢复后点播放时按 mid / trackId 重新取链；广播保留旧地址
+     作为刷新失败时的兜底（直播 / 回听都会在起播前尝试刷新） */
+  function snapOtherTrack(track) {
+    let snap = null;
+    try { snap = JSON.parse(JSON.stringify(track)); } catch (e) { snap = null; }
+    if (!snap || !snap.id) return null;
+    delete snap.__radioRefresh;
+    if (snap.music || snap.xmly || snap.yting) {
+      snap.directUrl = '';
+      snap.urls = [];
+      snap.urlAt = 0;
+    }
+    return snap;
+  }
+  function saveSavedOther(track, at) {
+    if (!FM.store || !FM.store.write) return;
+    const snap = snapOtherTrack(track);
+    if (!snap) return;
+    /* 同时记一份当前队列（同为非库频道时），恢复后上一首 / 下一首与播放列表仍完整 */
+    let q = null;
+    if (queue.length && queue.length <= LAST_OTHER_QUEUE_MAX && queue.every(isOtherTrack)) {
+      const list = [];
+      let ok = true;
+      for (let i = 0; i < queue.length; i++) {
+        const s = snapOtherTrack(queue[i]);
+        if (!s) { ok = false; break; }
+        list.push(s);
+      }
+      if (ok && list.length) {
+        let qi = list.findIndex(function (x) { return x.id === snap.id; });
+        if (qi < 0) { list.unshift(snap); qi = 0; }
+        if (at != null && at >= 0 && at < list.length && list[at].id === snap.id) qi = at;
+        q = { list: list, index: qi };
+      }
+    }
+    try {
+      FM.store.write(LAST_OTHER_KEY, { id: snap.id, track: snap, queue: q, at: Date.now() });
+      if (FM.store.touch) FM.store.touch(LAST_OTHER_KEY);
+    } catch (e) {}
+  }
+  /* 把上次播放的非库曲目放回播放器与底栏（不自动播放、不预载音频）。
+     队列里同为非库频道的条目一起还原；广播恢复项标 __radioRefresh，
+     用户点播放（或切到该条）时先刷新线路 / 回听地址（见 load() 的 radio 分支）。 */
+  function restoreSavedOther() {
+    let saved = null;
+    try { saved = (FM.store && FM.store.read) ? FM.store.read(LAST_OTHER_KEY, null) : null; } catch (e) { saved = null; }
+    if (!saved || !saved.track || !saved.track.id || !isOtherTrack(saved.track)) return false;
+    let t = null, list = [];
+    try { t = JSON.parse(JSON.stringify(saved.track)); } catch (e) { return false; }
+    if (!t || !t.id) return false;
+    if (saved.queue && Array.isArray(saved.queue.list)) {
+      saved.queue.list.forEach(function (x) {
+        if (!x || !x.id || !isOtherTrack(x)) return;
+        let c = null;
+        try { c = JSON.parse(JSON.stringify(x)); } catch (e) { c = null; }
+        if (c) list.push(c);
+      });
+    }
+    let i = list.findIndex(function (x) { return x.id === t.id; });
+    if (i < 0) { list = [t]; i = 0; } else list[i] = t;
+    list.forEach(function (x) { if (x.radio) x.__radioRefresh = true; });
+    setKind('audio');
+    queue = list;
+    index = i;
+    queueRestored = true;
+    cur = list[i];
+    ev.emit('track', cur, { restored: true });
+    const p = trackProgressOf(cur);
+    if (p && p.p > 0) ev.emit('time', p.p, cur.duration || p.d || 0);
+    updateSession(cur);
+    return true;
+  }
+  function hasSavedOther() {
+    try {
+      const saved = (FM.store && FM.store.read) ? FM.store.read(LAST_OTHER_KEY, null) : null;
+      return !!(saved && saved.track && saved.track.id && isOtherTrack(saved.track));
+    } catch (e) { return false; }
+  }
+
+  function restoreLast(globalLast) {
+    if (globalLast && restoreSavedOther()) return true;
     const t = lastTrackOf(FM.lib.libId);
     if (!t) return false;
     setKind(t.kind === 'video' ? 'video' : 'audio');
@@ -1809,11 +1919,23 @@
     return true;
   }
 
-  function rememberTrack(track) {
+  function rememberTrack(track, opt) {
     if (!track) return;
-    /* 广播 / 在线音乐曲目不在资源库里（radio:* / music:* 查不到 track）：记了会把上次听的
-       本地书顶掉，还把这枚假 id 推到服务端覆盖其他设备的上次收听 */
-    if (track.radio || track.music || track.xmly || track.yting) return;
+    const restored = !!(opt && opt.restored);
+    /* 广播 / 在线音乐曲目不在资源库里（radio:* / music:* 查不到 track）：不能写
+       lastTracks（会把上次听的本地书顶掉，还把这枚假 id 推到服务端），
+       也不能不管——单独记一份快照，重开 App 时接着显示上次真正播放的内容。
+       恢复出来的事件不重写快照，免得恢复过程本身改掉上次播放记录 */
+    if (isOtherTrack(track)) {
+      if (!restored) {
+        const ci = queue.findIndex(function (x) { return x && x.id === track.id; });
+        saveSavedOther(track, ci >= 0 ? ci : index);
+      }
+      return;
+    }
+    /* 播了库内曲目：全局「上次播放」改由 lastTracks 接管，清掉旧的非库快照。
+       仅恢复显示（切库 / 队列还原）不算真正播放，别把别的频道上次播放抹掉 */
+    if (!restored) clearSavedOther();
     const patch = { lastTrackId: track.id, lastAlbumId: track.albumId };
     /* 按库记一份：切库会清空播放器（stop），切回来时靠它把底栏放回来 */
     const libId = FM.lib.libId;
@@ -1906,7 +2028,7 @@
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,
     setAudioOnly,
-    restoreLast, saveProgress, onNative,
+    restoreLast, hasSavedOther, saveProgress, onNative,
     restoreQueue, applyPrefs, clearQueue, saveQueueSoon,
     artworkFor,
     get current() { return cur; },

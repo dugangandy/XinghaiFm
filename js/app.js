@@ -246,7 +246,7 @@
        所以库就绪时（ready）还要再补一次，否则底栏会一直空着，看着像播放器丢了。
        幂等：已经有当前曲目（用户已经点了播放）就不覆盖。 */
     function restoreLastTrack() {
-      FM.ui.restorePlayerBar();
+      FM.ui.restorePlayerBar(true);
       /* 库索引就绪后问一下原生：如果它还在播（页面重载/Activity 重建），把播放接回来 */
       try { if (FM.android && FM.android.adoptNative) FM.android.adoptNative(); } catch (e) {}
     }
@@ -316,9 +316,12 @@
                所以拉完再补一次；本机已有记录的话前面同步那次已经显示了，这里幂等 */
             .then(function () { restoreLastTrack(); })
             .catch(function () {});
-          /* 队列：先按本机缓存撑起来，服务端下发后 applyMeta 里会再校正 */
+          /* 队列：先按本机缓存撑起来，服务端下发后 applyMeta 里会再校正。
+             上次播的是非库频道（在线音乐 / 有声书 / 广播）时不还原本地库队列：
+             否则先撑起来的本地曲目会顶掉全局「上次播放」，底栏又变回本地旧内容 */
           try {
-            if (FM.player.restoreQueue && FM.fs.queueCache) FM.player.restoreQueue(FM.fs.queueCache());
+            const keepOther = !!(FM.player.hasSavedOther && FM.player.hasSavedOther());
+            if (!keepOther && FM.player.restoreQueue && FM.fs.queueCache) FM.player.restoreQueue(FM.fs.queueCache());
           } catch (e) { console.warn('[boot] 恢复队列失败', e); }
           /* 库刚就绪：启动那次没恢复出来的「上次收听」在这里补上，底栏才出现 */
           restoreLastTrack();

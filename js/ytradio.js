@@ -527,6 +527,47 @@
     return ordered;
   }
 
+  /* 回听地址刷新：节目单接口给的回听 m4a 直链同样带时效。恢复上次收听的「回听」条目
+     或重试过期地址时，按节目 id 去当天节目单里重新取一次地址，写回 track.urls /
+     directUrl；取不到就返回空，由调用方决定是否退回快照里的旧地址。 */
+  function dayKeyOf(ms) {
+    const d = new Date(Number(ms) || Date.now());
+    const p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+  }
+  function findProg(list, id) {
+    return (list || []).filter(function (p) { return String(p && p.id) === String(id); })[0] || null;
+  }
+  async function refreshBack(track) {
+    if (!track || !track.radio || track.live) return [];
+    const st = track.station || {};
+    const sid = String(st.id || String(track.id || '').replace(/^radio:/, '').split(':')[0]);
+    const pid = String((track.prog && track.prog.id) || String(track.id || '').split(':')[2] || '');
+    if (!sid || !pid) return [];
+    const start = Number(track.prog && track.prog.start) || 0;
+    let day = dayKeyOf(start || Date.now());
+    let list = [];
+    try { list = await programs(sid, day); } catch (e) { list = []; }
+    let hit = findProg(list, pid);
+    /* 跨零点 / 时区导致日期偏差：再用今天找一次 */
+    if (!hit && start) {
+      const today = dayKeyOf(Date.now());
+      if (today !== day) {
+        try { list = await programs(sid, today); } catch (e) { list = []; }
+        hit = findProg(list, pid);
+      }
+    }
+    if (!hit) return [];
+    const urls = uniqUrls((hit.urls && hit.urls.length) ? hit.urls : (hit.url ? [hit.url] : []));
+    if (!urls.length) return [];
+    track.directUrl = urls[0];
+    track.urls = urls;
+    track.prog = programMeta(hit);
+    if (hit.name) track.title = hit.name;
+    if (hit.image) track.image = hit.image;
+    return urls;
+  }
+
   /* ── 播放曲目构造：广播不是库内文件，player 对 track.radio 走专门分支 ── */
   /* 播放页/播放条要从曲目反查台信息（封面/副标题/节目单），把精简台信息挂在 track 上 */
   function stationMeta(st) {
@@ -799,6 +840,6 @@
     return { attach, detach, get active() { return !!inst; } };
   })();
 
-  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, removeRecent, clearRecent, follows, isFollowed, toggleFollow, sourceOn, setSource };
+  FM.ytradio = { stations, station, radioHot, radioCat, programs, provinces, categories, locateProvince, setGeoCalibratedHandler, resolveStream, refreshLive, refreshBack, mergeH5Lines, liveTrack, backTrack, recent, pushRecent, removeRecent, clearRecent, follows, isFollowed, toggleFollow, sourceOn, setSource };
   FM.hlsLive = hlsLive;
 })();

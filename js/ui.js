@@ -15846,8 +15846,16 @@
      启动和切换资源库两条路都走它：切库时 P.stop() 会清空当前曲目，
      以前切回来就再也不恢复，底栏一直是空的，看着像播放器丢了。
      幂等：已有当前曲目（用户正在听 / 刚点了播放）就不覆盖。 */
-  function restorePlayerBar() {
+  function restorePlayerBar(globalLast) {
     if (P.current) {
+      /* 启动补恢复：服务端快照 / 本地队列先撑起来的本地曲目还没真正挂上媒体，
+         而全局上次播放其实是别的频道（在线音乐 / 有声书 / 广播）→ 换回真正的那条。
+         已挂媒体（用户正在听 / 刚点了播放）的不动 */
+      const cur = P.current;
+      const curLocal = !(cur.radio || cur.music || cur.xmly || cur.yting);
+      if (globalLast && !P.loaded && curLocal && P.hasSavedOther && P.hasSavedOther()) {
+        try { if (P.restoreLast(true)) return true; } catch (e) { console.warn('[ui] 恢复上次播放失败', e); }
+      }
       /* 底栏已经有这一集了（启动时按本机缓存先恢复的那次）：服务端按用户下发的进度
          可能刚到，这里补画一次。只补「还没挂媒体」的情况，正在放的不动，
          免得把实时位置改回去 */
@@ -15856,8 +15864,10 @@
     }
     try {
       /* 不要再手动 paintTrack：restoreLast 会 emit 'track'，界面自己画；
-         多补一次反而把底栏里刚恢复出来的进度（paintTime 0）又抹成 0:00 */
-      if (P.restoreLast()) return true;
+         多补一次反而把底栏里刚恢复出来的进度（paintTime 0）又抹成 0:00。
+         globalLast：启动恢复时优先接着显示上次真正播放的频道（在线音乐 / 有声书 /
+         广播），别拿当前活动库的旧本地曲目顶替；切库时按目标库自己的上次收听恢复 */
+      if (P.restoreLast(!!globalLast)) return true;
     } catch (e) { console.warn('[ui] 恢复上次播放失败', e); }
     return false;
   }
