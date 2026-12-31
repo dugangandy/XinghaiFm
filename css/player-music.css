@@ -1092,3 +1092,124 @@ button.mp-more-row:hover{background:rgba(255,255,255,.05)}
 .mp-more-close-btn:focus-visible{
   outline:2px solid #22d3ee;outline-offset:2px;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   音乐全屏播放器 · 滑动切歌画框（仅 #sheet.is-music）
+   当前页复用真实节点；邻页是只读快照。固定外壳：背景 / 顶栏 / 操作行 /
+   进度条 / 播放控制不动，只有中间 .mp-frame 内的歌曲内容跟手滑动。
+   非音乐播放页（有声书 / 视频等）三层包装 display:contents，原排版不变。
+   ══════════════════════════════════════════════════════════════ */
+#sheet .mp-frame,
+#sheet .mp-pager,
+#sheet .mp-song{display:contents}
+
+#sheet.is-music .sheet-inner > .mp-frame{
+  display:block;
+  position:relative;
+  flex:1 1 auto;
+  min-height:0;
+  width:100%;
+  max-width:var(--mp-w);
+  overflow:hidden;
+  touch-action:none;
+  overscroll-behavior:contain;
+  -webkit-user-select:none;
+  user-select:none;
+}
+#sheet.is-music .sheet-inner > .mp-frame .mp-pager{
+  display:block;
+  position:absolute;
+  inset:0;
+  touch-action:none;
+  will-change:transform;
+}
+#sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song{
+  display:flex;
+  position:absolute;
+  inset:0;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:0;
+  overflow:hidden;
+  background:none;
+  backface-visibility:hidden;
+}
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="cur"]{z-index:2}
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"],
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]{pointer-events:none}
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"]{transform:translateY(-100%)}
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]{transform:translateY(100%)}
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"]::after,
+#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]::after{
+  content:"";position:absolute;inset:0;z-index:9;pointer-events:none;background:rgba(4,5,8,.26);
+}
+#sheet.is-music .mp-song > *{
+  flex:none;
+  width:100%;
+  max-width:var(--mp-w);
+}
+/* 画框内不再让 sheet-inner 滚动：内容超出时由封面按画框高度收缩 */
+#sheet.is-music:not(.mp-lrc-open) .sheet-inner{overflow:hidden}
+/* 画框页内容版式：封面按剩余高度收缩，封面+信息作为一组居中（同发现页） */
+#sheet.is-music .mp-song .sheet-stage{
+  margin:0 auto;
+  width:100%;
+  max-width:min(var(--mp-w),max(120px,calc(var(--mp-frame-h,100vh) - 190px)));
+}
+#sheet.is-music .mp-song .sheet-cover{width:100%}
+#sheet.is-music .mp-song .sheet-meta{margin-top:24px;padding-top:0}
+#sheet.is-music .mp-song .mp-credit,
+#sheet.is-music .mp-song .mp-lyric{margin-top:14px}
+/* 邻页快照：封面图不可拖，歌词预览不可点（只读） */
+#sheet.is-music .mp-song[data-mp-slot="prev"] .cover-img,
+#sheet.is-music .mp-song[data-mp-slot="next"] .cover-img{pointer-events:none;-webkit-user-drag:none}
+/* 未知下一首（随机 / 心动队尾等续批）占位页 */
+#sheet.is-music .mp-song.is-wait{
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  color:rgba(246,244,247,.78);
+  font-size:13px;
+}
+#sheet.is-music .mp-song.is-wait .mp-wait-spin{
+  width:28px;height:28px;border-radius:50%;
+  border:2.5px solid rgba(255,255,255,.22);
+  border-top-color:#22d3ee;
+  animation:dvspin .8s linear infinite;
+}
+#sheet.is-music .mp-song.is-wait > *{width:auto;max-width:none}
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:860px){
+  #sheet.is-music .mp-song .sheet-meta{margin-top:18px}
+  #sheet.is-music .mp-song .mp-credit,
+  #sheet.is-music .mp-song .mp-lyric{margin-top:10px}
+}
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:700px){
+  #sheet.is-music .mp-song .sheet-meta{margin-top:12px}
+  #sheet.is-music .mp-song .sheet-stage{
+    max-width:min(var(--mp-w),max(110px,calc(var(--mp-frame-h,100vh) - 160px)));
+  }
+}
+/* 手机横屏紧凑两栏布局：保持原有静态排版，不启用画框滑动（JS 同步禁用） */
+@media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
+  #sheet.is-music .sheet-inner > .mp-frame,
+  #sheet.is-music .sheet-inner > .mp-frame .mp-pager,
+  #sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song[data-mp-slot="cur"]{display:contents}
+  #sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song:not([data-mp-slot="cur"]){display:none !important}
+  #sheet.is-music .mp-song > *{
+    width:100%;
+    max-width:none;
+    min-width:0;
+  }
+  #sheet.is-music .mp-song > .sheet-stage{
+    grid-area:stage;
+    align-self:center;
+    justify-self:center;
+    width:100%;
+    max-width:min(100%,54vh);
+    margin:4px 0 0;
+  }
+}
+/*
+  注意：画框只在音乐播放页（#sheet.is-music）生效，发现页 .dv-root / 有声书 / 视频不受影响。
+*/

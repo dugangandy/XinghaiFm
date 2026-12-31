@@ -424,6 +424,11 @@
       <button class="icon-btn" id="btnSheetQueue" title="播放队列"><svg class="i"><use href="#i-list"/></svg></button>
     </header>
 
+    <!-- 音乐播放页：内容画框。当前页复用真实节点，邻页快照由 js/ui.js 动态插入；
+         非音乐模式三层都 display:contents，不改变原有排版 -->
+    <div class="mp-frame" id="mpFrame">
+      <div class="mp-pager" id="mpPager">
+        <div class="mp-song" data-mp-slot="cur">
     <div class="sheet-stage">
       <div class="sheet-cover" id="sheetCover" data-char="声">
         <span class="sc-char"></span>
@@ -497,6 +502,9 @@
       <span class="mp-lrc-cur" id="mpLyricCur">暂无歌词</span>
       <span class="mp-lrc-next" id="mpLyricNext"></span>
     </button>
+        </div>
+      </div>
+    </div>
 
     <!-- 移动端操作行：下载 / 倍速 / 播放模式 / 收藏 / 更多（桌面端仍用下面的 .sheet-extra） -->
     <div class="sheet-actions sm-only">
@@ -744,6 +752,7 @@
 <script src="js/stats.js?v=0"></script>
 <script src="js/channel-nav.js?v=0"></script>
 <script src="js/discover-player.js?v=0"></script>
+<script src="js/song-swipe.js?v=0"></script>
 <script src="js/audiobook-view.js?v=0"></script>
 <script src="js/android.js?v=0"></script>
 <script src="js/ui.js?v=0"></script>

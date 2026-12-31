@@ -1462,19 +1462,34 @@
     load(queue[n], { autoplay: true, seek: 0, index: n, emitQueue: true });
   }
 
-  function prev() {
-    if (!queue.length) return;
+  function stepPrev(force) {
+    if (!queue.length) return false;
     const isRadio = !!(cur && cur.radio);
     /* 电台回听按「上一档节目」切，而不是回到本条开头；第一档就停住 */
-    if (!isRadio && media.currentTime > 5 && media.src) { seek(0); return; }
+    if (!force && !isRadio && media.currentTime > 5 && media.src) { seek(0); return false; }
     queueRestored = false;
     saveProgress(true);
     let n = index - 1;
     if (n < 0) {
-      if (isRadio) { ev.emit('end', cur); return; }
+      if (isRadio) { ev.emit('end', cur); return false; }
       n = loop === 'all' ? queue.length - 1 : 0;
     }
     load(queue[n], { autoplay: true, seek: 0, index: n, emitQueue: true });
+    return true;
+  }
+
+  function prev() {
+    stepPrev(false);
+  }
+
+  /* 手势/翻页语义的上一首：播放超过 5 秒也不回本条开头，直接切上一首；
+     第一条只有列表循环才绕到末项，否则返回 false 不动。 */
+  function prevTrack() {
+    if (!cur || cur.radio) return false;
+    if (!queue.length || index < 0 || index >= queue.length) return false;
+    if (queue.length <= 1) return false;
+    if (index === 0 && loop !== 'all') return false;
+    return stepPrev(true);
   }
 
   /* ── 倍速 ── */
@@ -1883,7 +1898,7 @@
   FM.player = {
     on: ev.on,
     play, pause, toggle, openNative, stop, seek, seekRatio, jumpBy,
-    next, prev, setQueue, replaceQueue, playAlbum, playTrack, addToQueue, playNext,
+    next, prev, prevTrack, setQueue, replaceQueue, playAlbum, playTrack, addToQueue, playNext,
     setHeartTail, clearHeartTail,
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,

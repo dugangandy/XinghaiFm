@@ -587,3 +587,62 @@ test('有声书直链重取后仍失败：给出中文提示并停播', async ()
   assert.equal(errEv.message, '有声书加载失败，可能直链已过期，请稍后重试');
   assert.equal(P.playing, false);
 });
+
+test('prevTrack：播放超过 5 秒仍直接切上一首，不回本条开头', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.setQueue([tracks.A, tracks.B, tracks.C], 1, { autoplay: true });
+  await tick(40);
+  env.audioEl.currentTime = 30;
+  const ok = P.prevTrack();
+  assert.equal(ok, true);
+  await tick(40);
+  assert.equal(P.current.id, 'A', '直接切到上一首');
+  assert.equal(P.index, 0);
+  assert.equal(env.audioEl.src, '/src/a.mp3');
+});
+
+test('prevTrack：第一条且非列表循环 / 单曲队列返回 false，不重载', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.applyPrefs({ loop: 'one' });
+  P.setQueue([tracks.A, tracks.B], 0, { autoplay: true });
+  await tick(40);
+  env.resetEvents();
+  assert.equal(P.prevTrack(), false);
+  await tick(20);
+  assert.equal(P.current.id, 'A');
+  assert.ok(!env.events.some(e => e.name === 'queue'), '不能偷偷重载当前曲');
+
+  P.applyPrefs({ loop: 'all' });
+  P.setQueue([tracks.A], 0, { autoplay: true });
+  await tick(40);
+  assert.equal(P.prevTrack(), false, '单曲队列不重载');
+});
+
+test('prevTrack：列表循环第一条绕到末项', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.setQueue([tracks.A, tracks.B, tracks.C], 0, { autoplay: true });
+  await tick(40);
+  env.audioEl.currentTime = 30;
+  assert.equal(P.prevTrack(), true);
+  await tick(40);
+  assert.equal(P.current.id, 'C');
+  assert.equal(P.index, 2);
+});
+
+test('prev() 原语义不变：播放超过 5 秒先回到本条开头', async () => {
+  const env = makeEnv();
+  const { P, tracks } = env;
+  P.setQueue([tracks.A, tracks.B], 1, { autoplay: true });
+  await tick(40);
+  env.audioEl.currentTime = 30;
+  env.resetEvents();
+  P.prev();
+  await tick(20);
+  assert.equal(P.current.id, 'B', '仍停在当前曲');
+  assert.equal(P.index, 1);
+  assert.ok(!env.events.some(e => e.name === 'track'));
+  assert.ok(env.audioEl.currentTime < 5, '回到开头');
+});

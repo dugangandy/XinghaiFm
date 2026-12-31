@@ -98,6 +98,7 @@
       shAlbumCard: $('shAlbumCard'), shAlbumCover: $('shAlbumCover'),
       shAlbumTitle: $('shAlbumTitle'), shAlbumSub: $('shAlbumSub'), shAlbumFav: $('shAlbumFav'),
       /* 音乐播放页专属（在线 / 本地）：标签 / 歌词 / 操作行 / 面板 */
+      mpFrame: $('mpFrame'), mpPager: $('mpPager'),
       mpSearchBtn: $('mpSearchBtn'), mpTags: $('mpTags'), mpCredit: $('mpCredit'),
       mpLyric: $('mpLyric'), mpLyricCur: $('mpLyricCur'), mpLyricNext: $('mpLyricNext'),
       mpActions: $('mpActions'), mpLike: $('mpLike'), mpDownload: $('mpDownload'), mpMore: $('mpMore'),
@@ -11130,6 +11131,8 @@
   }
   /* 底栏 / 播放页的上一集·下一集：电台按节目队列切档，有声书保持原逻辑 */
   function stepPrevNext(dir) {
+    /* 滑动切歌正在提交（滑动动画 / 等新曲取源）：忽略外部上一首·下一首，避免一次滑动跨过两首 */
+    if (mpSwipeSwitching) return;
     const t = P.current;
     if (t && t.radio && RP) { RP.step(dir); return; }
     if (dir < 0) P.prev(); else P.next();
@@ -16608,6 +16611,7 @@
     if (!t || !mpIsMusicTrack(t)) return;
     const from = document.activeElement;
     if (refs.sheet && refs.sheet.classList.contains('mp-open')) mpSetPanelOpen(false);
+    mpSwipeReset(false);
     mpLrcOpen = true;
     if (refs.sheet) refs.sheet.classList.add('mp-lrc-open');
     if (refs.mpLrcPlay) refs.mpLrcPlay.innerHTML = icon(P.playing ? 'pause' : 'play');
@@ -16629,6 +16633,7 @@
     if (!mpLrcOpen && !(refs.sheet && refs.sheet.classList.contains('mp-lrc-open'))) return;
     mpLrcOpen = false;
     if (refs.sheet) refs.sheet.classList.remove('mp-lrc-open');
+    mpSyncFrameH();
     /* 焦点原本在歌词页里：收起后还给封面/歌词预览，避免停在已隐藏的节点上 */
     if (refs.mpLrcView && refs.mpLrcView.contains(document.activeElement)) {
       const back = (refs.mpLyric && !refs.mpLyric.hidden) ? refs.mpLyric : refs.sheetCover;
@@ -16762,6 +16767,466 @@
     if (refs.sheet && refs.sheet.classList.contains('is-music')) mpRenderPanel();
   }
 
+  /* ── 音乐全屏播放器 · 上下滑动切歌（固定外壳 + 画框邻页预览）────────────
+     当前页 .mp-song[data-mp-slot="cur"] 仍是 index.html 里的真实节点；
+     上一首 / 下一首只渲染只读快照进同一画框。阈值与阻尼复用发现页
+     FM.discoverPlayer，队列/循环/心动队尾判断在 js/song-swipe.js。 */
+  const MP_SWIPE_MS = 240;
+  const MP_SWIPE_WAIT_MS = 10000;
+  let mpSwipeDrag = null;
+  let mpSwipeSwitching = false;
+  let mpSwipeDir = 0;
+  let mpSwipeSlid = false;
+  let mpSwipeAt = 0;
+  let mpSwipeWaitTimer = 0;
+  let mpSwipeSlideTimer = 0;
+  let mpSwipeSnapTimer = 0;
+  let mpSwipeGhostDirty = false;
+  let mpSwipeLrcDirty = false;
+  /* 拖拽松手后浏览器可能还会补发一次 click（桌面鼠标必发），
+     不拦掉会被「点击封面/信息区进歌词页」的委托当成轻点，切完歌顺手弹出歌词页 */
+  let mpSwipeClickBlock = false;
+  let mpSwipeClickTimer = 0;
+  const mpGhostLrc = new Map();
+  function mpClearClickBlock() {
+    mpSwipeClickBlock = false;
+    if (mpSwipeClickTimer) { clearTimeout(mpSwipeClickTimer); mpSwipeClickTimer = 0; }
+  }
+  function mpBlockNextClick() {
+    mpClearClickBlock();
+    mpSwipeClickBlock = true;
+    mpSwipeClickTimer = setTimeout(function () {
+      mpSwipeClickTimer = 0;
+      mpSwipeClickBlock = false;
+    }, 450);
+  }
+
+  function mpSwipeLayoutOff() {
+    try {
+      return window.matchMedia('(max-height:560px) and (max-width:979.98px) and (orientation:landscape)').matches;
+    } catch (e) { return false; }
+  }
+  function mpSwipeReady() {
+    const s = refs.sheet;
+    if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) return false;
+    if (s.classList.contains('mp-open') || s.classList.contains('queue-open') ||
+      s.classList.contains('queue-solo') || s.classList.contains('mp-lrc-open')) return false;
+    if (mpSwipeLayoutOff()) return false;
+    return !!(P.current && mpIsMusicTrack(P.current) && refs.mpPager);
+  }
+  function mpSyncFrameH() {
+    const frame = refs.mpFrame;
+    const s = refs.sheet;
+    if (!frame || !s || !s.classList.contains('is-music') || s.classList.contains('mp-lrc-open')) return;
+    const h = frame.clientHeight;
+    if (h > 0) s.style.setProperty('--mp-frame-h', h + 'px');
+  }
+  function mpSwipePlanFor() {
+    const S = FM.songSwipe;
+    if (!S || !P.current || !mpIsMusicTrack(P.current)) return null;
+    const q = P.queue || [];
+    let idx = P.index;
+    if (!(q[idx] && q[idx].id === P.current.id)) {
+      idx = -1;
+      for (let i = 0; i < q.length; i++) if (q[i] && q[i].id === P.current.id) { idx = i; break; }
+    }
+    return S.plan({
+      queue: q, index: idx, loop: P.loop,
+      heartSession: !!P.heartSession, isMusic: mpIsMusicTrack
+    });
+  }
+  function mpClearSwipeTimers() {
+    if (mpSwipeWaitTimer) { clearTimeout(mpSwipeWaitTimer); mpSwipeWaitTimer = 0; }
+    if (mpSwipeSlideTimer) { clearTimeout(mpSwipeSlideTimer); mpSwipeSlideTimer = 0; }
+    if (mpSwipeSnapTimer) { clearTimeout(mpSwipeSnapTimer); mpSwipeSnapTimer = 0; }
+  }
+  function mpSwipeSnap(ms) {
+    const pager = refs.mpPager;
+    if (!pager) return;
+    pager.style.transition = 'transform ' + (ms || 220) + 'ms cubic-bezier(.22,.9,.24,1)';
+    pager.style.transform = 'translateY(0px)';
+  }
+  function mpSwipeReset(removeGhosts) {
+    mpClearSwipeTimers();
+    const pager = refs.mpPager;
+    if (mpSwipeDrag && pager) {
+      try { pager.releasePointerCapture && pager.releasePointerCapture(mpSwipeDrag.id); } catch (e) {}
+    }
+    mpSwipeDrag = null;
+    mpSwipeSwitching = false;
+    mpSwipeDir = 0;
+    mpSwipeSlid = false;
+    mpSwipeGhostDirty = false;
+    mpSwipeLrcDirty = false;
+    mpClearClickBlock();
+    if (pager) {
+      pager.style.transition = 'none';
+      pager.style.transform = 'translateY(0px)';
+      if (removeGhosts) {
+        pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
+      }
+    }
+  }
+
+  /* 邻页歌词：给只读快照显示首两句，和真实页的歌词预览保持同一形态 */
+  function mpGhostLrcEntry(t) {
+    if (!t || !t.music || !t.mid) return null;
+    const mid = String(t.mid);
+    let e = mpGhostLrc.get(mid);
+    if (e) return e;
+    e = { state: 'loading', lines: [] };
+    mpGhostLrc.set(mid, e);
+    if (mpGhostLrc.size > 24) {
+      const oldest = mpGhostLrc.keys().next().value;
+      if (oldest !== mid) mpGhostLrc.delete(oldest);
+    }
+    Promise.resolve(FM.online && FM.online.lyric ? FM.online.lyric(mid) : { lines: [] })
+      .then(function (r) {
+        e.lines = (r && Array.isArray(r.lines)) ? r.lines : [];
+        e.state = e.lines.length ? '' : 'empty';
+      })
+      .catch(function () { e.lines = []; e.state = 'empty'; })
+      .then(function () {
+        if (mpSwipeDrag || mpSwipeSwitching) { mpSwipeLrcDirty = true; return; }
+        mpApplyGhostLrc(mid);
+      });
+    return e;
+  }
+  function mpApplyGhostLrc(mid) {
+    const pager = refs.mpPager;
+    const e = mid ? mpGhostLrc.get(mid) : null;
+    if (!pager || !e) return;
+    const lines = e.lines || [];
+    const has = e.state === '' && lines.length > 0;
+    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (page) {
+      if ((page.getAttribute('data-mid') || '') !== mid) return;
+      const lyr = page.querySelector('.mp-lyric');
+      const cred = page.querySelector('.mp-credit');
+      if (lyr) {
+        lyr.hidden = !has;
+        if (has) {
+          const c = lyr.querySelector('.mp-lrc-cur');
+          const n = lyr.querySelector('.mp-lrc-next');
+          if (c) c.textContent = (lines[0] && lines[0][1]) || '';
+          const nt = (lines[1] && lines[1][1]) || '';
+          if (n) { n.textContent = nt; n.hidden = !nt; }
+        }
+      }
+      if (cred) cred.hidden = has || !(cred.textContent || '');
+    });
+  }
+  function mpFlushGhostLrc() {
+    if (!mpSwipeLrcDirty) return;
+    mpSwipeLrcDirty = false;
+    const pager = refs.mpPager;
+    if (!pager) return;
+    const seen = Object.create(null);
+    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])[data-mid]').forEach(function (page) {
+      const mid = page.getAttribute('data-mid') || '';
+      if (!mid || seen[mid]) return;
+      seen[mid] = 1;
+      mpApplyGhostLrc(mid);
+    });
+  }
+  function mpAfterSwipeSettled() {
+    mpFlushGhostLrc();
+    if (mpSwipeGhostDirty && !mpSwipeDrag && !mpSwipeSwitching) {
+      mpSwipeGhostDirty = false;
+      mpRebuildGhosts();
+    }
+  }
+
+  function mpGhostModel(t) {
+    const title = String(t.title || '未知歌曲');
+    let sub = '';
+    let pic = '';
+    /* 渐变色只在真实页会设 --c1/--c2 时才带（paintCover 只在本地专辑有 seed 时设） */
+    let colors = null;
+    let char = '';
+    let credit = '';
+    let mid = '';
+    const tags = [];
+    if (t.music) {
+      mid = t.mid ? String(t.mid) : '';
+      sub = t.sub || '网易云音乐';
+      const rawPic = t.image || t.pic || '';
+      pic = rawPic ? FM.online.picFor(rawPic, '500y500') : '';
+      char = U.initials(title);
+      if (Number(t.fee) === 1) tags.push({ text: 'VIP', cls: ' is-vip' });
+      if (t.trial) tags.push({ text: '试听', cls: ' is-vip' });
+      tags.push({ text: mpQualityInfo().label, cls: '' });
+      credit = t.album ? ('专辑：' + t.album) : '来源：网易云音乐';
+    } else {
+      const a = t.albumId ? (L.album(t.albumId) || null) : null;
+      sub = (a && a.title) || '本地音乐';
+      pic = (a && a.cover) || '';
+      if (a && a.seed != null) colors = U.coverColors(a.seed);
+      char = a ? U.initials(a.title) : U.initials(title);
+      tags.push({ text: '本地', cls: '' });
+      const ext = mpExtLabel(t.ext);
+      if (ext) tags.push({ text: ext, cls: '' });
+      const fresh = L.track(t.id) || t;
+      if (fresh.fav) tags.push({ text: '已收藏', cls: '' });
+      const alb = a && a.title ? a.title : '';
+      credit = alb ? ('专辑：' + alb) : ('文件：' + (t.name || t.rel || t.title || ''));
+    }
+    const tagsHtml = tags.map(function (x) { return '<span class="mp-tag' + x.cls + '">' + esc(x.text) + '</span>'; }).join('');
+    return { title: title, sub: sub, pic: pic, c: colors, char: char, tagsHtml: tagsHtml, credit: credit, mid: mid };
+  }
+  function mpGhostHtml(t, slot) {
+    if (!t) return '';
+    const m = mpGhostModel(t);
+    const e = t.music ? mpGhostLrcEntry(t) : null;
+    const has = !!(e && e.state === '' && e.lines && e.lines.length);
+    const l0 = has && e.lines[0] ? (e.lines[0][1] || '') : '';
+    const l1 = has && e.lines[1] ? (e.lines[1][1] || '') : '';
+    const img = m.pic
+      ? '<img class="cover-img" src="' + esc(m.pic) + '" alt="" referrerpolicy="no-referrer" draggable="false">'
+      : '';
+    const coverCls = 'sheet-cover' + (m.pic ? ' has-photo' : '');
+    const coverStyle = m.c ? ' style="--c1:' + esc(m.c[0]) + ';--c2:' + esc(m.c[1]) + '"' : '';
+    return '<div class="mp-song" data-mp-slot="' + slot + '" data-mid="' + esc(m.mid) + '" inert aria-hidden="true">' +
+      '<div class="sheet-stage">' +
+        '<div class="' + coverCls + '"' + coverStyle + '>' +
+          img + '<span class="sc-char">' + esc(m.char) + '</span><i class="sc-ring"></i>' +
+        '</div>' +
+      '</div>' +
+      '<div class="sheet-meta">' +
+        '<h2 class="mp-title">' + esc(m.title) + '</h2>' +
+        '<p class="mp-sub"><span class="mp-subtext">' + esc(m.sub) + '</span><span class="mp-tags">' + m.tagsHtml + '</span></p>' +
+      '</div>' +
+      '<div class="mp-credit"' + (has ? ' hidden' : '') + '>' + esc(m.credit) + '</div>' +
+      '<div class="mp-lyric"' + (has ? '' : ' hidden') + '>' +
+        '<span class="mp-lrc-cur">' + esc(l0) + '</span>' +
+        '<span class="mp-lrc-next"' + (l1 ? '' : ' hidden') + '>' + esc(l1) + '</span>' +
+      '</div>' +
+    '</div>';
+  }
+  function mpWaitHtml(slot) {
+    return '<div class="mp-song is-wait" data-mp-slot="' + slot + '" inert aria-hidden="true">' +
+      '<span class="mp-wait-spin"></span><span>正在加载下一首…</span></div>';
+  }
+  /* 只在音乐页打开时渲染邻页；离开音乐/收起播放页后清掉，避免被非音乐排版当成内容 */
+  function mpRebuildGhosts() {
+    const pager = refs.mpPager;
+    const s = refs.sheet;
+    if (!pager) return;
+    if (mpSwipeDrag || mpSwipeSwitching) { mpSwipeGhostDirty = true; return; }
+    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
+    if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) return;
+    const cur = pager.querySelector('.mp-song[data-mp-slot="cur"]');
+    const plan = mpSwipePlanFor();
+    if (!cur || !plan || !plan.ok) return;
+    const prevHtml = plan.prev.ok && plan.prev.kind === 'known' ? mpGhostHtml(plan.prev.track, 'prev') : '';
+    let nextHtml = '';
+    if (plan.next.ok) nextHtml = plan.next.kind === 'known' ? mpGhostHtml(plan.next.track, 'next') : (plan.next.kind === 'wait' ? mpWaitHtml('next') : '');
+    if (prevHtml) cur.insertAdjacentHTML('beforebegin', prevHtml);
+    if (nextHtml) cur.insertAdjacentHTML('afterend', nextHtml);
+  }
+
+  function mpSwipeCommit(dir, plan) {
+    if (mpSwipeSwitching) return;
+    const side = dir > 0 ? plan.next : plan.prev;
+    if (!side || !side.ok) return;
+    const pager = refs.mpPager;
+    const frame = refs.mpFrame;
+    if (!pager) return;
+    const H = (frame && frame.clientHeight) || window.innerHeight || 800;
+    const target = pager.querySelector('.mp-song[data-mp-slot="' + (dir > 0 ? 'next' : 'prev') + '"]');
+    mpClearSwipeTimers();
+    mpSwipeSwitching = true;
+    mpSwipeDir = dir;
+    mpSwipeSlid = !!target;
+    mpSwipeAt = performance.now();
+    if (target) {
+      pager.style.transition = 'transform ' + MP_SWIPE_MS + 'ms cubic-bezier(.22,.9,.24,1)';
+      pager.style.transform = 'translateY(' + (dir > 0 ? -H : H) + 'px)';
+    } else {
+      pager.style.transition = 'none';
+      pager.style.transform = 'translateY(0px)';
+    }
+    mpSwipeWaitTimer = setTimeout(function () {
+      mpSwipeWaitTimer = 0;
+      mpSwipeFail();
+    }, MP_SWIPE_WAIT_MS);
+    if (dir > 0) {
+      P.next();
+    } else {
+      const ok = (typeof P.prevTrack === 'function') ? P.prevTrack() : false;
+      if (!ok) mpSwipeFail();
+    }
+  }
+  function mpSwipeFail() {
+    if (!mpSwipeSwitching) return;
+    mpClearSwipeTimers();
+    mpSwipeSwitching = false;
+    mpSwipeDir = 0;
+    mpSwipeSlid = false;
+    mpSwipeSnap(220);
+    mpSwipeSnapTimer = setTimeout(function () {
+      mpSwipeSnapTimer = 0;
+      mpAfterSwipeSettled();
+    }, 240);
+  }
+  function mpSwipeFinishTrack() {
+    const wait = mpSwipeSlid ? Math.max(0, MP_SWIPE_MS - (performance.now() - (mpSwipeAt || 0))) : 0;
+    if (mpSwipeWaitTimer) { clearTimeout(mpSwipeWaitTimer); mpSwipeWaitTimer = 0; }
+    if (mpSwipeSlideTimer) { clearTimeout(mpSwipeSlideTimer); mpSwipeSlideTimer = 0; }
+    const done = function () {
+      mpSwipeSlideTimer = 0;
+      mpSwipeSwitching = false;
+      mpSwipeDir = 0;
+      mpSwipeSlid = false;
+      const pager = refs.mpPager;
+      if (pager) {
+        pager.style.transition = 'none';
+        pager.style.transform = 'translateY(0px)';
+      }
+      mpSyncFrameH();
+      mpSwipeGhostDirty = false;
+      mpRebuildGhosts();
+      mpAfterSwipeSettled();
+    };
+    if (wait > 0) mpSwipeSlideTimer = setTimeout(done, wait);
+    else done();
+  }
+  function mpSwipeOnTrack() {
+    const s = refs.sheet;
+    if (mpSwipeSwitching) {
+      if (!s || !s.classList.contains('is-music') || !P.current || !mpIsMusicTrack(P.current)) {
+        mpSwipeReset(true);
+        return;
+      }
+      mpSwipeFinishTrack();
+      return;
+    }
+    if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) {
+      mpSwipeReset(true);
+      return;
+    }
+    if (mpSwipeDrag) {
+      const pager = refs.mpPager;
+      if (pager) { try { pager.releasePointerCapture && pager.releasePointerCapture(mpSwipeDrag.id); } catch (e) {} }
+      mpSwipeDrag = null;
+      mpSwipeSnap(180);
+      mpSwipeGhostDirty = true;
+    }
+    mpSyncFrameH();
+    mpRebuildGhosts();
+    mpAfterSwipeSettled();
+  }
+  function mpSwipeOnQueue() {
+    if (mpSwipeSwitching || mpSwipeDrag) { mpSwipeGhostDirty = true; return; }
+    const q = P.queue || [];
+    /* 切歌提交时 queue 先于 track 派发（此时下标已是新曲、当前曲还是旧的）：等 track 再重建 */
+    if (P.current && q[P.index] && q[P.index].id !== P.current.id) return;
+    mpRebuildGhosts();
+  }
+  function mpSwipeOnPointerEnd(e) {
+    const st = mpSwipeDrag;
+    if (!st) return;
+    if (e && e.pointerId !== st.id) return;
+    mpSwipeDrag = null;
+    if (st.lock !== 1) { mpAfterSwipeSettled(); return; }
+    mpBlockNextClick();
+    const plan = mpSwipePlanFor() || st.plan;
+    const dy = st.dy || 0;
+    const dt = Math.max(1, performance.now() - st.t);
+    const frame = refs.mpFrame;
+    const H = (frame && frame.clientHeight) || window.innerHeight || 800;
+    const S = FM.songSwipe;
+    const dec = S ? S.decide({ dy: dy, dt: dt, H: H, plan: plan }) : { action: 'none', dir: 0 };
+    if (dec.action === 'snap' || dec.action === 'none') { mpSwipeSnap(220); mpAfterSwipeSettled(); return; }
+    if (dec.action === 'edge') {
+      mpSwipeSnap(220);
+      const side = dec.dir > 0 ? (plan && plan.next) : (plan && plan.prev);
+      if (side && side.kind === 'edge') toast(dec.dir > 0 ? '已经是最后一首' : '已经是第一首');
+      mpAfterSwipeSettled();
+      return;
+    }
+    mpSwipeCommit(dec.dir, plan);
+  }
+  function mpBindSwipe() {
+    const pager = refs.mpPager;
+    if (!pager || pager.__mpSwipeBound) return;
+    pager.__mpSwipeBound = true;
+    pager.addEventListener('dragstart', function (e) { e.preventDefault(); });
+    /* 捕获阶段拦掉拖拽收尾的 click：不能再冒泡到封面 / 播放页的轻点委托 */
+    pager.addEventListener('click', function (e) {
+      if (!mpSwipeClickBlock) return;
+      mpClearClickBlock();
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+    pager.addEventListener('pointerdown', function (e) {
+      if (!mpSwipeReady()) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (mpSwipeDrag || mpSwipeSwitching) return;
+      mpClearClickBlock();
+      const plan = mpSwipePlanFor();
+      if (!plan || !plan.ok) return;
+      /* 不在这里捕获指针：轻点封面 / 歌词仍要能触发 click，方向锁确认纵向后再捕获 */
+      mpSwipeDrag = { y: e.clientY, x: e.clientX, t: performance.now(), dy: 0, lock: 0, id: e.pointerId, plan: plan };
+    });
+    pager.addEventListener('pointermove', function (e) {
+      const st = mpSwipeDrag;
+      if (!st || e.pointerId !== st.id) return;
+      if (!mpSwipeReady()) {
+        mpSwipeDrag = null;
+        mpSwipeSnap(160);
+        mpAfterSwipeSettled();
+        return;
+      }
+      const dy = e.clientY - st.y;
+      const dx = e.clientX - st.x;
+      if (st.lock === 0) {
+        if (Math.abs(dy) > Math.abs(dx) * 1.15 && Math.abs(dy) > 6) {
+          st.lock = 1;
+          pager.style.transition = 'none';
+          try { pager.setPointerCapture && pager.setPointerCapture(st.id); } catch (err) {}
+        } else if (Math.abs(dx) > 10) {
+          st.lock = -1;
+        }
+      }
+      if (st.lock !== 1) return;
+      st.dy = dy;
+      const S = FM.songSwipe;
+      const offset = S ? S.rubber({ dy: dy, plan: st.plan }) : dy;
+      pager.style.transform = 'translateY(' + offset + 'px)';
+    });
+    pager.addEventListener('pointerup', mpSwipeOnPointerEnd);
+    pager.addEventListener('pointercancel', function (e) {
+      const st = mpSwipeDrag;
+      if (!st || e.pointerId !== st.id) return;
+      mpSwipeDrag = null;
+      if (st.lock === 1) mpSwipeSnap(220);
+      mpAfterSwipeSettled();
+    });
+    pager.addEventListener('lostpointercapture', function () {
+      if (mpSwipeDrag && mpSwipeDrag.lock === 1) {
+        mpSwipeDrag = null;
+        mpSwipeSnap(220);
+        mpAfterSwipeSettled();
+      }
+    });
+  }
+  function mpBindSwipeEvents() {
+    P.on('track', function () { mpSwipeOnTrack(); });
+    P.on('queue', function () { mpSwipeOnQueue(); });
+    P.on('loop', function () { if (mpSwipeSwitching || mpSwipeDrag) { mpSwipeGhostDirty = true; return; } mpRebuildGhosts(); });
+    P.on('error', function (e) {
+      if (e && e.code === 'aborted') return;
+      if (mpSwipeSwitching) mpSwipeFail();
+    });
+    P.on('end', function () { if (mpSwipeSwitching) mpSwipeFail(); });
+    window.addEventListener('resize', U.debounce(function () {
+      const s = refs.sheet;
+      if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) return;
+      mpSwipeReset(false);
+      mpSyncFrameH();
+    }, 120));
+  }
+
   /* ── 面板 ── */
   function mpSetPanelOpen(open) {
     /* 面板只挂在音乐播放页里：播放页没开着就不算打开（底栏/快捷键都可能先触发面板） */
@@ -16769,7 +17234,7 @@
     mpPanelOpen = !!open && mpOverlayLayout() && sheetOpen;
     if (mpPanelOpen) mpCloseLyrics();
     if (refs.sheet) refs.sheet.classList.toggle('mp-open', mpPanelOpen);
-    if (mpPanelOpen) mpRenderPanel();
+    if (mpPanelOpen) { mpSwipeReset(false); mpRenderPanel(); }
   }
   function mpOpenSearch() {
     if (mpOverlayLayout() && refs.sheet && refs.sheet.classList.contains('open')) mpCloseLyrics();
@@ -16781,6 +17246,7 @@
     if (mpOverlayLayout() && refs.sheet && refs.sheet.classList.contains('open')) {
       mpPanelOpen = true;
       refs.sheet.classList.add('mp-open');
+      mpSwipeReset(false);
     }
     mpRenderPanel();
     setTimeout(function () {
@@ -17127,6 +17593,7 @@
       mpPaintTags(t);
       mpRenderPanelIfMusic();
     }
+    if (!mpSwipeDrag && !mpSwipeSwitching) mpRebuildGhosts();
   }
   function mpClearQueueConfirm() {
     const n = (P.queue || []).length;
@@ -17223,6 +17690,10 @@
   function mpAfterOpen() {
     if (!refs.sheet || !refs.sheet.classList.contains('is-music')) return;
     mpRenderPanel();
+    mpBindSwipe();
+    mpSwipeReset(false);
+    mpSyncFrameH();
+    mpRebuildGhosts();
   }
   function mpResetFilters() {
     mpQ = '';
@@ -17395,6 +17866,8 @@
         if (refs.mpSearchInput) { try { refs.mpSearchInput.focus(); } catch (e) {} }
       });
     }
+    mpBindSwipe();
+    mpBindSwipeEvents();
   }
 
   function bindPlayer() {
@@ -18083,6 +18556,7 @@
     refs.sheet.classList.remove('open');
     refs.sheet.classList.remove('mp-open');
     refs.sheet.classList.remove('mp-lrc-open');
+    mpSwipeReset(true);
     if (dvOverlayKind) dvEndSheetOverlay();
     dvDrag = null;
     xpCloseTitlePop();
@@ -18104,7 +18578,7 @@
     refs.queuePanel.hidden = !queueOpen;
     refs.queuePanel.classList.toggle('open', queueOpen);
     refs.sheet.classList.toggle('queue-open', queueOpen);
-    if (queueOpen) renderQueue();
+    if (queueOpen) { mpSwipeReset(false); renderQueue(); }
     /* 面板收起后别再留一层空的播放页：只有「只托队列」那种才需要连容器一起收 */
     else if (refs.sheet.classList.contains('queue-solo')) closeSheet();
   }
