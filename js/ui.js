@@ -98,7 +98,7 @@
       shAlbumCard: $('shAlbumCard'), shAlbumCover: $('shAlbumCover'),
       shAlbumTitle: $('shAlbumTitle'), shAlbumSub: $('shAlbumSub'), shAlbumFav: $('shAlbumFav'),
       /* 音乐播放页专属（在线 / 本地）：标签 / 歌词 / 操作行 / 面板 */
-      mpFrame: $('mpFrame'), mpPager: $('mpPager'),
+      mpFrame: $('mpFrame'), mpPager: $('mpPager'), mpArt: $('mpArt'),
       mpSearchBtn: $('mpSearchBtn'), mpTags: $('mpTags'), mpCredit: $('mpCredit'),
       mpLyric: $('mpLyric'), mpLyricCur: $('mpLyricCur'), mpLyricNext: $('mpLyricNext'),
       mpActions: $('mpActions'), mpLike: $('mpLike'), mpDownload: $('mpDownload'), mpMore: $('mpMore'),
@@ -16142,11 +16142,23 @@
       for (let i = 0; i < s.length; i++) seed = (seed * 31 + s.charCodeAt(i)) % 360;
     }
     const c = U.coverColors(seed);
-    el.style.backgroundImage = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
-    const img = refs.sheetArtImg;
-    if (!img) return;
+    const bgGrad = 'linear-gradient(160deg,' + c[0] + ',' + c[1] + ')';
+    el.style.backgroundImage = bgGrad;
     /* 与播放页封面同尺寸，浏览器 / 安卓 Covers 缓存可直接复用同一份图 */
     const cover = (album && album.cover) || (direct ? (track.music ? FM.online.picFor(track.image || '', '500y500') : track.image) : '') || '';
+    /* 音乐播放页整页滑动：当前页自带模糊背景（邻页在快照里内联）；根节点 #sheetArt 继续做歌词页 / 兜底背景 */
+    const art = refs.mpArt;
+    if (art) {
+      if (track && mpIsMusicTrack(track)) {
+        art.style.backgroundImage = cover
+          ? 'url("' + String(cover).replace(/["\\\n\r]/g, '') + '"), ' + bgGrad
+          : bgGrad;
+      } else {
+        art.style.backgroundImage = '';
+      }
+    }
+    const img = refs.sheetArtImg;
+    if (!img) return;
     if (cover) {
       img.onerror = function () { img.style.display = 'none'; };
       if (img.getAttribute('src') !== cover) img.src = cover;
@@ -17242,11 +17254,12 @@
     if (refs.sheet && refs.sheet.classList.contains('is-music')) mpRenderPanel();
   }
 
-  /* ── 音乐全屏播放器 · 上下滑动切歌（固定外壳 + 画框邻页预览）────────────
-     当前页 .mp-song[data-mp-slot="cur"] 仍是 index.html 里的真实节点；
-     上一首 / 下一首只渲染只读快照进同一画框。阈值与阻尼复用发现页
+  /* ── 音乐全屏播放器 · 上下滑动切歌（整页滑动 + 固定控件浮层，复刻发现页播放器）────
+     一页 = 整屏（模糊背景 + 封面 + 信息 + 收藏行 + 进度行），随 .mp-pager 整页滑动；
+     顶栏按钮与底部播放控制是固定浮层。当前页 .mp-slide[data-mp-slot="cur"] 仍是
+     index.html 里的真实节点；上一首 / 下一首只渲染只读快照。阈值与阻尼复用发现页
      FM.discoverPlayer，队列/循环/心动队尾判断在 js/song-swipe.js。 */
-  const MP_SWIPE_MS = 240;
+  const MP_SWIPE_MS = 300;
   const MP_SWIPE_WAIT_MS = 10000;
   let mpSwipeDrag = null;
   let mpSwipeSwitching = false;
@@ -17256,6 +17269,8 @@
   let mpSwipeWaitTimer = 0;
   let mpSwipeSlideTimer = 0;
   let mpSwipeSnapTimer = 0;
+  let mpSwipeStuckTimer = 0;
+  let mpWinBound = false;
   let mpSwipeGhostDirty = false;
   let mpSwipeLrcDirty = false;
   /* 拖拽松手后浏览器可能还会补发一次 click（桌面鼠标必发），
@@ -17276,25 +17291,27 @@
     }, 450);
   }
 
-  function mpSwipeLayoutOff() {
-    try {
-      return window.matchMedia('(max-height:560px) and (max-width:979.98px) and (orientation:landscape)').matches;
-    } catch (e) { return false; }
-  }
   function mpSwipeReady() {
     const s = refs.sheet;
     if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) return false;
     if (s.classList.contains('mp-open') || s.classList.contains('queue-open') ||
       s.classList.contains('queue-solo') || s.classList.contains('mp-lrc-open')) return false;
-    if (mpSwipeLayoutOff()) return false;
     return !!(P.current && mpIsMusicTrack(P.current) && refs.mpPager);
   }
+  /* 固定浮层（顶部按钮 / 底部播放控制）叠在整页之上：把二者高度写进 CSS 变量，
+     页面内容只在二者之间的可视区排版；--mp-page-h 用于封面按剩余高度收缩 */
   function mpSyncFrameH() {
-    const frame = refs.mpFrame;
     const s = refs.sheet;
-    if (!frame || !s || !s.classList.contains('is-music') || s.classList.contains('mp-lrc-open')) return;
-    const h = frame.clientHeight;
-    if (h > 0) s.style.setProperty('--mp-frame-h', h + 'px');
+    if (!s || !s.classList.contains('is-music')) return;
+    const top = s.querySelector('.sheet-top');
+    const bot = s.querySelector('.mp-bot-fixed');
+    const th = top ? (top.offsetHeight || 0) : 0;
+    const bh = bot ? (bot.offsetHeight || 0) : 0;
+    s.style.setProperty('--mp-top-h', th + 'px');
+    s.style.setProperty('--mp-bot-h', bh + 'px');
+    const inner = s.querySelector('.sheet-inner');
+    const total = inner ? (inner.clientHeight || 0) : ((refs.mpFrame && refs.mpFrame.clientHeight) || 0);
+    if (total > 0) s.style.setProperty('--mp-page-h', Math.max(0, total - th - bh) + 'px');
   }
   function mpSwipePlanFor() {
     const S = FM.songSwipe;
@@ -17314,6 +17331,21 @@
     if (mpSwipeWaitTimer) { clearTimeout(mpSwipeWaitTimer); mpSwipeWaitTimer = 0; }
     if (mpSwipeSlideTimer) { clearTimeout(mpSwipeSlideTimer); mpSwipeSlideTimer = 0; }
     if (mpSwipeSnapTimer) { clearTimeout(mpSwipeSnapTimer); mpSwipeSnapTimer = 0; }
+    if (mpSwipeStuckTimer) { clearTimeout(mpSwipeStuckTimer); mpSwipeStuckTimer = 0; }
+  }
+  function mpClearStuck() {
+    if (mpSwipeStuckTimer) { clearTimeout(mpSwipeStuckTimer); mpSwipeStuckTimer = 0; }
+  }
+  /* 指针丢失兜底：系统手势 / 切窗口 / 来电等导致 pointerup 收不到时，别让拖拽态卡住后续滑动 */
+  function mpSwipeAbortDrag() {
+    mpClearStuck();
+    const st = mpSwipeDrag;
+    if (!st) return;
+    mpSwipeDrag = null;
+    if (st.lock === 1) {
+      mpSwipeSnap(220);
+      mpAfterSwipeSettled();
+    }
   }
   function mpSwipeSnap(ms) {
     const pager = refs.mpPager;
@@ -17338,7 +17370,7 @@
       pager.style.transition = 'none';
       pager.style.transform = 'translateY(0px)';
       if (removeGhosts) {
-        pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
+        pager.querySelectorAll('.mp-slide:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
       }
     }
   }
@@ -17373,7 +17405,7 @@
     if (!pager || !e) return;
     const lines = e.lines || [];
     const has = e.state === '' && lines.length > 0;
-    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (page) {
+    pager.querySelectorAll('.mp-slide:not([data-mp-slot="cur"])').forEach(function (page) {
       if ((page.getAttribute('data-mid') || '') !== mid) return;
       const lyr = page.querySelector('.mp-lyric');
       const cred = page.querySelector('.mp-credit');
@@ -17396,7 +17428,7 @@
     const pager = refs.mpPager;
     if (!pager) return;
     const seen = Object.create(null);
-    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])[data-mid]').forEach(function (page) {
+    pager.querySelectorAll('.mp-slide:not([data-mp-slot="cur"])[data-mid]').forEach(function (page) {
       const mid = page.getAttribute('data-mid') || '';
       if (!mid || seen[mid]) return;
       seen[mid] = 1;
@@ -17415,38 +17447,51 @@
     const title = String(t.title || '未知歌曲');
     let sub = '';
     let pic = '';
-    /* 渐变色只在真实页会设 --c1/--c2 时才带（paintCover 只在本地专辑有 seed 时设） */
+    /* 封面渐变色只在真实页会设 --c1/--c2 时才带（paintCover 只在本地专辑有 seed 时设） */
     let colors = null;
+    /* 整页背景渐变色：与 paintSheetArt 一致（在线按歌名散列，本地用专辑 seed） */
+    let artSeed = 0;
     let char = '';
     let credit = '';
     let mid = '';
+    let liked = false;
+    const isLocal = !t.music;
     const tags = [];
     if (t.music) {
       mid = t.mid ? String(t.mid) : '';
       sub = t.sub || '网易云音乐';
       const rawPic = t.image || t.pic || '';
       pic = rawPic ? FM.online.picFor(rawPic, '500y500') : '';
+      artSeed = onlineSeed(title);
       char = U.initials(title);
       if (Number(t.fee) === 1) tags.push({ text: 'VIP', cls: ' is-vip' });
       if (t.trial) tags.push({ text: '试听', cls: ' is-vip' });
       tags.push({ text: mpQualityInfo().label, cls: '' });
       credit = t.album ? ('专辑：' + t.album) : '来源：网易云音乐';
+      try { liked = !!(t.mid && FM.online.isLiked(t.mid)); } catch (e) {}
     } else {
       const a = t.albumId ? (L.album(t.albumId) || null) : null;
       sub = (a && a.title) || '本地音乐';
       pic = (a && a.cover) || '';
-      if (a && a.seed != null) colors = U.coverColors(a.seed);
+      if (a && a.seed != null) { colors = U.coverColors(a.seed); artSeed = a.seed; }
       char = a ? U.initials(a.title) : U.initials(title);
       tags.push({ text: '本地', cls: '' });
       const ext = mpExtLabel(t.ext);
       if (ext) tags.push({ text: ext, cls: '' });
       const fresh = L.track(t.id) || t;
-      if (fresh.fav) tags.push({ text: '已收藏', cls: '' });
+      if (fresh.fav) { tags.push({ text: '已收藏', cls: '' }); liked = true; }
       const alb = a && a.title ? a.title : '';
       credit = alb ? ('专辑：' + alb) : ('文件：' + (t.name || t.rel || t.title || ''));
     }
+    const artColors = U.coverColors(artSeed);
+    /* 邻页快照的进度行：总时长能给就给真实值（与真实页同一口径，秒） */
+    const dur = Number(t.duration) || 0;
+    const durTxt = dur > 0 ? fmtT(dur) : '0:00';
     const tagsHtml = tags.map(function (x) { return '<span class="mp-tag' + x.cls + '">' + esc(x.text) + '</span>'; }).join('');
-    return { title: title, sub: sub, pic: pic, c: colors, char: char, tagsHtml: tagsHtml, credit: credit, mid: mid };
+    return {
+      title: title, sub: sub, pic: pic, c: colors, artC: artColors, char: char,
+      tagsHtml: tagsHtml, credit: credit, mid: mid, liked: liked, isLocal: isLocal, durTxt: durTxt
+    };
   }
   function mpGhostHtml(t, slot) {
     if (!t) return '';
@@ -17460,25 +17505,48 @@
       : '';
     const coverCls = 'sheet-cover' + (m.pic ? ' has-photo' : '');
     const coverStyle = m.c ? ' style="--c1:' + esc(m.c[0]) + ';--c2:' + esc(m.c[1]) + '"' : '';
-    return '<div class="mp-song" data-mp-slot="' + slot + '" data-mid="' + esc(m.mid) + '" inert aria-hidden="true">' +
-      '<div class="sheet-stage">' +
-        '<div class="' + coverCls + '"' + coverStyle + '>' +
-          img + '<span class="sc-char">' + esc(m.char) + '</span><i class="sc-ring"></i>' +
+    /* 整页模糊背景：封面 + 主色渐变兜底（与发现页快照同一形态，随整页一起滑动） */
+    let bg = 'linear-gradient(160deg,' + m.artC[0] + ',' + m.artC[1] + ')';
+    if (m.pic) bg = 'url("' + String(m.pic).replace(/["\\\n\r]/g, '') + '"), ' + bg;
+    const likeBtn = '<button type="button" class="mp-act-btn' + (m.liked ? ' liked' : '') + '" title="' + (m.liked ? '取消收藏' : '收藏') + '" aria-label="' + (m.liked ? '取消收藏' : '收藏') + '" aria-pressed="' + (m.liked ? 'true' : 'false') + '">' + icon(m.liked ? 'heart-fill' : 'heart') + '</button>';
+    const dlBtn = m.isLocal
+      ? '<button type="button" class="mp-act-btn done" title="本地文件已在设备上，无需下载" aria-label="本地文件已在设备上，无需下载">' + icon('check') + '</button>'
+      : '';
+    const moreBtn = '<button type="button" class="mp-act-btn" title="歌曲信息" aria-label="歌曲信息">' + icon('more') + '</button>';
+    return '<div class="mp-slide" data-mp-slot="' + slot + '" data-mid="' + esc(m.mid) + '" inert aria-hidden="true">' +
+      '<div class="sheet-art" aria-hidden="true" style="background-image:' + esc(bg) + '"></div>' +
+      '<div class="sheet-art-veil" aria-hidden="true"></div>' +
+      '<div class="mp-slide-page">' +
+        '<div class="sheet-stage">' +
+          '<div class="' + coverCls + '"' + coverStyle + '>' +
+            img + '<span class="sc-char">' + esc(m.char) + '</span><i class="sc-ring"></i>' +
+          '</div>' +
         '</div>' +
-      '</div>' +
-      '<div class="sheet-meta">' +
-        '<h2 class="mp-title">' + esc(m.title) + '</h2>' +
-        '<p class="mp-sub"><span class="mp-subtext">' + esc(m.sub) + '</span><span class="mp-tags">' + m.tagsHtml + '</span></p>' +
-      '</div>' +
-      '<div class="mp-credit"' + (has ? ' hidden' : '') + '>' + esc(m.credit) + '</div>' +
-      '<div class="mp-lyric"' + (has ? '' : ' hidden') + '>' +
-        '<span class="mp-lrc-cur">' + esc(l0) + '</span>' +
-        '<span class="mp-lrc-next"' + (l1 ? '' : ' hidden') + '>' + esc(l1) + '</span>' +
+        '<div class="mp-slide-info">' +
+          '<div class="sheet-meta">' +
+            '<h2 class="mp-title">' + esc(m.title) + '</h2>' +
+            '<p class="mp-sub"><span class="mp-subtext">' + esc(m.sub) + '</span><span class="mp-tags">' + m.tagsHtml + '</span></p>' +
+          '</div>' +
+          '<div class="mp-credit"' + (has ? ' hidden' : '') + '>' + esc(m.credit) + '</div>' +
+          '<div class="mp-lyric"' + (has ? '' : ' hidden') + '>' +
+            '<span class="mp-lrc-cur">' + esc(l0) + '</span>' +
+            '<span class="mp-lrc-next"' + (l1 ? '' : ' hidden') + '>' + esc(l1) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="mp-actions">' + likeBtn + dlBtn + moreBtn + '</div>' +
+        '<div class="sheet-scrub-row">' +
+          '<span class="tnum mp-cur">0:00</span>' +
+          '<div class="scrub big mp-scrub" role="slider" aria-label="播放进度" tabindex="0">' +
+            '<div class="scrub-track"><div class="scrub-buf"></div><div class="scrub-fill"></div><div class="scrub-thumb"></div></div>' +
+            '<div class="scrub-tip">0:00</div>' +
+          '</div>' +
+          '<span class="tnum mp-dur">' + esc(m.durTxt) + '</span>' +
+        '</div>' +
       '</div>' +
     '</div>';
   }
   function mpWaitHtml(slot) {
-    return '<div class="mp-song is-wait" data-mp-slot="' + slot + '" inert aria-hidden="true">' +
+    return '<div class="mp-slide is-wait" data-mp-slot="' + slot + '" inert aria-hidden="true">' +
       '<span class="mp-wait-spin"></span><span>正在加载下一首…</span></div>';
   }
   /* 只在音乐页打开时渲染邻页；离开音乐/收起播放页后清掉，避免被非音乐排版当成内容 */
@@ -17487,9 +17555,9 @@
     const s = refs.sheet;
     if (!pager) return;
     if (mpSwipeDrag || mpSwipeSwitching) { mpSwipeGhostDirty = true; return; }
-    pager.querySelectorAll('.mp-song:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
+    pager.querySelectorAll('.mp-slide:not([data-mp-slot="cur"])').forEach(function (n) { n.remove(); });
     if (!s || !s.classList.contains('open') || !s.classList.contains('is-music')) return;
-    const cur = pager.querySelector('.mp-song[data-mp-slot="cur"]');
+    const cur = pager.querySelector('.mp-slide[data-mp-slot="cur"]');
     const plan = mpSwipePlanFor();
     if (!cur || !plan || !plan.ok) return;
     const prevHtml = plan.prev.ok && plan.prev.kind === 'known' ? mpGhostHtml(plan.prev.track, 'prev') : '';
@@ -17504,10 +17572,9 @@
     const side = dir > 0 ? plan.next : plan.prev;
     if (!side || !side.ok) return;
     const pager = refs.mpPager;
-    const frame = refs.mpFrame;
     if (!pager) return;
-    const H = (frame && frame.clientHeight) || window.innerHeight || 800;
-    const target = pager.querySelector('.mp-song[data-mp-slot="' + (dir > 0 ? 'next' : 'prev') + '"]');
+    const H = pager.clientHeight || window.innerHeight || 800;
+    const target = pager.querySelector('.mp-slide[data-mp-slot="' + (dir > 0 ? 'next' : 'prev') + '"]');
     mpClearSwipeTimers();
     mpSwipeSwitching = true;
     mpSwipeDir = dir;
@@ -17537,11 +17604,11 @@
     mpSwipeSwitching = false;
     mpSwipeDir = 0;
     mpSwipeSlid = false;
-    mpSwipeSnap(220);
+    mpSwipeSnap(260);
     mpSwipeSnapTimer = setTimeout(function () {
       mpSwipeSnapTimer = 0;
       mpAfterSwipeSettled();
-    }, 240);
+    }, 280);
   }
   function mpSwipeFinishTrack() {
     const wait = mpSwipeSlid ? Math.max(0, MP_SWIPE_MS - (performance.now() - (mpSwipeAt || 0))) : 0;
@@ -17602,13 +17669,14 @@
     if (!st) return;
     if (e && e.pointerId !== st.id) return;
     mpSwipeDrag = null;
+    mpClearStuck();
     if (st.lock !== 1) { mpAfterSwipeSettled(); return; }
     mpBlockNextClick();
     const plan = mpSwipePlanFor() || st.plan;
     const dy = st.dy || 0;
     const dt = Math.max(1, performance.now() - st.t);
-    const frame = refs.mpFrame;
-    const H = (frame && frame.clientHeight) || window.innerHeight || 800;
+    const pager = refs.mpPager;
+    const H = (pager && pager.clientHeight) || window.innerHeight || 800;
     const S = FM.songSwipe;
     const dec = S ? S.decide({ dy: dy, dt: dt, H: H, plan: plan }) : { action: 'none', dir: 0 };
     if (dec.action === 'snap' || dec.action === 'none') { mpSwipeSnap(220); mpAfterSwipeSettled(); return; }
@@ -17637,16 +17705,21 @@
       if (!mpSwipeReady()) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (mpSwipeDrag || mpSwipeSwitching) return;
+      /* 进度条有自己的拖动逻辑，不让它触发翻页 */
+      if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
       mpClearClickBlock();
       const plan = mpSwipePlanFor();
       if (!plan || !plan.ok) return;
-      /* 不在这里捕获指针：轻点封面 / 歌词仍要能触发 click，方向锁确认纵向后再捕获 */
+      /* 不在这里捕获指针：轻点封面 / 歌词 / 收藏等按钮仍要能触发 click，方向锁确认纵向后再捕获 */
       mpSwipeDrag = { y: e.clientY, x: e.clientX, t: performance.now(), dy: 0, lock: 0, id: e.pointerId, plan: plan };
+      mpClearStuck();
+      mpSwipeStuckTimer = setTimeout(mpSwipeAbortDrag, 8000);
     });
     pager.addEventListener('pointermove', function (e) {
       const st = mpSwipeDrag;
       if (!st || e.pointerId !== st.id) return;
       if (!mpSwipeReady()) {
+        mpClearStuck();
         mpSwipeDrag = null;
         mpSwipeSnap(160);
         mpAfterSwipeSettled();
@@ -17673,17 +17746,27 @@
     pager.addEventListener('pointercancel', function (e) {
       const st = mpSwipeDrag;
       if (!st || e.pointerId !== st.id) return;
+      mpClearStuck();
       mpSwipeDrag = null;
       if (st.lock === 1) mpSwipeSnap(220);
       mpAfterSwipeSettled();
     });
     pager.addEventListener('lostpointercapture', function () {
       if (mpSwipeDrag && mpSwipeDrag.lock === 1) {
+        mpClearStuck();
         mpSwipeDrag = null;
         mpSwipeSnap(220);
         mpAfterSwipeSettled();
       }
     });
+    /* 窗口失焦 / 在页面外松手：window 级兜底监听全局只挂一次 */
+    if (!mpWinBound) {
+      mpWinBound = true;
+      window.addEventListener('blur', function () { mpSwipeAbortDrag(); });
+      window.addEventListener('pointerup', function (e) {
+        if (mpSwipeDrag && e.pointerId === mpSwipeDrag.id) mpSwipeOnPointerEnd(e);
+      });
+    }
   }
   function mpBindSwipeEvents() {
     P.on('track', function () { mpSwipeOnTrack(); });

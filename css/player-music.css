@@ -1192,124 +1192,212 @@ button.mp-more-row:hover{background:rgba(255,255,255,.05)}
 }
 
 /* ══════════════════════════════════════════════════════════════
-   音乐全屏播放器 · 滑动切歌画框（仅 #sheet.is-music）
-   当前页复用真实节点；邻页是只读快照。固定外壳：背景 / 顶栏 / 操作行 /
-   进度条 / 播放控制不动，只有中间 .mp-frame 内的歌曲内容跟手滑动。
-   非音乐播放页（有声书 / 视频等）三层包装 display:contents，原排版不变。
+   音乐全屏播放器 · 整页滑动切歌（仅 #sheet.is-music，参照发现页 .dv-root 版式）
+   一页 = 整屏（模糊背景 + 封面 + 信息 + 收藏行 + 进度行），随 .mp-pager 整页滑动；
+   顶栏按钮与底部播放控制改为固定浮层，只固定按钮本身。
+   当前页复用 index.html 的真实节点；邻页是只读快照。
+   非音乐播放页（有声书 / 视频等）各层 display:contents，原排版不变。
    ══════════════════════════════════════════════════════════════ */
 #sheet .mp-frame,
 #sheet .mp-pager,
-#sheet .mp-song{display:contents}
+#sheet .mp-slide,
+#sheet .mp-slide-page,
+#sheet .mp-slide-info,
+#sheet .mp-bot-fixed{display:contents}
+#sheet:not(.is-music) .mp-slide:not([data-mp-slot="cur"]){display:none}
 
-#sheet.is-music .sheet-inner > .mp-frame{
-  display:block;
+/* 音乐页外壳：整块交给绝对定位的 .mp-frame（页面含背景一起滑）+ 固定浮层 */
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner{
   position:relative;
+  display:block;
   flex:1 1 auto;
   min-height:0;
-  width:100%;
-  max-width:var(--mp-w);
+  padding:0;
+  margin:0;
+  max-width:none;
   overflow:hidden;
-  touch-action:none;
-  overscroll-behavior:contain;
-  -webkit-user-select:none;
-  user-select:none;
 }
-#sheet.is-music .sheet-inner > .mp-frame .mp-pager{
+/* 页面自带模糊背景（整页滑动期间根节点背景始终被盖住）；非歌词页不画，省一层全屏模糊 */
+#sheet.is-music:not(.mp-lrc-open) > .sheet-art,
+#sheet.is-music:not(.mp-lrc-open) > .sheet-art-veil{display:none}
+/* ── 固定浮层 · 顶部操作按钮：只固定按钮本身，内容整页滑动 ── */
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .sheet-top{
+  position:absolute;left:0;right:0;top:0;z-index:8;
+  width:100%;max-width:none;margin:0;
+  padding:calc(8px + env(safe-area-inset-top,0px)) 5vw 4px;
+  background:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  pointer-events:none;
+}
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .sheet-top .icon-btn{
+  pointer-events:auto;filter:drop-shadow(0 1px 4px rgba(0,0,0,.45));
+}
+/* ── 固定浮层 · 底部播放控制（进度条以下）：只固定按钮，不锁死区域 ── */
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed{
+  position:absolute;left:0;right:0;bottom:0;z-index:8;
+  display:flex;justify-content:center;
+  flex:none;width:auto;max-width:none;
+  padding:10px 5vw calc(22px + env(safe-area-inset-bottom,0px));
+  pointer-events:none;
+}
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls{
+  margin:0;margin-inline:0;
+  width:100%;max-width:var(--mp-w);
+  pointer-events:none;
+}
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls button{pointer-events:auto}
+/* ── 裁剪画框与整页滑动容器 ── */
+#sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-frame{
   display:block;
-  position:absolute;
-  inset:0;
-  touch-action:none;
-  will-change:transform;
-}
-#sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song{
-  display:flex;
-  position:absolute;
-  inset:0;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  gap:0;
+  position:absolute;inset:0;
+  width:auto;max-width:none;height:auto;
+  flex:none;
   overflow:hidden;
-  background:none;
-  backface-visibility:hidden;
+  touch-action:none;overscroll-behavior:contain;
+  -webkit-user-select:none;user-select:none;
 }
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="cur"]{z-index:2}
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"],
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]{pointer-events:none}
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"]{transform:translateY(-100%)}
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]{transform:translateY(100%)}
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="prev"]::after,
-#sheet.is-music .mp-pager > .mp-song[data-mp-slot="next"]::after{
+#sheet.is-music:not(.mp-lrc-open) .mp-pager{
+  display:block;position:absolute;inset:0;
+  touch-action:none;will-change:transform;
+}
+#sheet.is-music:not(.mp-lrc-open) .mp-pager > .mp-slide{
+  display:block;position:absolute;inset:0;
+  overflow:hidden;background:none;backface-visibility:hidden;
+}
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="cur"]{z-index:2}
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="prev"],
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="next"]{pointer-events:none}
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="prev"]{transform:translateY(-100%)}
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="next"]{transform:translateY(100%)}
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="prev"]::after,
+#sheet.is-music .mp-pager > .mp-slide[data-mp-slot="next"]::after{
   content:"";position:absolute;inset:0;z-index:9;pointer-events:none;background:rgba(4,5,8,.26);
 }
-#sheet.is-music .mp-song > *{
-  flex:none;
-  width:100%;
-  max-width:var(--mp-w);
+/* ── 页面内容区：上下留出固定浮层高度，只在二者之间排版 ── */
+#sheet.is-music .mp-slide-page{
+  position:relative;z-index:2;
+  height:100%;min-height:0;
+  width:100%;max-width:none;margin:0;
+  padding:var(--mp-top-h,48px) 5vw var(--mp-bot-h,84px);
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:0;
+  overflow:hidden;touch-action:none;overscroll-behavior:contain;
 }
-/* 画框内不再让 sheet-inner 滚动：内容超出时由封面按画框高度收缩 */
-#sheet.is-music:not(.mp-lrc-open) .sheet-inner{overflow:hidden}
-/* 画框页内容版式：封面按剩余高度收缩，封面+信息作为一组居中（同发现页） */
-#sheet.is-music .mp-song .sheet-stage{
-  margin:0 auto;
+#sheet.is-music .mp-slide-page > *{flex:none;width:100%;max-width:var(--mp-w)}
+/* 封面按固定浮层之间的剩余高度收缩；封面与「收藏行+进度行」各吃掉剩余空白（同发现页）：
+   封面居中偏上、操作+进度贴底，短屏也能整页装进可视区不裁切 */
+#sheet.is-music .mp-slide-page .sheet-stage{
+  grid-area:auto;
+  margin:auto auto 0;
   width:100%;
-  max-width:min(var(--mp-w),max(120px,calc(var(--mp-frame-h,100vh) - 190px)));
+  max-width:min(var(--mp-w),max(120px,calc(var(--mp-page-h,calc(100vh - 130px)) - 220px)));
 }
-#sheet.is-music .mp-song .sheet-cover{width:100%}
-#sheet.is-music .mp-song .sheet-meta{margin-top:24px;padding-top:0}
-#sheet.is-music .mp-song .mp-credit,
-#sheet.is-music .mp-song .mp-lyric{margin-top:14px}
-/* 邻页快照：封面图不可拖，歌词预览不可点（只读） */
-#sheet.is-music .mp-song[data-mp-slot="prev"] .cover-img,
-#sheet.is-music .mp-song[data-mp-slot="next"] .cover-img{pointer-events:none;-webkit-user-drag:none}
+#sheet.is-music .mp-slide-page .sheet-cover{width:100%}
+#sheet.is-music .mp-slide-page .mp-slide-info{
+  width:100%;max-width:var(--mp-w);
+  display:flex;flex-direction:column;align-items:stretch;
+}
+#sheet.is-music .mp-slide-page .sheet-meta{margin-top:20px;padding-top:0;width:100%;max-width:var(--mp-w)}
+#sheet.is-music .mp-slide-page .mp-title{text-align:left}
+#sheet.is-music .mp-slide-page .mp-credit,
+#sheet.is-music .mp-slide-page .mp-lyric{margin-top:14px}
+#sheet.is-music .mp-slide-page .mp-actions{margin:auto 0 0;width:100%;max-width:var(--mp-w);padding:18px 6px 0}
+#sheet.is-music .mp-slide-page .sheet-scrub-row{margin-top:6px;width:100%;max-width:var(--mp-w)}
+/* 邻页快照：封面图不可拖 */
+#sheet.is-music .mp-slide[data-mp-slot="prev"] .cover-img,
+#sheet.is-music .mp-slide[data-mp-slot="next"] .cover-img{pointer-events:none;-webkit-user-drag:none}
 /* 未知下一首（随机 / 心动队尾等续批）占位页 */
-#sheet.is-music .mp-song.is-wait{
-  align-items:center;
-  justify-content:center;
+#sheet.is-music:not(.mp-lrc-open) .mp-pager > .mp-slide.is-wait{
+  display:flex;
+  flex-direction:column;align-items:center;justify-content:center;
   gap:12px;
   color:rgba(246,244,247,.78);
   font-size:13px;
 }
-#sheet.is-music .mp-song.is-wait .mp-wait-spin{
+#sheet.is-music .mp-slide.is-wait .mp-wait-spin{
   width:28px;height:28px;border-radius:50%;
   border:2.5px solid rgba(255,255,255,.22);
   border-top-color:#22d3ee;
   animation:dvspin .8s linear infinite;
 }
-#sheet.is-music .mp-song.is-wait > *{width:auto;max-width:none}
-@media (max-width:619.98px) and (orientation:portrait) and (max-height:860px){
-  #sheet.is-music .mp-song .sheet-meta{margin-top:18px}
-  #sheet.is-music .mp-song .mp-credit,
-  #sheet.is-music .mp-song .mp-lyric{margin-top:10px}
-}
-@media (max-width:619.98px) and (orientation:portrait) and (max-height:700px){
-  #sheet.is-music .mp-song .sheet-meta{margin-top:12px}
-  #sheet.is-music .mp-song .sheet-stage{
-    max-width:min(var(--mp-w),max(110px,calc(var(--mp-frame-h,100vh) - 160px)));
+/* ── 手机竖屏：封面紧跟顶部按钮下方固定 16px，标题距封面 70px（同发现页）── */
+@media (max-width:619.98px) and (orientation:portrait){
+  #sheet.is-music .mp-slide-page .sheet-stage{margin:16px auto 0}
+  #sheet.is-music .mp-slide-page .sheet-meta{margin-top:70px}
+  #sheet.is-music .mp-slide-page .mp-credit,
+  #sheet.is-music .mp-slide-page .mp-lyric{margin-top:20px}
+  #sheet.is-music .mp-slide-page .mp-actions{
+    margin:auto -10px 0;
+    width:calc(100% + 20px);
+    max-width:calc(var(--mp-w) + 20px);
+  }
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls{
+    margin-inline:-10px;
+    width:calc(100% + 20px);
+    max-width:calc(var(--mp-w) + 20px);
   }
 }
-/* 手机横屏紧凑两栏布局：保持原有静态排版，不启用画框滑动（JS 同步禁用） */
+/* 矮屏竖屏：保留「标题距封面 48px」间距，封面按剩余高度收缩以装下整页内容 */
+@media (max-width:619.98px) and (orientation:portrait) and (max-height:870px){
+  #sheet.is-music .mp-slide-page .sheet-meta{margin-top:48px}
+  #sheet.is-music .mp-slide-page .mp-credit,
+  #sheet.is-music .mp-slide-page .mp-lyric{margin-top:16px}
+  #sheet.is-music .mp-slide-page .mp-actions{padding-top:10px}
+  #sheet.is-music .mp-slide-page .sheet-stage{
+    max-width:min(var(--mp-w),max(120px,calc(var(--mp-page-h,calc(100vh - 130px)) - 272px)));
+  }
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed{
+    padding-bottom:calc(16px + env(safe-area-inset-bottom,0px));
+  }
+}
+/* 平板竖屏：进度行补 auto 下边距，还原「封面偏上、整列居中」的观感（同发现页） */
+@media (min-width:620px) and (max-width:1023.98px) and (orientation:portrait){
+  #sheet.is-music .mp-slide-page .sheet-scrub-row{margin-bottom:auto}
+}
+/* 手机横屏（矮屏 ≤560，宽 ≤979.98）：固定控件收紧；整页改左右两栏（左封面，右信息+收藏行+进度行） */
 @media (max-height:560px) and (max-width:979.98px) and (orientation:landscape){
-  #sheet.is-music .sheet-inner > .mp-frame,
-  #sheet.is-music .sheet-inner > .mp-frame .mp-pager,
-  #sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song[data-mp-slot="cur"]{display:contents}
-  #sheet.is-music .sheet-inner > .mp-frame .mp-pager > .mp-song:not([data-mp-slot="cur"]){display:none !important}
-  #sheet.is-music .mp-song > *{
-    width:100%;
-    max-width:none;
-    min-width:0;
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .sheet-top{
+    padding-top:calc(2px + env(safe-area-inset-top,0px));padding-bottom:2px;
   }
-  #sheet.is-music .mp-song > .sheet-stage{
-    grid-area:stage;
-    align-self:center;
-    justify-self:center;
-    width:100%;
-    max-width:min(100%,54vh);
-    margin:4px 0 0;
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .sheet-top .icon-btn{width:32px;height:32px}
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed{
+    padding:2px 5vw calc(6px + env(safe-area-inset-bottom,0px));
   }
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls .icon-btn{width:36px;height:36px}
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls .icon-btn .i{width:24px;height:24px}
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls .mp-play{width:44px;height:44px}
+  #sheet.is-music:not(.mp-lrc-open) > .sheet-inner > .mp-bot-fixed > .sheet-controls .mp-play .i{width:22px;height:22px}
+  #sheet.is-music .mp-slide-page{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    grid-template-rows:auto auto auto;
+    grid-template-areas:"stage info" "stage actions" "stage scrub";
+    align-content:center;align-items:center;justify-items:center;
+    column-gap:28px;
+    padding:var(--mp-top-h,36px) 24px var(--mp-bot-h,60px);
+  }
+  #sheet.is-music .mp-slide-page .sheet-stage{
+    grid-area:stage;justify-self:center;
+    width:100%;max-width:min(100%,54vh);margin:0;
+  }
+  #sheet.is-music .mp-slide-page .sheet-cover{width:100%}
+  #sheet.is-music .mp-slide-page .sc-char{white-space:nowrap;font-size:clamp(36px,7vh,64px)}
+  #sheet.is-music .mp-slide-page .mp-slide-info{grid-area:info;width:100%;max-width:min(100%,360px)}
+  #sheet.is-music .mp-slide-page .sheet-meta{margin-top:0;align-self:stretch}
+  #sheet.is-music .mp-slide-page .mp-title{font-size:18px}
+  #sheet.is-music .mp-slide-page .mp-credit,
+  #sheet.is-music .mp-slide-page .mp-lyric{margin-top:4px}
+  #sheet.is-music .mp-slide-page .mp-actions{
+    grid-area:actions;width:100%;max-width:min(100%,360px);
+    margin:6px 0 0;padding:0 4px;
+  }
+  #sheet.is-music .mp-slide-page .mp-act-btn{width:32px;height:32px}
+  #sheet.is-music .mp-slide-page .mp-act-btn .i{width:20px;height:20px}
+  #sheet.is-music .mp-slide-page .sheet-scrub-row{
+    grid-area:scrub;width:100%;max-width:min(100%,360px);margin-top:2px;
+  }
+  #sheet.is-music .mp-slide-page .sheet-scrub-row .mp-scrub{height:22px}
 }
 /*
-  注意：画框只在音乐播放页（#sheet.is-music）生效，发现页 .dv-root / 有声书 / 视频不受影响。
+  注意：整页滑动只在音乐播放页（#sheet.is-music）生效，发现页 .dv-root / 有声书 / 视频不受影响。
 */
 
 /* ══════════════════════════════════════════════════════════════
