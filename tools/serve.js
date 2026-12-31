@@ -2913,6 +2913,24 @@ async function handleRequest(req, res) {
         return send(res, Number(e && e.status) || 500, (e && e.message) || '在线视频开关保存失败', Object.assign({}, textH, { 'x-video-code': (e && e.code) || '' }));
       }
     }
+    /* 海外平台代理（TikTok / YouTube 等）：仅管理员，凭据只存 fm.db，响应只回是否已配置 */
+    if (vsub === 'setProxy') {
+      if (req.method !== 'POST') return send(res, 405, 'method not allowed', textH);
+      if (NO_AUTH) return send(res, 403, '--no-auth 免密模式不支持配置在线视频代理', textH);
+      if (!me || me.role !== 'admin') return send(res, 403, '只有管理员可以配置在线视频', Object.assign({}, textH, { 'x-video-code': 'forbidden' }));
+      if (!writeAllowed(ip, 5, 'video-proxy')) return send(res, 429, 'too many requests', textH);
+      const pb = await readBody(req, 4096);
+      if (pb === null) { req.destroy(); return; }
+      let pj = null;
+      try { pj = JSON.parse(pb || '{}'); } catch (e) { return send(res, 400, '请求格式错误', textH); }
+      if (!pj || typeof pj.proxy !== 'string') return send(res, 400, 'proxy 必须为字符串（空串清除）', textH);
+      try {
+        await VIDEO.call('setProxy', { proxy: pj.proxy }, vopts);
+        return json(res, await VIDEO.call('status', {}, vopts));
+      } catch (e) {
+        return send(res, Number(e && e.status) || 500, (e && e.message) || '在线视频代理保存失败', Object.assign({}, textH, { 'x-video-code': (e && e.code) || '' }));
+      }
+    }
     if ((vsub === 'stream' || vsub.indexOf('stream/') === 0) && (req.method === 'GET' || req.method === 'HEAD')) {
       if (!VIDEO.enabledOf(vstore)) return send(res, 403, '在线视频已关闭', Object.assign({}, textH, { 'x-video-code': 'disabled' }));
       let vid = '', vrel = '';

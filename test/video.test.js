@@ -57,6 +57,14 @@ test('video 模块：默认关闭、模式白名单、二进制路径与媒体�
   assert.deepStrictEqual(VIDEO.modesOf(memStore({ 'online:video:modes': 'not-json' })), ['bili', 'hongguo', 'live']);
   assert.deepStrictEqual(VIDEO.modesOf(memStore({ 'online:video:modes': '[]' })), ['bili', 'hongguo', 'live']);
 
+  /* 海外代理：合法 scheme 才生效，非法一律视为未配置 */
+  assert.equal(VIDEO.proxyOf(st), '', '默认无代理');
+  assert.equal(VIDEO.proxyOf(memStore({ 'online:video:proxy': 'http://user:pass@1.2.3.4:8080' })), 'http://user:pass@1.2.3.4:8080');
+  assert.equal(VIDEO.proxyOf(memStore({ 'online:video:proxy': 'socks5://10.0.0.1:1080' })), 'socks5://10.0.0.1:1080');
+  assert.equal(VIDEO.proxyOf(memStore({ 'online:video:proxy': 'ftp://1.2.3.4' })), '', '非法 scheme 视为未配置');
+  assert.equal(VIDEO.proxyOf(memStore({ 'online:video:proxy': '  http://1.2.3.4:8080  ' })), 'http://1.2.3.4:8080', '首尾空白被裁剪');
+  assert.equal(VIDEO.proxyOf(memStore({ 'online:video:proxy': 'x'.repeat(501) })), '', '过长视为未配置');
+
   const p = VIDEO.binaryPath('/x');
   assert.match(p, /tools[\\/]bin[\\/]/);
   assert.equal(VIDEO.binaryPath('/x', { FM_VIDEO_BIN: '/custom/web' }), '/custom/web');
@@ -119,6 +127,49 @@ test('video 模块：online:video:modes 白名单在动作层生效（channels/f
   await assert.rejects(function () { return VIDEO.call('feed', { mode: 'bili' }, opts); }, function (e) {
     return e.status === 503 && e.code === 'no-sidecar';
   });
+  VIDEO._reset();
+});
+
+test('video 模块：setProxy 校验、保存与清除，改代理后 sidecar 重启', async function () {
+  const st = memStore({ 'online:video:enabled': '1' });
+  const opts = { root: ROOT, dataDir: path.join(os.tmpdir(), 'fm-video-unit3'), store: st, env: { FM_VIDEO_BIN: path.join(os.tmpdir(), 'no-such-mydouyin-web') } };
+
+  let r;
+  await assert.rejects(function () { return VIDEO.call('setProxy', { proxy: 'ftp://bad' }, opts); }, function (e) {
+    return e.status === 400 && e.code === 'bad-request';
+  });
+  await assert.rejects(function () { return VIDEO.call('setProxy', { proxy: 'x'.repeat(501) }, opts); }, function (e) {
+    return e.status === 400;
+  });
+  await assert.rejects(function () { return VIDEO.call('setProxy', { proxy: 42 }, opts); }, function (e) {
+    return e.status === 400;
+  });
+
+  /* 无变化（空→空）直接返回，不写 store */
+  r = await VIDEO.call('setProxy', { proxy: '' }, opts);
+  assert.deepStrictEqual(r, { proxy: false });
+  assert.equal(st.get(VIDEO.KEY_PROXY, ''), '');
+
+  r = await VIDEO.call('setProxy', { proxy: 'http://user:pass@1.2.3.4:8080' }, opts);
+  assert.deepStrictEqual(r, { proxy: true });
+  assert.equal(st.get(VIDEO.KEY_PROXY), 'http://user:pass@1.2.3.4:8080');
+
+  /* 重复设置同一地址：无变化不重启 */
+  r = await VIDEO.call('setProxy', { proxy: '  http://user:pass@1.2.3.4:8080  ' }, opts);
+  assert.deepStrictEqual(r, { proxy: true });
+
+  /* status 暴露是否已配置（不回显地址） */
+  const s = await VIDEO.call('status', {}, opts);
+  assert.equal(s.enabled, true);
+  assert.equal(s.proxyConfigured, true, 'status 应带 proxyConfigured 布尔');
+  assert.equal(JSON.stringify(s).indexOf('user:pass'), -1, 'status 不得泄露代理凭据');
+
+  /* 清除 */
+  r = await VIDEO.call('setProxy', { proxy: '' }, opts);
+  assert.deepStrictEqual(r, { proxy: false });
+  assert.equal(st.get(VIDEO.KEY_PROXY), '');
+  const s2 = await VIDEO.call('status', {}, opts);
+  assert.equal(s2.proxyConfigured, false);
   VIDEO._reset();
 });
 
@@ -235,4 +286,21 @@ test('/api/video：未登录 401、默认关闭、仅管理员可开关、无 si
   r = await post('setEnabled', admin, { enabled: true });
   assert.equal(r.status, 200);
   assert.equal((await r.json()).enabled, true);
+
+  /* 7. 代理配置：仅管理员；非法 scheme 400；成功后 status 带 proxyConfigured 且不回显地址；清除恢复 */
+  r = await post('setProxy', user, { proxy: 'http://1.2.3.4:8080' });
+  assert.equal(r.status, 403);
+  assert.equal(r.headers.get('x-video-code'), 'forbidden');
+  r = await post('setProxy', admin, { proxy: 'ftp://bad' });
+  assert.equal(r.status, 400);
+  r = await post('setProxy', admin, { proxy: 'http://user:pass@1.2.3.4:8080' });
+  assert.equal(r.status, 200);
+  let pj = await r.json();
+  assert.equal(pj.proxyConfigured, true);
+  assert.equal(JSON.stringify(pj).indexOf('user:pass'), -1, 'HTTP 响应不得泄露代理凭据');
+  r = await post('setProxy', admin, { proxy: '' });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).proxyConfigured, false);
+  r = await fetch(base + '/api/video/setProxy', { headers: H(admin) });
+  assert.equal(r.status, 405, 'setProxy 仅接受 POST');
 });

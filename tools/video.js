@@ -20,6 +20,7 @@ const { Readable } = require('node:stream');
 
 const KEY_ENABLED = 'online:video:enabled';
 const KEY_MODES = 'online:video:modes';
+const KEY_PROXY = 'online:video:proxy';
 
 /* P1 白名单：无登录即可跑通、且实测可用的模式（bili / hongguo / live）。
    douyin、youtube、renren、tvbox 等随后按需放开；插件市场与 T3 引擎不在此列表。 */
@@ -52,6 +53,15 @@ function modesOf(store) {
   if (!Array.isArray(arr)) return DEFAULT_MODES.slice();
   const out = arr.filter(function (m) { return KNOWN_MODES.indexOf(m) >= 0; });
   return out.length ? out : DEFAULT_MODES.slice();
+}
+
+/* 海外平台代理（TikTok / YouTube 等）：存 online:video:proxy，注入 MYDOUYIN_PROXY。
+   sidecar 内部自带「国内直连、海外走代理」隔离，国内模式不受影响。 */
+const PROXY_RE = /^(https?|socks5):\/\/\S+$/i;
+function proxyOf(store) {
+  let raw = '';
+  try { raw = String((store && store.get(KEY_PROXY, '')) || '').trim(); } catch (e) { raw = ''; }
+  return raw && raw.length <= 500 && PROXY_RE.test(raw) ? raw : '';
 }
 
 /* ── sidecar 进程状态（单进程内单例） ── */
@@ -206,6 +216,8 @@ function start(opts) {
     delete env.MYDOUYIN_WEB_ALLOW_NO_PASSWORD;
     delete env.MYDOUYIN_PROXY;
     delete env.MYDOUYIN_SECRET_KEY;
+    /* 管理员配置的海外代理（online:video:proxy）在此注入；为空则国内直连 */
+    if (o.proxy) env.MYDOUYIN_PROXY = String(o.proxy);
     const proc = spawn(bin, [], {
       cwd: root,
       env: env,
@@ -406,18 +418,19 @@ async function call(name, params, opts) {
 
   if (nm === 'status') {
     if (!enabledOf(store)) return { enabled: false, ready: false, modes: [] };
+    const proxyConfigured = !!proxyOf(store);
     const list = modesOf(store).map(function (id) {
       return { id: id, label: MODE_META[id].label, desc: MODE_META[id].desc };
     });
     let failed = null;
-    const sp = start({ root: o.root, dataDir: o.dataDir, env: o.env, log: o.log });
+    const sp = start({ root: o.root, dataDir: o.dataDir, env: o.env, proxy: proxyOf(store), log: o.log });
     const first = await Promise.race([
       sp.then(function () { return 'ok'; }, function (e) { failed = e; return 'fail'; }),
       sleep(1200).then(function () { return 'pending'; })
     ]);
     /* 冷启动可能要几秒：先回 starting，让前端轮询，不把首次 status 卡满 HEALTH_TIMEOUT */
-    if (first === 'pending') return { enabled: true, ready: false, starting: true, modes: list };
-    if (first === 'fail') return { enabled: true, ready: false, modes: list, error: (failed && failed.message) || '视频服务未就绪' };
+    if (first === 'pending') return { enabled: true, ready: false, starting: true, proxyConfigured: proxyConfigured, modes: list };
+    if (first === 'fail') return { enabled: true, ready: false, proxyConfigured: proxyConfigured, modes: list, error: (failed && failed.message) || '视频服务未就绪' };
     try {
       const j = await upstreamJson('/api/v1/modes');
       const upstream = (j && j.modes) || [];
@@ -427,9 +440,9 @@ async function call(name, params, opts) {
         const u = have[m.id];
         return { id: m.id, label: u.label || m.label, desc: m.desc, signedIn: !!u.signedIn, needsLogin: !!u.needsLogin };
       });
-      return { enabled: true, ready: true, version: S.version || '', modes: modes };
+      return { enabled: true, ready: true, version: S.version || '', proxyConfigured: proxyConfigured, modes: modes };
     } catch (e) {
-      return { enabled: true, ready: false, modes: list, error: (e && e.message) || '视频服务未就绪' };
+      return { enabled: true, ready: false, proxyConfigured: proxyConfigured, modes: list, error: (e && e.message) || '视频服务未就绪' };
     }
   }
 
@@ -441,13 +454,25 @@ async function call(name, params, opts) {
     return { enabled: enabledOf(store) };
   }
 
+  /* 海外代理（TikTok / YouTube 等）：仅管理员（serve.js 层校验）；空串清除；改完重启 sidecar 生效 */
+  if (nm === 'setProxy') {
+    if (!store || typeof store.set !== 'function') throw err(500, 'no-store', '设置存储不可用');
+    const v = String(P.proxy == null ? '' : P.proxy).trim();
+    if (v.length > 500) throw err(400, 'bad-request', '代理地址过长');
+    if (v && !PROXY_RE.test(v)) throw err(400, 'bad-request', '代理地址需以 http(s):// 或 socks5:// 开头');
+    if (!!v === !!proxyOf(store)) return { proxy: !!v };
+    store.set(KEY_PROXY, v);
+    if (S.proc || S.starting) stop(); /* 下一次动作会用新代理重新拉起 sidecar */
+    return { proxy: !!v };
+  }
+
   if (!enabledOf(store)) throw err(403, 'disabled', '在线视频已关闭');
   /* 先校验来源再决定要不要拉起 sidecar：不合法参数不该把组件启动起来 */
   if (['channels', 'feed', 'detail', 'play', 'danmaku'].indexOf(nm) >= 0) needMode();
   if (nm === 'search') searchMode();
 
   try {
-    await start({ root: o.root, dataDir: o.dataDir, env: o.env, log: o.log });
+    await start({ root: o.root, dataDir: o.dataDir, env: o.env, proxy: proxyOf(store), log: o.log });
   } catch (e) {
     throw err((e && e.status) || 503, (e && e.code) || 'sidecar-down', (e && e.message) || '视频服务未就绪');
   }
@@ -653,9 +678,9 @@ async function pipeTo(res, kind, arg, req, extraHeaders, rel) {
 }
 
 module.exports = {
-  KEY_ENABLED, KEY_MODES,
+  KEY_ENABLED, KEY_MODES, KEY_PROXY,
   MODE_META, KNOWN_MODES, DEFAULT_MODES,
-  enabledOf, modesOf, binaryPath,
+  enabledOf, modesOf, proxyOf, binaryPath,
   start, stop, alive, call,
   openMedia, openImage, pipeTo, protocolMedia, protocolImage,
   mediaUrlAllowed,
