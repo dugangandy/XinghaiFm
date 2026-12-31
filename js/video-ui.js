@@ -27,9 +27,9 @@
     { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off', group: '影视剧集', desc: '订阅源、网盘与 M3U 直播' },
     { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)', group: '聚合直播', desc: '虎牙、斗鱼、B 站、抖音等聚合直播' }
   ];
-  /* 本地电影库：作为平台之一（与在线平台同列在切换平台抽屉/设置页，不参与后端 modes） */
-  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '影视剧集', desc: '星海 FM 本地片库' };
-  const GROUPS = ['短视频', '红果', '视频社区', '影视剧集', '聚合直播'];
+  /* 本地电影库：作为「网盘」分类下的平台（不参与后端 modes；抽屉与设置页按分组展示） */
+  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库' };
+  const GROUPS = ['短视频', '红果', '视频社区', '网盘', '影视剧集', '聚合直播'];
   const PREF_KEY = 'vd.platforms';
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
   const IC = {
@@ -61,6 +61,7 @@
 
   /* ── 切换平台底部抽屉（mockup video-online-switcher-dark：点左上角平台胶囊呼出） ── */
   function closePlatSheet() {
+    ST.sheetTok++;
     const w = document.querySelector('[data-vd-sheet]');
     if (w && w.parentNode) w.parentNode.removeChild(w);
   }
@@ -82,6 +83,8 @@
   function platSheetHtml(curMode, avail) {
     const prefs = readPrefs();
     const plats = allPlats().filter(function (p) { return platVisible(prefs, p.id); });
+    const built = plats.filter(function (p) { return p.id !== 'netdisk'; });
+    const disk = plats.filter(function (p) { return p.id === 'netdisk'; });
     return '<div class="vd-sheetwrap" data-vd-sheet="1">' +
       '<div class="vd-sheetdim" data-vd-act="closePlat"></div>' +
       '<div class="vd-sheet" role="dialog" aria-modal="true" aria-label="切换平台">' +
@@ -89,12 +92,16 @@
         '<div class="vd-shead"><h2>切换平台</h2><span class="vd-shint">长按拖动排序</span>' +
           '<button type="button" class="vd-sclose" data-vd-go="' + HOME + '/settings" aria-label="平台设置" title="平台设置">' + IC.gear + '</button>' +
           '<button type="button" class="vd-sclose" data-vd-act="closePlat" aria-label="关闭">' + IC.close + '</button></div>' +
-        (plats.length ? '<b class="vd-sglab">内置平台</b><div class="vd-sheetgrid">' + plats.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
+        (built.length ? '<b class="vd-sglab">内置平台</b><div class="vd-sheetgrid">' + built.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
+        (disk.length ? '<b class="vd-sglab">网盘</b><div class="vd-sheetgrid">' + disk.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
       '</div></div>';
   }
   function openPlatSheet(mode) {
     closePlatSheet();
+    const tok = ++ST.sheetTok;
     const build = function (st) {
+      /* 关闭/路由切换/重复打开都会递增 sheetTok：作废在途回调，避免残留或叠两层抽屉 */
+      if (tok !== ST.sheetTok) return;
       const avail = {};
       ((st && st.modes) || []).forEach(function (m) { if (m && m.id) avail[m.id] = m; });
       const d = document.createElement('div');
@@ -162,6 +169,7 @@
     status: null, statusAt: 0,
     hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
     token: 0,
+    sheetTok: 0,          /* 切换平台抽屉打开序号：关闭/清理时递增，作废在途的异步构建 */
     imm: null            /* 刷剧沉浸流状态：{ io, feed, items, cursor, active, seq, rate, loading } */
   };
 
