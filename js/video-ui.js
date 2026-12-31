@@ -12,7 +12,7 @@
   const HOME = '#/video/online';
   const PREFERRED = { bili: 'hot', hongguo: 'recommend', live: 'rec_huya' };
   /* 平台强调色（MyDouyin 深色态取值），注入 --vd-accent 驱动页签下划线 / 主按钮 */
-  const ACCENT = { bili: '#FB7299', hongguo: '#FF4D3D', live: '#10B981' };
+  const ACCENT = { bili: '#FB7299', hongguo: '#FF4D3D', live: '#10B981', netdisk: '#0EA5E9' };
   /* 切换平台页的展示目录：与效果图 plan/video-online-mockup.html 一致。
      仅 KNOWN_MODES（B 站/红果/聚合直播）可能点亮；其余灰显占位——
      真实可用性以后端 status.modes 为准，这里只是「设计目标」展示。
@@ -27,9 +27,9 @@
     { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off', group: '影视剧集', desc: '订阅源、网盘与 M3U 直播' },
     { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)', group: '聚合直播', desc: '虎牙、斗鱼、B 站、抖音等聚合直播' }
   ];
-  /* 「网盘」分组的本地电影库入口：与平台卡同构，不参与后端 modes */
-  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库' };
-  const GROUPS = ['短视频', '红果', '视频社区', '网盘', '影视剧集', '聚合直播'];
+  /* 本地电影库：作为平台之一（与在线平台同列在切换平台抽屉/设置页，不参与后端 modes） */
+  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '影视剧集', desc: '星海 FM 本地片库' };
+  const GROUPS = ['短视频', '红果', '视频社区', '影视剧集', '聚合直播'];
   const PREF_KEY = 'vd.platforms';
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
   const IC = {
@@ -82,16 +82,14 @@
   function platSheetHtml(curMode, avail) {
     const prefs = readPrefs();
     const plats = allPlats().filter(function (p) { return platVisible(prefs, p.id); });
-    const built = plats.filter(function (p) { return p.id !== 'netdisk'; });
-    const disk = plats.filter(function (p) { return p.id === 'netdisk'; });
     return '<div class="vd-sheetwrap" data-vd-sheet="1">' +
       '<div class="vd-sheetdim" data-vd-act="closePlat"></div>' +
       '<div class="vd-sheet" role="dialog" aria-modal="true" aria-label="切换平台">' +
         '<div class="vd-sgrab"></div>' +
         '<div class="vd-shead"><h2>切换平台</h2><span class="vd-shint">长按拖动排序</span>' +
+          '<button type="button" class="vd-sclose" data-vd-go="' + HOME + '/settings" aria-label="平台设置" title="平台设置">' + IC.gear + '</button>' +
           '<button type="button" class="vd-sclose" data-vd-act="closePlat" aria-label="关闭">' + IC.close + '</button></div>' +
-        (built.length ? '<b class="vd-sglab">内置平台</b><div class="vd-sheetgrid">' + built.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
-        (disk.length ? '<b class="vd-sglab">网盘</b><div class="vd-sheetgrid">' + disk.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
+        (plats.length ? '<b class="vd-sglab">内置平台</b><div class="vd-sheetgrid">' + plats.map(function (p) { return sheetCardHtml(p, curMode, avail); }).join('') + '</div>' : '') +
       '</div></div>';
   }
   function openPlatSheet(mode) {
@@ -121,6 +119,16 @@
   }
   function writePrefs(p) {
     try { if (FM.store && FM.store.write) { FM.store.write(PREF_KEY, p); if (FM.store.touch) FM.store.touch(PREF_KEY); } } catch (e) {}
+  }
+  /* 上次使用的在线平台（首页直达用；本地电影库作为平台之一但不记入，避免首页与本地页来回跳） */
+  const LAST_KEY = 'vd.lastPlatform';
+  function readLastMode() {
+    try { return (FM.store && FM.store.read) ? String(FM.store.read(LAST_KEY, '') || '') : ''; } catch (e) { return ''; }
+  }
+  function saveLastMode(mode) {
+    if (!mode || !PLATFORMS.some(function (p) { return p.id === mode; })) return;
+    if (readLastMode() === mode) return;
+    try { if (FM.store && FM.store.write) { FM.store.write(LAST_KEY, mode); if (FM.store.touch) FM.store.touch(LAST_KEY); } } catch (e) {}
   }
   function platVisible(p, id) {
     if (p.hidden.indexOf(id) >= 0) return false;
@@ -228,19 +236,7 @@
     return { k: 'feed', mode: mode, channel: '' };
   }
 
-  /* 频道头部的来源页签：本地影视（#/video） / 在线视频（#/video/online）。
-     桌面「连远程后端」模式下视频流 / 封面无法经远程代理，不显示在线页签。 */
-  function channelHead(active) {
-    const localTab = (on) => '<button type="button" class="vd-src-btn' + (on ? ' on' : '') + '" role="tab" aria-selected="' + on + '" data-vd-go="#/video">本地影视</button>';
-    if (isRemoteDesktop()) {
-      return '<div class="vd-srcbar" role="tablist" aria-label="影视来源">' + localTab(true) + '</div>';
-    }
-    const on = active === 'online';
-    return '<div class="vd-srcbar" role="tablist" aria-label="影视来源">' +
-      localTab(!on) +
-      '<button type="button" class="vd-src-btn' + (on ? ' on' : '') + '" role="tab" aria-selected="' + on + '" data-vd-go="' + HOME + '">在线视频</button>' +
-    '</div>';
-  }
+  /* 频道头部不再画「本地影视 / 在线视频」来源页签（与 MyDouyin 对齐，入口见本地影视页标题行 .vd-entry） */
 
   function shell(inner) {
     return '<div class="vd-inner">' + inner + '</div>';
@@ -303,40 +299,28 @@
         '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-act="retry">重试</button></div>'));
       return;
     }
+    /* 统一从左上角平台胶囊切换平台（不再单独做「选择来源」网格页）：
+       首页直达上次使用的平台（默认第一个可用平台），左上角胶囊呼出切换平台抽屉；本地电影库也是其中一个平台 */
     const modes = st.modes || [];
-    if (!modes.length) { box.innerHTML = shell(msgBox('暂无可用来源', '当前白名单里没有可用模式')); return; }
+    if (!modes.length) {
+      box.innerHTML = shell(msgBox('暂无可用来源', '当前白名单里没有可用模式，可到「平台设置」调整或在「切换平台」里打开本地电影库',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="' + HOME + '/settings">平台设置</button>' +
+        '<button type="button" class="vd-btn" data-vd-go="#/video">本地电影库</button></div>'));
+      return;
+    }
     const avail = {};
     modes.forEach(function (m) { if (m && m.id) avail[m.id] = m; });
-    const mcard = function (p) {
-      const m = avail[p.id];
-      const on = !!m;
-      /* 不再显示「需登录」角标：未点亮的平台仅「未开放」保留角标 */
-      const tag = !on && p.tag === 'off' ? '未开放' : '';
-      const mic = appicHtml(p);
-      const act = on ? 'data-vd-go="' + HOME + '/m/' + encodeURIComponent(p.id) + '"'
-        : 'data-vd-act="locked" data-vd-lock="' + esc(tag || '未开放') + '"';
-      return '<button type="button" class="vd-mcard' + (on ? ' on' : ' off') + '" ' + act + '>' +
-        mic + '<b>' + esc(p.label) + '</b>' +
-        (tag ? '<i class="vd-mtag">' + esc(tag) + '</i>' : '') +
-      '</button>';
-    };
     const prefs = readPrefs();
-    const plats = PLATFORMS.filter(function (p) { return platVisible(prefs, p.id); });
-    const diskOn = platVisible(prefs, NETDISK.id);
-    const netdisk = '<button type="button" class="vd-mcard on" data-vd-go="#/video">' +
-      appicHtml(NETDISK) + '<b>' + esc(NETDISK.label) + '</b></button>';
-    const cards = plats.map(mcard).join('');
-    const bodyHtml = (cards || diskOn)
-      ? (cards ? '<div class="vd-mgrid">' + cards + '</div>' : '') +
-        (diskOn ? '<div class="vd-mgroup">网盘</div><div class="vd-mgrid">' + netdisk + '</div>' : '')
-      : msgBox('平台已全部隐藏', '到「平台设置」里重新显示需要的平台',
-          '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="' + HOME + '/settings">平台设置</button></div>');
-    box.innerHTML = shell(
-      '<div class="vd-sec-head">' +
-        '<div class="vd-sec-t">选择来源</div>' +
-        '<button type="button" class="vd-setbtn" data-vd-go="' + HOME + '/settings">' + IC.gear + '<span>平台设置</span></button>' +
-      '</div>' + bodyHtml
-    );
+    const lit = PLATFORMS.filter(function (p) { return platVisible(prefs, p.id) && !!avail[p.id]; });
+    if (!lit.length) {
+      if (platVisible(prefs, NETDISK.id)) { replaceHash('#/video'); return; }
+      box.innerHTML = shell(msgBox('平台已全部隐藏', '到「平台设置」里重新显示需要的平台',
+        '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="' + HOME + '/settings">平台设置</button></div>'));
+      return;
+    }
+    const last = readLastMode();
+    const pick = lit.find(function (p) { return p.id === last; }) || lit[0];
+    replaceHash(HOME + '/m/' + encodeURIComponent(pick.id));
   }
 
   /* 设置 · 平台显隐与分组（mockup 7b/7c，语义对齐 MyDouyin PhoneSettingsSubpages.kt） */
@@ -874,15 +858,16 @@
     const box = document.createElement('div');
     box.className = 'vd-page';
     if (isRemoteDesktop()) {
-      box.innerHTML = channelHead('online') + '<div class="vd-body">' +
+      box.innerHTML = '<div class="vd-body">' +
         shell(msgBox('在线视频需在本机访问', '当前桌面端连接的是远程后端，视频流与封面无法经远程代理播放。请在本机桌面端、浏览器或手机端打开在线视频。',
           '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="#/video">返回本地影视</button></div>')) + '</div>';
       return box;
     }
     const route = parse(sub);
+    if (route.mode) saveLastMode(route.mode);
     const accent = ACCENT[route.mode];
     if (accent) { try { box.style.setProperty('--vd-accent', accent); } catch (e) {} }
-    box.innerHTML = channelHead('online') + '<div class="vd-body"></div>';
+    box.innerHTML = '<div class="vd-body"></div>';
     const body = box.querySelector('.vd-body');
     if (route.k === 'home') renderHome(body, token);
     else if (route.k === 'settings') renderSettings(body, token);
@@ -1050,5 +1035,5 @@
     }
   });
 
-  FM.videoUI = { channelHead: channelHead, view: view };
+  FM.videoUI = { view: view, platPill: platPill };
 })();

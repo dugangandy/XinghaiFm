@@ -1890,8 +1890,8 @@
     document.body.classList.toggle('abcat-route', abcatRoute);
     /* 喜马拉雅在线频道：自带频道头部，手机端收起壳层顶栏（见 css/xmly.css） */
     document.body.classList.toggle('xmly-route', state.view === 'xmly' && !state.q);
-    /* 在线视频：复用影视频道头部（本地影视 / 在线视频来源页签），手机端同样收起壳层顶栏 */
-    document.body.classList.toggle('vd-route', state.view === 'videoOnline' && !state.q);
+    /* 影视频道（本地影视 / 在线视频）：页面自带头部，手机端收起壳层顶栏（见 mobile.css，来源页签已去掉） */
+    document.body.classList.toggle('vd-route', (state.view === 'videoOnline' || state.view === 'video') && !state.q);
     /* 主播详情页：整页铺暖色底（沿用全屏播放器 #9C4324 色系，见 css/xmly.css） */
     const xmlyAnchor = state.view === 'xmly' && !state.q && !!state.xmlySub && state.xmlySub[0] === 'anchor';
     document.body.classList.toggle('xmly-anchor-route', xmlyAnchor);
@@ -10789,15 +10789,16 @@
     const name = browseName(B);
     const foreign = B.foreign;
     const wrap = U.el('div');
-    /* 影视频道的来源页签：本地影视 / 在线视频（与有声书频道的来源切换同位置） */
-    const vhead = (FM.videoUI && FM.videoUI.channelHead) ? FM.videoUI.channelHead('local') : '';
-    const head = '<div class="view-head"><div>' +
-          '<div class="page-title">影视</div>' +
-          '<div class="page-sub">' + esc(name) + '</div>' +
+    /* 影视频道顶部不再放「本地影视 / 在线视频」来源页签（与 MyDouyin 对齐）：
+       左上角平台胶囊呼出切换平台抽屉（本地电影库是其中一个平台） */
+    const pill = (FM.videoUI && FM.videoUI.platPill) ? FM.videoUI.platPill('netdisk') : '';
+    const head = '<div class="view-head"><div class="vd-head-l">' + pill +
+          '<div><div class="page-title">影视</div>' +
+          '<div class="page-sub">' + esc(name) + '</div></div>' +
         '</div></div>';
     if (!B.model) {
       /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
-      wrap.innerHTML = vhead + head + abNoIndexHtml(B, 'video');
+      wrap.innerHTML = head + abNoIndexHtml(B, 'video');
       bindAbScan(wrap, B);
       if (foreign && B.libId) wrap.dataset.browse = B.libId;
       return wrap;
@@ -10805,7 +10806,7 @@
     const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
     if (foreign && B.libId) wrap.dataset.browse = B.libId;
     const emptyHead = foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视';
-    wrap.innerHTML = vhead + head +
+    wrap.innerHTML = head +
       (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
         : '<div class="empty"><div class="empty-art">' + icon('video') + '</div>' +
           '<h3>' + emptyHead + '</h3><p>当前影视来源库没有视频文件。</p></div>');

@@ -833,6 +833,9 @@ body.app-fs .vstage{
   /* 音乐频道：顶栏收起，推荐/发现/榜单/歌手/精选与搜索胶囊坐在页面最顶部（样式见 online.css 的 .oh-head） */
   body.music-route .topbar{display:none !important}
   body.music-route .view{padding-top:calc(var(--sat) + 8px)}
+  /* 影视频道（本地影视 / 在线视频）：页面自带头部，手机端收起壳层顶栏（品牌 + 搜索） */
+  body.vd-route .topbar{display:none !important}
+  body.vd-route .view{padding-top:calc(var(--sat) + 8px)}
   .radio-view .radio-toolbar{padding:6px 2px 10px}
   .radio-view .radio-tabs{width:100%;gap:2px}
   .radio-view .radio-tabs .r-scope{flex:1;height:46px;padding:0 4px;font-size:18px}
