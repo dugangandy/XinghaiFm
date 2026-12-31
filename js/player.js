@@ -1349,8 +1349,9 @@
     return !!(prev && prev.done);
   }
 
-  /* 落盘：播放中每 4 秒一次，切集 / 暂停 / 拖动 / 进后台 / 退出时立即写。
-     push=false 只写本地、远程仍走 10 秒节流（拖动用）。 */
+  /* 落盘：播放中每 4 秒写本地一次，切集 / 暂停 / 拖动 / 进后台 / 退出时立即写。
+     push=false 只写本地、远端仍走 15 秒节流（拖动用）。 */
+  const REMOTE_PROGRESS_MS = 15000;
   function saveProgress(force, push) {
     if (!cur || !media.src || mediaTrackId !== cur.id) return;
     /* 直播没有进度概念：duration 是 Infinity，落盘没意义；在线音乐不在资源库里，也不写进度 */
@@ -1359,15 +1360,20 @@
     if (!force && now - saveAt < 4000) return;
     const d = isFinite(media.duration) ? media.duration : (cur.duration || 0);
     const p = media.currentTime || 0;
+    const pushNow = push == null ? !!force : push;
     /* 云听在线章节：进度写 user_progress(lib_root='yting')，不进本地库；不同步云端历史 */
     if (cur.yting) {
       const prevY = trackProgressOf(cur);
       const doneY = (d > 0 && p / d > 0.965) || !!(prevY && prevY.done);
       const sigY = cur.id + '|' + Math.round(p * 10) + '|' + Math.round(d) + '|' + (doneY ? 1 : 0);
-      if (sigY === savedSig) return;
+      if (sigY === savedSig) {
+        /* 位置没变也不能吞掉强制补发：暂停 / 退出时要把 pending 立刻送出去 */
+        if (pushNow && FM.xmly && FM.xmly.flushProgress) FM.xmly.flushProgress('yting');
+        return;
+      }
       savedSig = sigY;
       saveAt = now;
-      if (FM.xmly && FM.xmly.saveProgress) FM.xmly.saveProgress('yting:' + (cur.trackId || cur.id), p, d, doneY, 'yting');
+      if (FM.xmly && FM.xmly.saveProgress) FM.xmly.saveProgress('yting:' + (cur.trackId || cur.id), p, d, doneY, 'yting', pushNow);
       return;
     }
     /* 喜马拉雅在线章节：进度写 user_progress(lib_root='xmly')，不进本地库 */
@@ -1375,10 +1381,13 @@
       const prevX = trackProgressOf(cur);
       const doneX = (d > 0 && p / d > 0.965) || !!(prevX && prevX.done);
       const sigX = cur.id + '|' + Math.round(p * 10) + '|' + Math.round(d) + '|' + (doneX ? 1 : 0);
-      if (sigX === savedSig) return;
+      if (sigX === savedSig) {
+        if (pushNow && FM.xmly && FM.xmly.flushProgress) FM.xmly.flushProgress('xmly');
+        return;
+      }
       savedSig = sigX;
       saveAt = now;
-      if (FM.xmly && FM.xmly.saveProgress) FM.xmly.saveProgress(cur.trackId || cur.id, p, d, doneX);
+      if (FM.xmly && FM.xmly.saveProgress) FM.xmly.saveProgress(cur.trackId || cur.id, p, d, doneX, undefined, pushNow);
       /* 云端收听记录：听完立即上报；听中每 60 秒节流上报一次，失败静默（未登录/离线不影响本地播放） */
       if (FM.xmly && typeof FM.xmly.historySync === 'function' && (doneX || p >= 5) && (doneX || now - xmlySyncAt > 60000)) {
         xmlySyncAt = now;
@@ -1395,8 +1404,7 @@
     savedSig = sig;
     saveAt = now;
     FM.lib.setProgress(cur.id, p, d, done);
-    const pushNow = push == null ? !!force : push;
-    if (FM.fs.canSyncMeta() && (pushNow || now - remoteSaveAt > 10000)) {
+    if (FM.fs.canSyncMeta() && (pushNow || now - remoteSaveAt > REMOTE_PROGRESS_MS)) {
       remoteSaveAt = now;
       FM.fs.pushProgress({ id: cur.id, p: p, d: d, t: now, done: done });
     }

@@ -54,7 +54,7 @@ function load(opts) {
   };
   const win = { FM: FM, fmNative: o.fmNative || null, fmAndroid: o.fmAndroid || null };
   win.window = win;
-  /* 假定时器：便于验证 1500ms 合并落盘，也不拖慢测试进程 */
+  /* 假定时器：便于验证 15 秒合并上传，也不拖慢测试进程 */
   const timers = new Map();
   let tid = 1;
   const sandbox = {
@@ -239,7 +239,7 @@ test('偏好/搜索历史/最近收听：去重、上限与非法值兜底', asy
   assert.strictEqual(recent.filter(x => x.trackId === '5').length, 1, '同一声音不重复');
 });
 
-test('本地进度：加载、xmly: 前缀双查、防旧写回、1500ms 合并落盘、失败放回重试', async function () {
+test('本地进度：加载、xmly: 前缀双查、防旧写回、15 秒合并上传、失败放回重试', async function () {
   const env = load();
   const posts = [];
   env.setHandler((rec) => {
@@ -260,12 +260,12 @@ test('本地进度：加载、xmly: 前缀双查、防旧写回、1500ms 合并�
   assert.strictEqual(env.X.progressOf(200).p, 10, '旧的写入被丢弃');
   assert.strictEqual(env.timers.size, 0, '没有待落盘内容不排定时器');
 
-  /* 连续两次保存只排一个 1500ms 定时器，落盘取最新值 */
+  /* 连续两次保存只排一个 15 秒定时器，落盘取最新值 */
   env.X._internals.setProgMapForTest({});
   env.X.saveProgress(300, 5, 100, false);
   env.X.saveProgress(300, 9, 100, false);
   assert.strictEqual(env.timers.size, 1);
-  assert.strictEqual(Array.from(env.timers.values())[0].ms, 1500);
+  assert.strictEqual(Array.from(env.timers.values())[0].ms, 15000);
   env.runTimers();
   await tick(20);
   assert.strictEqual(posts.length, 1);

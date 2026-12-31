@@ -189,7 +189,7 @@
       const pg = e.nativeOwns
         ? { p: (Number(e.ns.pos) || 0) / 1000, d: (Number(e.ns.dur) || 0) / 1000 }
         : progressFor(t);
-      pushProgress(pg.p, pg.d);
+      pushProgress(pg.p, pg.d, true);
       lastPushKey = key;   /* 桥断了就走不到这里：下次回前台还会补推一次 */
     } catch (err) {
       /* 桥断了不影响播放 */
@@ -591,22 +591,26 @@
     }
   };
 
-  /* 播放进度 → 锁屏/通知栏进度条（节流到 1s；seek 大跳变或切集后首帧立即推） */
+  /* 播放进度 → 锁屏/通知栏进度条（节流到 1s；seek 大跳变或切集后首帧立即推）。
+     安卓原生播放时 PlaybackService 由原生 audioTick 每秒更新，网页这一路只在页面
+     可见时补；藏到后台后停掉每秒 setProgress，少走一次跨 JNI。播放 / 暂停 / 切集等
+     事件走 syncMedia 的 force=true，不会被隐藏态拦掉。 */
   let lastProgPush = 0;
   let lastPos = -1;
   let forceNextTime = false;
-  function pushProgress(cur, dur) {
+  function pushProgress(cur, dur, force) {
     const pos = Math.round((cur || 0) * 1000);
     const d = Math.round((dur || 0) * 1000);
     const now = Date.now();
     const jumped = lastPos >= 0 && Math.abs(pos - lastPos) > 2000;
-    if (!forceNextTime && !jumped && now - lastProgPush < 1000) return;
+    if (!force && !forceNextTime && !jumped && document.hidden) return;
+    if (!force && !forceNextTime && !jumped && now - lastProgPush < 1000) return;
     forceNextTime = false;
     lastProgPush = now;
     lastPos = pos;
     try { NATIVE.setProgress(pos, d); } catch (e) {}
   }
-  FM.player.on('time', pushProgress);
+  FM.player.on('time', function (cur, dur) { pushProgress(cur, dur, false); });
   /* 切集后第一帧带新时长，必须立即推，否则锁屏会短暂沿用上一集的时长 */
   FM.player.on('track', function () { forceNextTime = true; lastPos = -1; });
 

@@ -342,9 +342,10 @@
   }
 
   /* ── 本地进度（复用 user_progress：喜马拉雅 lib_root='xmly'，云听 lib_root='yting'，按用户隔离）── */
+  const PROGRESS_UPLOAD_MS = 15000;
   const progStores = {
-    xmly: { map: {}, loaded: false, loading: null, timer: 0, pending: {} },
-    yting: { map: {}, loaded: false, loading: null, timer: 0, pending: {} }
+    xmly: { map: {}, loaded: false, loading: null, timer: 0, timerDue: 0, pending: {}, sending: null, forceNext: false, notBefore: 0 },
+    yting: { map: {}, loaded: false, loading: null, timer: 0, timerDue: 0, pending: {}, sending: null, forceNext: false, notBefore: 0 }
   };
   function progStoreOf(src) { return progStores[src === 'yting' ? 'yting' : 'xmly']; }
   function loadProgress(force, src) {
@@ -377,7 +378,66 @@
     const hit = st.map[prefix + key] || st.map[key];
     return hit || null;
   }
-  function saveProgress(trackId, p, d, done, src) {
+  function hasPendingProgress(st) {
+    return Object.keys(st.pending).length > 0;
+  }
+
+  /* 定时上传：首次待发起 15 秒窗口，后续保存不重置；发送结束后按 notBefore
+     排下一轮，保证同一来源的周期请求不会快于 15 秒一次。 */
+  function scheduleProgressUpload(src, afterSend) {
+    const st = progStoreOf(src);
+    if (st.timer || st.sending) return;
+    /* 发送结束后仍按固定窗口排下一拍（播放中每 4 秒必有新进度），
+       到点没内容就空转一次，避免每次都从「下一次保存」重新起算把周期拖长。 */
+    if (!afterSend && !hasPendingProgress(st)) return;
+    const now = Date.now();
+    const notBefore = st.notBefore || 0;
+    const due = afterSend ? Math.max(now, notBefore) : Math.max(now + PROGRESS_UPLOAD_MS, notBefore);
+    st.timerDue = due;
+    st.timer = setTimeout(function () {
+      st.timer = 0;
+      st.timerDue = 0;
+      if (hasPendingProgress(st)) sendProgress(src);
+    }, Math.max(0, due - now));
+  }
+
+  /* 同一来源单飞。发送期间新保存的进度留在 pending；期间收到强制补发，
+     当前请求结束后再发一次，不能把暂停时的最后几秒吞掉。 */
+  async function sendProgress(src) {
+    const st = progStoreOf(src);
+    if (st.sending) return st.sending;
+    if (!hasPendingProgress(st)) return { ok: true, count: 0 };
+    st.sending = (async function () {
+      let last = { ok: true, count: 0 };
+      while (hasPendingProgress(st)) {
+        const yt = src === 'yting';
+        const items = {};
+        Object.keys(st.pending).forEach(function (k) { items[k] = st.pending[k]; delete st.pending[k]; });
+        const startedAt = Date.now();
+        st.notBefore = startedAt + PROGRESS_UPLOAD_MS;
+        let failed = false;
+        try {
+          last = await call('progressPut', { items: items }, { source: yt ? 'yting' : 'xmly' });
+        } catch (e) {
+          failed = true;
+          /* 写失败放回待写队列；已有更新的 pending 不能被旧记录盖掉。重试不早于失败后 15 秒 */
+          Object.keys(items).forEach(function (k) { if (!st.pending[k]) st.pending[k] = items[k]; });
+          st.notBefore = Date.now() + PROGRESS_UPLOAD_MS;
+          last = { ok: false, error: (e && e.message) || '进度保存失败' };
+        }
+        if (failed) { st.forceNext = false; break; }
+        if (!st.forceNext) break;
+        st.forceNext = false;
+      }
+      st.forceNext = false;
+      st.sending = null;
+      scheduleProgressUpload(src, true);
+      return last;
+    })();
+    return st.sending;
+  }
+
+  function saveProgress(trackId, p, d, done, src, force) {
     const raw = String(trackId == null ? '' : trackId).trim();
     const yt = src === 'yting' || /^yting:/.test(raw);
     const key = normId(raw);
@@ -391,23 +451,30 @@
     st.pending[id] = rec;
     const keys = Object.keys(st.pending);
     if (keys.length > PROGRESS_MAX) delete st.pending[keys[0]];
-    clearTimeout(st.timer);
-    st.timer = setTimeout(function () { flushProgress(yt ? 'yting' : 'xmly'); }, 1500);
-  }
-  async function flushProgress(src) {
-    const yt = src === 'yting';
-    const st = progStoreOf(src);
-    st.timer = 0;
-    const items = {};
-    Object.keys(st.pending).forEach(function (k) { items[k] = st.pending[k]; delete st.pending[k]; });
-    if (!Object.keys(items).length) return { ok: true, count: 0 };
-    try {
-      return await call('progressPut', { items: items }, { source: yt ? 'yting' : 'xmly' });
-    } catch (e) {
-      /* 写失败放回待写队列，下次再试（不阻塞播放） */
-      Object.keys(items).forEach(function (k) { if (!st.pending[k]) st.pending[k] = items[k]; });
-      return { ok: false, error: (e && e.message) || '进度保存失败' };
+    if (force) { flushProgress(yt ? 'yting' : 'xmly'); return; }
+    /* 后台 WebView 会节流 setTimeout：定时器已过点却还没触发时，靠这次保存直接补发 */
+    const srcKey = yt ? 'yting' : 'xmly';
+    if (st.timerDue && Date.now() >= st.timerDue && !st.sending) {
+      clearTimeout(st.timer);
+      st.timer = 0;
+      st.timerDue = 0;
+      sendProgress(srcKey);
+      return;
     }
+    scheduleProgressUpload(srcKey, false);
+  }
+
+  /* 默认立即发送（暂停 / 切集 / 隐藏 / 外部“标记已听完”都走这里）；
+     正在上传时只记一次待补发，不并发。 */
+  function flushProgress(src) {
+    const st = progStoreOf(src);
+    if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+    st.timerDue = 0;
+    if (st.sending) {
+      st.forceNext = true;
+      return st.sending;
+    }
+    return sendProgress(src);
   }
   function progressPut(id, p, d, done, t, src) {
     return call('progressPut', { id: id, p: p, d: d, done: !!done, t: t || Date.now() }, { source: src === 'yting' ? 'yting' : 'xmly' });

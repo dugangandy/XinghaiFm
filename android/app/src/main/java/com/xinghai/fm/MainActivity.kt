@@ -1052,7 +1052,10 @@ class MainActivity : Activity() {
         ap.refreshStateCache()
         val svc = PlaybackService.current
         if (svc != null && VideoPlayerActivity.current == null) {
-            svc.updatePlaying(ap.isPlaying)
+            /* 播放态只在变化时推：updatePlaying 同态分支会 refresh(notify=true)，而本函数
+               每秒被 audioTick 叫一次，照旧每秒重建并提交一次通知栏。位置仍按秒更新，
+               这条只改 PlaybackState，不会动通知。 */
+            if (svc.isPlaying != ap.isPlaying) svc.updatePlaying(ap.isPlaying)
             val d = ap.duration
             if (d > 0) svc.updateProgress(ap.position, d)
         }
