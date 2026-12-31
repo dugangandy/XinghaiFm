@@ -16518,6 +16518,7 @@
   let mpLrcOpen = false;       // 全屏歌词页是否展开（#sheet.mp-lrc-open）
   let mpLrcState = '';         // '' 已就绪 / 'loading' 加载中 / 'empty' 暂无歌词
   let mpLrcNotice = '';        // 暂无歌词时的补充说明
+  let mpLrcPure = false;       // 在线取词成功但无歌词（纯音乐）：歌词区显示「纯音乐，请欣赏」
   /* 歌词页显示偏好：字体 / 模糊 / 字号 / 对齐（存 FM.store 的 mp.lrcPrefs） */
   let mpLrcPrefs = { font: 'default', blur: true, size: 1, align: 'left' };
   let mpLrcPrefsKey = '';      // 上次落到 #mpLrcView 的偏好指纹（值没变就不重复写属性）
@@ -16862,9 +16863,16 @@
       }
     }
     if (!music || mpLrcState !== '' || !mpLrcLines.length) {
-      const strong = mpLrcState === 'loading' ? '正在加载歌词…' : '暂无歌词';
-      const note = mpLrcState === 'loading' ? '马上就好' : (mpLrcNotice || '暂未获取到歌词');
-      list.innerHTML = '<div class="mp-lrc-empty"><strong>' + esc(strong) + '</strong><span>' + esc(note) + '</span></div>';
+      let html;
+      if (mpLrcState !== 'loading' && mpLrcPure) {
+        /* 纯音乐（无歌词）：按网易云样式显示单行提示，复用歌词行高亮样式 */
+        html = '<div class="mp-lrc-line on">纯音乐，请欣赏</div>';
+      } else {
+        const strong = mpLrcState === 'loading' ? '正在加载歌词…' : '暂无歌词';
+        const note = mpLrcState === 'loading' ? '马上就好' : (mpLrcNotice || '暂未获取到歌词');
+        html = '<div class="mp-lrc-empty"><strong>' + esc(strong) + '</strong><span>' + esc(note) + '</span></div>';
+      }
+      list.innerHTML = html;
       mpLrcLineEls = null;
       mpLrcLastIdx = -2;
     } else {
@@ -17101,6 +17109,7 @@
       mpLrcIdx = -1;
       mpLrcState = '';
       mpLrcNotice = '';
+      mpLrcPure = false;
       mpSyncLyricPreview();
       mpRenderLrcPage();
       return;
@@ -17113,6 +17122,7 @@
       mpLrcIdx = -1;
       mpLrcState = 'empty';
       mpLrcNotice = '本地音频暂未提供歌词';
+      mpLrcPure = false;
       mpSyncLyricPreview();
       mpRenderLrcPage();
       return;
@@ -17124,12 +17134,14 @@
     mpLrcIdx = -1;
     mpLrcState = 'loading';
     mpLrcNotice = '';
+    mpLrcPure = false;
     mpSyncLyricPreview();
     mpRenderLrcPage();
     const seq = ++mpLrcSeq;
     if (!FM.online || !FM.online.lyric) {
       mpLrcState = 'empty';
       mpLrcNotice = '暂未获取到歌词';
+      mpLrcPure = false;
       mpSyncLyricPreview();
       mpRenderLrcPage();
       return;
@@ -17140,13 +17152,15 @@
       mpLrcIdx = -1;
       if (!mpLrcLines.length) {
         mpLrcState = 'empty';
-        mpLrcNotice = '暂未获取到歌词';
+        mpLrcNotice = '';
+        mpLrcPure = true;
         mpSyncLyricPreview();
         mpRenderLrcPage();
         return;
       }
       mpLrcState = '';
       mpLrcNotice = '';
+      mpLrcPure = false;
       mpSyncLyricPreview();
       mpSyncLyricPreviewText();
       mpPaintLyric(P.media ? P.media.currentTime : 0);
@@ -17157,6 +17171,7 @@
       mpLrcMid = '';
       mpLrcState = 'empty';
       mpLrcNotice = '暂未获取到歌词';
+      mpLrcPure = false;
       mpSyncLyricPreview();
       mpRenderLrcPage();
     });
