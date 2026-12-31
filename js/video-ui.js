@@ -131,6 +131,7 @@
     const video = ST.video;
     ST.video = null;
     if (video) {
+      try { video._vdReport = null; } catch (e) {}
       try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
     }
     if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
@@ -421,6 +422,13 @@
     const playing = !!(ST.video && !ST.video.paused && !ST.video.ended);
     imm.root.classList.toggle('is-playing', playing);
   }
+  function immRateLabel(rate) { return !rate || rate === 1 ? '倍速' : (rate + '×'); }
+  function showImmMsg(slide, text) {
+    const msg = slide && slide.querySelector('.vd-immmsg');
+    if (!msg) return;
+    msg.hidden = false;
+    msg.textContent = text;
+  }
   function paintImmProgress(slide, video) {
     const prog = slide && slide.querySelector('.vd-immprog');
     if (!prog) return;
@@ -430,6 +438,51 @@
     const dot = prog.querySelector('.vd-dot');
     if (played) played.style.width = (r * 100) + '%';
     if (dot) dot.style.left = (r * 100) + '%';
+  }
+  /* 每屏 video 只绑一次监听：来回滑动不累积处理器；每次激活只更新 video._vdReport 绑定 */
+  function bindSlideVideo(slide, video) {
+    if (video._vdBound) return;
+    video._vdBound = true;
+    video.addEventListener('error', function () {
+      if (ST.video === video) showImmMsg(slide, '此内容无法播放（编码或线路不支持）');
+    });
+    video.addEventListener('loadedmetadata', function () {
+      const s = ST.session;
+      if (ST.video !== video || !s) return;
+      const pos = Number(s.resumePositionSec) || 0;
+      if (!s.isLive && pos > 3 && isFinite(video.duration) && pos < video.duration - 2) {
+        try { video.currentTime = pos; } catch (e) {}
+      }
+    });
+    video.addEventListener('timeupdate', function () { if (ST.video === video) paintImmProgress(slide, video); });
+    video.addEventListener('play', function () {
+      if (ST.video !== video) return;
+      const pb = slide.querySelector('.vd-immplay');
+      if (pb) pb.hidden = true;
+      paintImmPlaying(ST.imm);
+    });
+    video.addEventListener('pause', function () {
+      if (ST.video !== video) return;
+      paintImmPlaying(ST.imm);
+      if (video.ended) return;
+      if (typeof video._vdReport === 'function') video._vdReport(false);
+      const pb = slide.querySelector('.vd-immplay');
+      if (pb) pb.hidden = false;
+    });
+    video.addEventListener('ended', function () {
+      if (ST.video !== video) return;
+      if (typeof video._vdReport === 'function') video._vdReport(true);
+      paintImmPlaying(ST.imm);
+      const imm = ST.imm;
+      if (!imm) return;
+      const idx = Number(slide.getAttribute('data-vd-slide'));
+      if (idx + 1 < imm.items.length) {
+        const next = imm.feed.querySelector('.vd-slide[data-vd-slide="' + (idx + 1) + '"]');
+        if (next) {
+          try { imm.feed.scrollTo({ top: next.offsetTop, behavior: 'smooth' }); } catch (e) { imm.feed.scrollTop = next.offsetTop; }
+        }
+      }
+    });
   }
 
   function activateSlide(feed, idx, token) {
@@ -446,10 +499,12 @@
     const seq = ++imm.seq;
     msg.hidden = true;
     playBtn.hidden = true;
+    const rateEm = slide.querySelector('[data-vd-act="immRate"] em');
+    if (rateEm) rateEm.textContent = immRateLabel(imm.rate);
+    bindSlideVideo(slide, video);
     const setMsg = function (text) {
       if (ST.imm !== imm || imm.seq !== seq) return;
-      msg.hidden = false;
-      msg.textContent = text;
+      showImmMsg(slide, text);
     };
     (async function () {
       try {
@@ -466,43 +521,15 @@
         if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) return;
         if (!stream) { setMsg('无法播放：没有拿到播放地址，滑动看下一个'); return; }
         ST.video = video;
-        const fail = function (text) { if (ST.video === video && ST.imm === imm) setMsg(text); };
-        video.addEventListener('error', function () { fail('此内容无法播放（编码或线路不支持）'); });
-        mountStream(video, session, stream, function () { fail('视频流加载失败，滑动看下一个'); });
-        video.addEventListener('loadedmetadata', function () {
-          if (ST.video !== video) return;
-          const pos = Number(session.resumePositionSec) || 0;
-          if (!session.isLive && pos > 3 && isFinite(video.duration) && pos < video.duration - 2) {
-            try { video.currentTime = pos; } catch (e) {}
-          }
-        });
-        video.addEventListener('timeupdate', function () { if (ST.video === video) paintImmProgress(slide, video); });
         /* report 绑定本次的 video + session：切屏/离页后旧事件一律丢弃（与播放页同一约定） */
         const report = function (finished) {
           if (ST.video !== video || ST.session !== session) return;
           try { FM.video.progress(progressBody(session, video, finished)); } catch (e) {}
         };
         ST.report = report;
-        video.addEventListener('play', function () {
-          if (ST.video !== video) return;
-          playBtn.hidden = true;
-          paintImmPlaying(imm);
-        });
-        video.addEventListener('pause', function () {
-          if (ST.video !== video) return;
-          paintImmPlaying(imm);
-          if (!video.ended) { report(false); playBtn.hidden = false; }
-        });
-        video.addEventListener('ended', function () {
-          if (ST.video !== video) return;
-          report(true);
-          paintImmPlaying(imm);
-          if (idx + 1 < imm.items.length) {
-            const next = feed.querySelector('.vd-slide[data-vd-slide="' + (idx + 1) + '"]');
-            if (next) {
-              try { feed.scrollTo({ top: next.offsetTop, behavior: 'smooth' }); } catch (e) { feed.scrollTop = next.offsetTop; }
-            }
-          }
+        video._vdReport = report;
+        mountStream(video, session, stream, function () {
+          if (ST.video === video && ST.imm === imm) showImmMsg(slide, '视频流加载失败，滑动看下一个');
         });
         if (ST.timer) clearInterval(ST.timer);
         ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
@@ -525,7 +552,9 @@
       if (ST.imm !== imm || ST.token !== token) return;
       imm.loading = false;
       const more = (fd && fd.items) || [];
-      imm.cursor = (fd && fd.cursor) || '';
+      const nextCursor = (fd && fd.cursor) || '';
+      /* 游标不前进就停，避免反复追加同一页 */
+      imm.cursor = nextCursor === imm.cursor ? '' : nextCursor;
       if (!more.length) return;
       const start = imm.items.length;
       imm.feed.insertAdjacentHTML('beforeend', more.map(function (it, i) { return slideHtml(imm.mode, it, start + i); }).join(''));
@@ -561,17 +590,17 @@
       cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null
     };
 
-    /* 进度条：点击 / 拖动 seek 激活中的 slide（只响应 ST.video 所在那一屏） */
-    let drag = false;
-    const seekAt = function (ev) {
+    /* 进度条：点击 / 拖动 seek 激活中的 slide（只响应 ST.video 所在那一屏）
+       capture 挂在进度条自身而不是 feed：挂在 feed 上时 pointermove 的 target 会变成 feed，
+       closest('.vd-immprog') 取不到，拖动就只剩按下那一下生效 */
+    let dragProg = null;
+    const seekAt = function (ev, prog) {
       const v = ST.video;
-      if (!v || ST.imm !== imm) return;
-      const t = ev.target && ev.target.closest ? ev.target.closest('.vd-immprog') : null;
-      if (!t) return;
-      const slide = t.closest('.vd-slide');
+      if (!v || ST.imm !== imm || !prog) return;
+      const slide = prog.closest('.vd-slide');
       if (!slide || slide.querySelector('video') !== v) return;
       if (!isFinite(v.duration) || v.duration <= 0) return;
-      const r = t.getBoundingClientRect();
+      const r = prog.getBoundingClientRect();
       if (!r.width) return;
       const x = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
       try { v.currentTime = x * v.duration; } catch (e) {}
@@ -580,13 +609,13 @@
     feed.addEventListener('pointerdown', function (ev) {
       const t = ev.target && ev.target.closest ? ev.target.closest('.vd-immprog') : null;
       if (!t) return;
-      drag = true;
-      try { feed.setPointerCapture(ev.pointerId); } catch (e) {}
-      seekAt(ev);
+      dragProg = t;
+      try { t.setPointerCapture(ev.pointerId); } catch (e) {}
+      seekAt(ev, t);
       ev.preventDefault();
     });
-    feed.addEventListener('pointermove', function (ev) { if (drag) seekAt(ev); });
-    const endDrag = function () { drag = false; };
+    feed.addEventListener('pointermove', function (ev) { if (dragProg) seekAt(ev, dragProg); });
+    const endDrag = function () { dragProg = null; };
     feed.addEventListener('pointerup', endDrag);
     feed.addEventListener('pointercancel', endDrag);
     /* 点画面空白处播放 / 暂停（按钮、链接各自走自己的委托） */
@@ -902,7 +931,7 @@
         const rates = [1, 1.25, 1.5, 2];
         imm.rate = rates[(rates.indexOf(imm.rate) + 1) % rates.length];
         if (ST.video) { try { ST.video.playbackRate = imm.rate; } catch (e) {} }
-        const label = imm.rate === 1 ? '倍速' : (imm.rate + '×');
+        const label = immRateLabel(imm.rate);
         const ems = page ? page.querySelectorAll('[data-vd-act="immRate"] em') : [];
         for (let i = 0; i < ems.length; i++) ems[i].textContent = label;
       } else if (act === 'immShare') {
@@ -939,10 +968,14 @@
       try { ST.report(false); } catch (e) {}
     }
   });
-  /* 离开在线视频路由时兜底清理：沉浸流的 body.vd-imm 与播放会话不依赖下一次 view() 调用 */
+  /* 离开在线视频路由时兜底清理：作废在途异步渲染（token 递增），并清沉浸流与播放会话——
+     否则在 feed / play 解析途中切走，回调仍会通过 token 校验，在已摘除的 DOM 上建沉浸流并后台出声 */
   window.addEventListener('hashchange', function () {
     const h = location.hash || '';
-    if (!/^#\/video\/online(\/|$)/.test(h) && (ST.imm || ST.video || ST.session)) cleanup();
+    if (!/^#\/video\/online(\/|$)/.test(h)) {
+      ST.token++;
+      cleanup();
+    }
   });
 
   FM.videoUI = { channelHead: channelHead, view: view };
