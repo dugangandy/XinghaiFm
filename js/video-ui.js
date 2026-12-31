@@ -15,17 +15,73 @@
   const ACCENT = { bili: '#FB7299', hongguo: '#FF4D3D', live: '#10B981' };
   /* 切换平台页的展示目录：与效果图 plan/video-online-mockup.html 一致。
      仅 KNOWN_MODES（B 站/红果/聚合直播）可能点亮；其余灰显占位——
-     真实可用性以后端 status.modes 为准，这里只是「设计目标」展示。 */
+     真实可用性以后端 status.modes 为准，这里只是「设计目标」展示。
+     group/desc/proxy 供「设置 · 平台显隐与分组」页复用（文案对齐 MyDouyin 安卓端 modeTagline）。 */
   const PLATFORMS = [
-    { id: 'douyin',  label: '抖音',    glyph: '♪', tag: 'login' },
-    { id: 'tiktok',  label: 'TikTok',  tag: 'login' },
-    { id: 'hongguo', label: '红果',    glyph: '果', grad: 'linear-gradient(135deg,#FF5A5F,#E23D2D)' },
-    { id: 'bili',    label: 'B 站',    glyph: 'B',  grad: 'linear-gradient(135deg,#FB7299,#D64371)' },
-    { id: 'youtube', label: 'YouTube', glyph: '▶', tag: 'login' },
-    { id: 'renren',  label: '人人',    glyph: '人', tag: 'login' },
-    { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off' },
-    { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)' }
+    { id: 'douyin',  label: '抖音',    glyph: '♪', tag: 'login', group: '短视频', desc: '短视频、精选长视频与直播' },
+    { id: 'tiktok',  label: 'TikTok',  tag: 'login', proxy: true, group: '短视频', desc: 'For You · 字幕译中 · 海外代理隔离' },
+    { id: 'hongguo', label: '红果',    glyph: '果', grad: 'linear-gradient(135deg,#FF5A5F,#E23D2D)', group: '红果', desc: '免登录看真人短剧与漫剧' },
+    { id: 'bili',    label: 'B 站',    glyph: 'B',  grad: 'linear-gradient(135deg,#FB7299,#D64371)', group: '视频社区', desc: 'App / 网页双推荐 · 分段弹幕' },
+    { id: 'youtube', label: 'YouTube', glyph: '▶', tag: 'login', proxy: true, group: '视频社区', desc: '纯原生硬解 · 双语字幕与章节' },
+    { id: 'renren',  label: '人人',    glyph: '人', tag: 'login', group: '影视剧集', desc: '美剧、韩剧、日剧、电影与动漫' },
+    { id: 'tvbox',   label: '影视',    glyph: 'TV', tag: 'off', group: '影视剧集', desc: '订阅源、网盘与 M3U 直播' },
+    { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)', group: '聚合直播', desc: '虎牙、斗鱼、B 站、抖音等聚合直播' }
   ];
+  /* 「网盘」分组的本地电影库入口：与平台卡同构，不参与后端 modes */
+  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库 · 无需登录' };
+  const GROUPS = ['短视频', '红果', '视频社区', '网盘', '影视剧集', '聚合直播'];
+  const PREF_KEY = 'vd.platforms';
+  /* 设置页小图标（内联 SVG，跟随 currentColor） */
+  const IC = {
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.2 14.6a1.6 1.6 0 0 0 .32 1.76l.06.06a1.9 1.9 0 1 1-2.7 2.7l-.06-.06a1.6 1.6 0 0 0-1.76-.32 1.6 1.6 0 0 0-.98 1.47V21a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-1.05-1.47 1.6 1.6 0 0 0-1.76.32l-.06.06a1.9 1.9 0 1 1-2.7-2.7l.06-.06a1.6 1.6 0 0 0 .32-1.76 1.6 1.6 0 0 0-1.47-.98H3a1.9 1.9 0 1 1 0-3.8h.1a1.6 1.6 0 0 0 1.47-1.05 1.6 1.6 0 0 0-.32-1.76l-.06-.06a1.9 1.9 0 1 1 2.7-2.7l.06.06a1.6 1.6 0 0 0 1.76.32H9a1.6 1.6 0 0 0 .98-1.47V3a1.9 1.9 0 1 1 3.8 0v.1a1.6 1.6 0 0 0 .98 1.47 1.6 1.6 0 0 0 1.76-.32l.06-.06a1.9 1.9 0 1 1 2.7 2.7l-.06.06a1.6 1.6 0 0 0-.32 1.76V9a1.6 1.6 0 0 0 1.47.98H21a1.9 1.9 0 1 1 0 3.8h-.1a1.6 1.6 0 0 0-1.47.98z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.3A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7-.4 1.1-1.3 2.5-2.6 3.8M6.6 6.6C4.5 8 3 10 2 12c1 2.5 5 7 10 7 1.5 0 2.9-.4 4.1-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.7 3.9 5.8 3.9 9s-1.3 6.3-3.9 9M12 3c-2.6 2.7-3.9 5.8-3.9 9s1.3 6.3 3.9 9"/></svg>'
+  };
+  function allPlats() { return PLATFORMS.concat([NETDISK]); }
+  /* 平台显隐偏好（仅界面偏好，存 FM.store；不改后端白名单）：
+     hidden = 被关掉的平台 id；defaultHide + known 快照 = 开启后版本新增的平台默认隐藏 */
+  function readPrefs() {
+    let p = null;
+    try { p = (FM.store && FM.store.read) ? FM.store.read(PREF_KEY, null) : null; } catch (e) { p = null; }
+    if (!p || typeof p !== 'object') p = {};
+    return {
+      hidden: Array.isArray(p.hidden) ? p.hidden.filter(function (x) { return typeof x === 'string'; }) : [],
+      defaultHide: !!p.defaultHide,
+      known: Array.isArray(p.known) ? p.known.filter(function (x) { return typeof x === 'string'; }) : null
+    };
+  }
+  function writePrefs(p) {
+    try { if (FM.store && FM.store.write) { FM.store.write(PREF_KEY, p); if (FM.store.touch) FM.store.touch(PREF_KEY); } } catch (e) {}
+  }
+  function platVisible(p, id) {
+    if (p.hidden.indexOf(id) >= 0) return false;
+    if (p.defaultHide && p.known && p.known.indexOf(id) < 0) return false;
+    return true;
+  }
+  function visibleCount(p) {
+    return allPlats().filter(function (x) { return platVisible(p, x.id); }).length;
+  }
+  /* 返回 false 表示被「至少保留 1 个可见平台」拦下（不写盘） */
+  function setPlatVisible(p, id, on) {
+    const idx = p.hidden.indexOf(id);
+    if (on) {
+      if (idx >= 0) p.hidden.splice(idx, 1);
+      if (p.defaultHide) { if (!Array.isArray(p.known)) p.known = []; if (p.known.indexOf(id) < 0) p.known.push(id); }
+    } else {
+      if (visibleCount(p) <= 1) return false;
+      if (idx < 0) p.hidden.push(id);
+    }
+    return true;
+  }
+  function setDefaultHide(p, on) {
+    if (on === !!p.defaultHide) return;
+    if (on) {
+      /* 开启时把当前全部平台记入 known 快照：之后版本新增的平台不在快照里 → 默认隐藏 */
+      p.known = allPlats().map(function (x) { return x.id; });
+      p.defaultHide = true;
+    } else { p.defaultHide = false; }
+  }
   const ST = {
     status: null, statusAt: 0,
     hls: null, video: null, timer: 0, session: null, report: null, homeTimer: 0,
@@ -79,6 +135,7 @@
 
   function parse(sub) {
     const s = sub || [];
+    if (s[0] === 'settings') return { k: 'settings' };
     if (s[0] !== 'm' || !s[1]) return { k: 'home' };
     const mode = s[1];
     if (s[2] === 'd' && s[3]) return { k: 'detail', mode: mode, id: s[3] };
@@ -182,13 +239,81 @@
         (tag ? '<i class="vd-mtag">' + esc(tag) + '</i>' : '') +
       '</button>';
     };
+    const prefs = readPrefs();
+    const plats = PLATFORMS.filter(function (p) { return platVisible(prefs, p.id); });
+    const diskOn = platVisible(prefs, NETDISK.id);
     const netdisk = '<button type="button" class="vd-mcard on" data-vd-go="#/video">' +
-      '<span class="vd-mic" style="background:linear-gradient(135deg,#38BDF8,#0EA5E9)">盘</span><b>本地电影库</b></button>';
+      '<span class="vd-mic" style="background:' + NETDISK.grad + '">' + esc(NETDISK.glyph) + '</span><b>' + esc(NETDISK.label) + '</b></button>';
+    const cards = plats.map(mcard).join('');
+    const bodyHtml = (cards || diskOn)
+      ? (cards ? '<div class="vd-mgrid">' + cards + '</div>' : '') +
+        (diskOn ? '<div class="vd-mgroup">网盘</div><div class="vd-mgrid">' + netdisk + '</div>' : '')
+      : msgBox('平台已全部隐藏', '到「平台设置」里重新显示需要的平台',
+          '<div class="vd-actions"><button type="button" class="vd-btn" data-vd-go="' + HOME + '/settings">平台设置</button></div>');
     box.innerHTML = shell(
-      '<div class="vd-sec-t">选择来源</div>' +
-      '<div class="vd-mgrid">' + PLATFORMS.map(mcard).join('') + '</div>' +
-      '<div class="vd-mgroup">网盘</div>' +
-      '<div class="vd-mgrid">' + netdisk + '</div>'
+      '<div class="vd-sec-head">' +
+        '<div class="vd-sec-t">选择来源</div>' +
+        '<button type="button" class="vd-setbtn" data-vd-go="' + HOME + '/settings">' + IC.gear + '<span>平台设置</span></button>' +
+      '</div>' + bodyHtml
+    );
+  }
+
+  /* 设置 · 平台显隐与分组（mockup 7b/7c，语义对齐 MyDouyin PhoneSettingsSubpages.kt） */
+  function tagFor(p, m) {
+    /* m 为后端 status.modes 中已点亮的项；未点亮按展示目录的 tag 显示 */
+    if (m) return (m.needsLogin && !m.signedIn) ? '需登录' : '';
+    return p.tag === 'login' ? '需登录' : (p.tag === 'off' ? '未开放' : '');
+  }
+  async function renderSettings(box, token) {
+    const prefs = readPrefs();
+    let st = null;
+    try { st = await loadStatus(false); } catch (e) { st = null; }
+    if (token !== ST.token) return;
+    const avail = {};
+    ((st && st.modes) || []).forEach(function (m) { if (m && m.id) avail[m.id] = m; });
+    const proxyOn = !!(st && st.proxyConfigured);
+    const row = function (p) {
+      const on = platVisible(prefs, p.id);
+      const tag = tagFor(p, avail[p.id]);
+      const tags = (p.proxy ? '<i class="vd-tag proxy">海外代理</i>' : '') +
+        (tag ? '<i class="vd-tag state">' + esc(tag) + '</i>' : '');
+      const mic = '<span class="vd-sic"' + (p.grad ? ' style="background:' + p.grad + '"' : '') + '>' + esc(p.glyph || p.label.charAt(0)) + '</span>';
+      return '<button type="button" class="vd-srow' + (on ? '' : ' off') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" data-vd-sw="plat:' + esc(p.id) + '">' +
+        mic + '<span class="vd-stx"><h3>' + esc(p.label) + tags + '</h3><p>' + esc(p.desc || '') + '</p></span>' +
+        '<span class="vd-sw' + (on ? ' on' : '') + '"></span></button>';
+    };
+    const groupsHtml = GROUPS.map(function (g) {
+      const list = allPlats().filter(function (p) { return p.group === g; });
+      if (!list.length) return '';
+      return '<b class="vd-sglab">' + esc(g) + '</b><div class="vd-sgroup">' + list.map(row).join('') + '</div>';
+    }).join('');
+    box.innerHTML = shell(
+      '<div class="vd-set">' +
+        '<div class="vd-sbar"><button type="button" class="vd-sback" data-vd-back="1" aria-label="返回">' + IC.back + '</button><h2>平台显隐与分组</h2></div>' +
+        '<div class="vd-sbody">' +
+          '<b class="vd-sglab">策略</b>' +
+          '<div class="vd-sgroup">' +
+            '<button type="button" class="vd-srow" role="switch" aria-checked="' + (prefs.defaultHide ? 'true' : 'false') + '" data-vd-sw="defaultHide">' +
+              '<span class="vd-sic plain">' + IC.eye + '</span>' +
+              '<span class="vd-stx"><h3>后续新增平台默认隐藏</h3><p>版本升级新增平台时保持现有桌面整洁</p></span>' +
+              '<span class="vd-sw' + (prefs.defaultHide ? ' on' : '') + '"></span>' +
+            '</button>' +
+          '</div>' +
+          '<p class="vd-snote">隐藏后的平台将从「切换平台」中移除，至少保留 1 个可见平台。</p>' +
+          '<b class="vd-sglab">海外代理与网络</b>' +
+          '<div class="vd-sgroup">' +
+            '<div class="vd-srow static">' +
+              '<span class="vd-sic" style="background:linear-gradient(135deg,#6366F1,#4F46E5)">' + IC.globe + '</span>' +
+              '<span class="vd-stx"><h3>海外代理（YouTube / TikTok）</h3><p>' + (proxyOn ? '已配置 · 改动后下次播放生效' : '未配置 · 海外平台将直连') + '</p></span>' +
+            '</div>' +
+            '<div class="vd-srow static"><input id="vdProxyInput" class="vd-pinput" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="' +
+              (proxyOn ? '已配置，输入新地址可替换，留空清除' : 'http:// 或 socks5:// 地址，留空清除') + '">' +
+              '<button type="button" class="vd-psave" data-vd-act="saveProxy">保存</button></div>' +
+          '</div>' +
+          '<p class="vd-snote">代理只作用于海外平台。国内平台始终直连。</p>' +
+          groupsHtml +
+        '</div>' +
+      '</div>'
     );
   }
 
@@ -385,6 +510,7 @@
     box.innerHTML = channelHead('online') + '<div class="vd-body"></div>';
     const body = box.querySelector('.vd-body');
     if (route.k === 'home') renderHome(body, token);
+    else if (route.k === 'settings') renderSettings(body, token);
     else if (route.k === 'feed') renderFeed(body, route, token);
     else if (route.k === 'detail') renderDetail(body, route, token);
     else renderPlay(body, route, token);
@@ -397,18 +523,35 @@
   }
 
   /* ── 全局事件委托（页面由 ui.js 重建，监听挂在 document 上不会丢） ── */
+  function currentSub() {
+    const raw = (location.hash || '').replace(/^#\/?/, '');
+    try { return decodeURIComponent(raw).split('/').filter(Boolean).slice(2); } catch (e) { return []; }
+  }
   document.addEventListener('click', function (ev) {
-    const el = ev.target && ev.target.closest ? ev.target.closest('[data-vd-go],[data-vd-card],[data-vd-ep],[data-vd-back],[data-vd-act]') : null;
+    const el = ev.target && ev.target.closest ? ev.target.closest('[data-vd-go],[data-vd-card],[data-vd-ep],[data-vd-back],[data-vd-act],[data-vd-sw]') : null;
     if (!el) return;
     if (el.hasAttribute('data-vd-go')) { ev.preventDefault(); go(el.getAttribute('data-vd-go')); return; }
+    if (el.hasAttribute('data-vd-sw')) {
+      ev.preventDefault();
+      const key = el.getAttribute('data-vd-sw');
+      const p = readPrefs();
+      let ok = true;
+      if (key === 'defaultHide') {
+        setDefaultHide(p, !p.defaultHide);
+      } else if (key.indexOf('plat:') === 0) {
+        const id = key.slice(5);
+        ok = setPlatVisible(p, id, !platVisible(p, id));
+        if (!ok && FM.ui && FM.ui.toast) { try { FM.ui.toast('至少保留 1 个可见平台'); } catch (e2) {} return; }
+      }
+      if (ok) {
+        writePrefs(p);
+        rerender(el.closest('.vd-page'), currentSub());
+      }
+      return;
+    }
     if (el.hasAttribute('data-vd-back')) {
       ev.preventDefault();
-      const page = el.closest('.vd-page');
-      const sub = (function () {
-        const raw = (location.hash || '').replace(/^#\/?/, '');
-        try { return decodeURIComponent(raw).split('/').filter(Boolean).slice(2); } catch (e) { return []; }
-      })();
-      const r = parse(sub);
+      const r = parse(currentSub());
       if (r.k === 'detail') { go(HOME + '/m/' + encodeURIComponent(r.mode)); return; }
       if (r.k === 'play') { go(HOME + '/m/' + encodeURIComponent(r.mode) + '/d/' + encodeURIComponent(r.id)); return; }
       go(HOME);
@@ -451,6 +594,21 @@
           ? '该平台需要登录后使用（登录功能尚未开放）'
           : '该平台尚未开放';
         if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
+      } else if (act === 'saveProxy') {
+        const input = page && page.querySelector('#vdProxyInput');
+        const val = String((input && input.value) || '').trim();
+        el.disabled = true;
+        FM.video.call('setProxy', { proxy: val }).then(function (res) {
+          /* serve.js 直接回 status；桌面 IPC 只回 {proxy}，统一置空后由 renderSettings 重取 */
+          if (res && typeof res === 'object' && res.modes) { ST.status = res; ST.statusAt = Date.now(); }
+          else { ST.status = null; }
+          if (FM.ui && FM.ui.toast) { try { FM.ui.toast(val ? '代理已保存，下次播放生效' : '代理已清除'); } catch (e2) {} }
+          rerender(page, currentSub());
+        }).catch(function (e) {
+          el.disabled = false;
+          const msg = (e && e.message) || '代理保存失败';
+          if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
+        });
       } else if (act === 'retry') {
         ST.status = null;
         rerender(page, []);

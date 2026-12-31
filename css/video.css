@@ -82,6 +82,48 @@
 .vd-play-err { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, .72); text-align: center; }
 .vd-inner > .vd-meta { margin-top: 8px; }
 
+/* ── 切换平台页：标题行 + 「平台设置」入口（mockup 7b/7c 入口） ── */
+.vd-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 10px; }
+.vd-sec-head .vd-sec-t { margin: 0; }
+.vd-setbtn { appearance: none; flex: none; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--line); background: var(--panel); color: var(--txt-2); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.vd-setbtn:hover { color: var(--txt); border-color: var(--line-2); }
+.vd-setbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
+
+/* ── 设置 · 平台显隐与分组（mockup 7b/7c，跟随全局令牌） ── */
+.vd-set { margin: 0 auto; max-width: 680px; }
+.vd-sbar { position: relative; display: flex; align-items: center; justify-content: center; min-height: 52px; margin-bottom: 4px; }
+.vd-sbar h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 700; }
+.vd-sback { position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border-radius: 50%; appearance: none; border: 1px solid var(--line); background: var(--panel-3); color: var(--txt); display: grid; place-items: center; cursor: pointer; padding: 0; }
+.vd-sback svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.vd-sglab { display: block; font-size: 12px; font-weight: 600; color: var(--txt-2); margin: 14px 2px 7px; }
+.vd-sbody > .vd-sglab:first-child { margin-top: 4px; }
+.vd-sgroup { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.vd-srow { appearance: none; border: 0; background: transparent; color: var(--txt); font: inherit; text-align: left; width: 100%; padding: 10px 14px; display: flex; align-items: center; gap: 12px; cursor: pointer; position: relative; min-width: 0; }
+.vd-srow + .vd-srow { border-top: 1px solid var(--line); }
+.vd-srow.static { cursor: default; }
+.vd-srow:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.vd-srow.off .vd-stx h3, .vd-srow.off .vd-stx p { opacity: .72; }
+.vd-sic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 18px; font-weight: 800; color: #fff; flex: none; letter-spacing: -.02em; background: linear-gradient(135deg, #3A3A3C, #111); }
+.vd-srow.off .vd-sic { filter: grayscale(.7); opacity: .8; }
+.vd-sic.plain { background: var(--panel-3); color: var(--txt-2); box-shadow: inset 0 0 0 1px var(--line); }
+.vd-sic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
+.vd-stx { flex: 1; min-width: 0; display: block; }
+.vd-stx h3 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vd-stx p { margin: 2px 0 0; font-size: 12px; line-height: 16px; color: var(--txt-2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vd-tag { font-style: normal; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 7px; border-radius: 999px; }
+.vd-tag.proxy { color: #A5A0F5; background: rgba(124, 107, 234, .18); }
+.vd-tag.state { color: var(--warn-ink, #f59e0b); background: var(--panel-3); border: 1px solid var(--line); }
+.vd-sw { flex: none; display: block; width: 46px; height: 28px; border-radius: 14px; position: relative; background: var(--line-2); transition: background .18s; }
+.vd-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgba(0, 0, 0, .28); transition: left .18s; }
+.vd-sw.on { background: var(--cyan); }
+.vd-sw.on::after { left: 20px; }
+.vd-snote { margin: 6px 4px 2px; font-size: 12px; line-height: 17px; color: var(--txt-2); opacity: .82; }
+.vd-pinput { flex: 1; min-width: 0; height: 38px; border-radius: 11px; background: var(--panel-3); border: 1px solid var(--line); padding: 0 12px; font: inherit; font-size: 13px; color: var(--txt); outline: none; }
+.vd-pinput::placeholder { color: var(--txt-2); opacity: .72; }
+.vd-pinput:focus { border-color: var(--cyan); }
+.vd-psave { flex: none; height: 34px; padding: 0 16px; border-radius: 17px; appearance: none; border: 0; background: var(--cyan); color: #04212b; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.vd-psave:disabled { opacity: .55; cursor: default; }
+
 @media (max-width: 640px) {
   .vd-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 12px 10px; }
   .vd-mgrid { grid-template-columns: repeat(4, 1fr); }
