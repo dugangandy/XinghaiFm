@@ -80,6 +80,10 @@
 .vd-play-err { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, .72); text-align: center; }
 .vd-inner > .vd-meta { margin-top: 8px; }
 
+/* 影视频道（本地影视 / 在线视频）不显示迷你播放栏：
+   音频后台播放不中断，离开影视频道回到其他页面时播放栏照常出现 */
+body.vd-route #playerbar { display: none; }
+
 /* ── 切换平台页：标题行 + 「平台设置」入口（mockup 7b/7c 入口） ── */
 .vd-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 10px; }
 .vd-sec-head .vd-sec-t { margin: 0; }
