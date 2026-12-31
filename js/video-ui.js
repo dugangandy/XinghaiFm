@@ -28,7 +28,7 @@
     { id: 'live',    label: '聚合直播', glyph: '((•))', grad: 'linear-gradient(135deg,#34D399,#059669)', group: '聚合直播', desc: '虎牙、斗鱼、B 站、抖音等聚合直播' }
   ];
   /* 「网盘」分组的本地电影库入口：与平台卡同构，不参与后端 modes */
-  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库 · 无需登录' };
+  const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库' };
   const GROUPS = ['短视频', '红果', '视频社区', '网盘', '影视剧集', '聚合直播'];
   const PREF_KEY = 'vd.platforms';
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
@@ -245,8 +245,8 @@
     const mcard = function (p) {
       const m = avail[p.id];
       const on = !!m;
-      const tag = !on ? (p.tag === 'login' ? '需登录' : '未开放')
-        : (m.needsLogin && !m.signedIn ? '需登录' : '');
+      /* 不再显示「需登录」角标：未点亮的平台仅「未开放」保留角标 */
+      const tag = !on && p.tag === 'off' ? '未开放' : '';
       const mic = '<span class="vd-mic"' + (on && p.grad ? ' style="background:' + p.grad + '"' : '') + '>' +
         esc(p.glyph || p.label.charAt(0)) + '</span>';
       const act = on ? 'data-vd-go="' + HOME + '/m/' + encodeURIComponent(p.id) + '"'
@@ -277,9 +277,9 @@
 
   /* 设置 · 平台显隐与分组（mockup 7b/7c，语义对齐 MyDouyin PhoneSettingsSubpages.kt） */
   function tagFor(p, m) {
-    /* m 为后端 status.modes 中已点亮的项；未点亮按展示目录的 tag 显示 */
-    if (m) return (m.needsLogin && !m.signedIn) ? '需登录' : '';
-    return p.tag === 'login' ? '需登录' : (p.tag === 'off' ? '未开放' : '');
+    /* 不再显示「需登录」角标：仅未开放的平台保留角标 */
+    if (m) return '';
+    return p.tag === 'off' ? '未开放' : '';
   }
   async function renderSettings(box, token) {
     const prefs = readPrefs();
@@ -901,9 +901,7 @@
           else if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
         });
       } else if (act === 'locked') {
-        const msg = el.getAttribute('data-vd-lock') === '需登录'
-          ? '该平台需要登录后使用（登录功能尚未开放）'
-          : '该平台尚未开放';
+        const msg = '该平台尚未开放';
         if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e2) {} }
       } else if (act === 'saveProxy') {
         const input = page && page.querySelector('#vdProxyInput');
