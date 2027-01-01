@@ -1886,13 +1886,14 @@
           ? '<button type="button" class="' + (isYt ? 'on' : '') + '" data-xa="lv1" data-to="yting">云听</button>' : '') +
         '<button type="button" class="' + (mode === 'local' ? 'on' : '') + '" data-xa="lv1" data-to="local">本地有声书</button>' +
       '</nav>' +
-      headTabs +
       '<span class="xa-head-note">' + note + '</span>' +
       '<span class="xa-hacts">' +
         '<button type="button" class="xa-ico" data-xa="open-search" aria-label="搜索" title="搜索">' + icon('search') + '</button>' +
         rightIcon +
       '</span>' +
     '</div>' +
+    /* 二级页签（精选 / 分类 / 排行 / 我的）单独一行，不与一级来源页签并排 */
+    headTabs +
     (mode === 'online' || isYt ? '<nav class="xa-mseg" aria-label="有声书频道">' + tabHtml + '</nav>' : '') +
     '</div>';
   }

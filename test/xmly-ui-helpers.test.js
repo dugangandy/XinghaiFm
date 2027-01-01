@@ -299,7 +299,7 @@ test('频道头部布局：搜索与头像/logo 右对齐同排，不换行，�
   assert.ok(/\.xa-head\{[^}]*flex-wrap:nowrap/.test(CSS), '桌面头部不换行');
   assert.ok(/\.xa-hacts\{[^}]*margin-left:auto[^}]*flex:none/.test(CSS), '右侧操作组贴右且不被压缩');
   assert.ok(CSS.indexOf('.xa-head > .xa-hacts{margin-left:auto}') >= 0, '移动端隐藏 .xa-head-note 后仍贴右');
-  assert.ok(CSS.indexOf('.xa-head > .xa-seg{display:none}') >= 0);
+  assert.ok(CSS.indexOf('.xa-seg{display:none}') >= 0, '移动端隐藏桌面二级页签，改用底部页签行');
 });
 
 test('头像资源：兜底头像 svg 文件存在且引用路径正确', function () {

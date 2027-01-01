@@ -24,7 +24,8 @@
 .fm-light .xa-scope button:hover{color:#526078}
 .fm-light .xa-scope button.on{color:#1a1a1a}
 .fm-light .xa-scope button.on::after{width:24px;height:3px;background:#d81e2a;box-shadow:none}
-.xa-seg{display:flex;gap:20px;align-items:center;height:36px;flex:none}
+/* 二级页签（精选 / 分类 / 排行 / 我的）：独立一行排在来源页签下方，不与一级页签并排 */
+.xa-seg{display:flex;gap:20px;align-items:center;height:36px;flex:none;padding:0 18px;margin:0 0 14px}
 .xa-seg button{position:relative;height:100%;display:inline-flex;align-items:center;font-size:14px;color:var(--xa-sub);white-space:nowrap}
 .xa-seg button.on{color:var(--xa-txt);font-weight:600}
 .xa-seg button.on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:1px;background:var(--xa-accent)}
@@ -634,7 +635,7 @@ button.xa-anchor-name:hover{color:var(--xa-txt)}
   .xa-head-note{display:none}
   /* 说明文案隐藏后，右侧操作组仍需贴齐右边缘（相邻选择器 margin-left:0 会失效） */
   .xa-head > .xa-hacts{margin-left:auto}
-  .xa-head > .xa-seg{display:none}
+  .xa-seg{display:none}
   .xa-mseg{display:flex;height:44px;padding:0 2px;border-bottom:1px solid var(--xa-line);margin-bottom:12px}
   .xa-mseg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:20px;font-weight:500;color:var(--xa-sub);position:relative}
   .xa-mseg button.on{color:var(--xa-accent-ink);font-weight:600}
