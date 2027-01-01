@@ -17751,7 +17751,11 @@
       if (st.lock === 1) mpSwipeSnap(220);
       mpAfterSwipeSettled();
     });
-    pager.addEventListener('lostpointercapture', function () {
+    /* 捕获丢失只认 pager 自己的：触摸在子元素上按下时浏览器会先给子元素隐式捕获，
+       方向锁后 pager.setPointerCapture 抢走捕获会先派发一次从子元素冒泡上来的
+       lostpointercapture（target 是子元素），那正是正常接管，不能当成手势中断 */
+    pager.addEventListener('lostpointercapture', function (e) {
+      if (e.target !== pager) return;
       if (mpSwipeDrag && mpSwipeDrag.lock === 1) {
         mpClearStuck();
         mpSwipeDrag = null;
