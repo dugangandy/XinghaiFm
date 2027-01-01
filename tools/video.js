@@ -535,6 +535,12 @@ async function call(name, params, opts) {
     case 'search': {
       return upstreamJson('/api/v1/search' + qs({ q: P.q, mode: searchMode(), cursor: P.cursor }));
     }
+    /* 跨平台历史（继续观看）：只读 sidecar hub.json 合并结果；不绑定 mode 白名单，
+       前端按 source 过滤。limit 限制 1~200，默认 30。 */
+    case 'history': {
+      const limit = Math.max(1, Math.min(200, Number(P.limit) || 30));
+      return upstreamJson('/api/v1/hub/history' + qs({ limit: limit }));
+    }
     case 'danmaku': {
       needMode();
       return upstreamJson('/api/v1/danmaku' + qs({ source: mode, id: P.id, ep: P.episodeIndex || 0, seg: P.seg || 0 }));

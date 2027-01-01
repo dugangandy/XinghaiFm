@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星海 FM · 红果「推荐」页重构效果图（MyDouyin 风格）</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════
+   星海 FM · 红果「推荐」(discover) 页重构效果图（单文件、无外链）
+   参考 MyDouyin 安卓端源码（commit d5ca70f7）：
+   · ui/phone/PhoneBrowseScreen.kt（Hongguo 分区：Hero(4) → Resume → 全部剧场）
+   · ui/phone/PhoneMediaCards.kt（CinematicHeroCarousel / DramaPosterCard /
+     HongguoCompactRow / HongguoViewToggle / PhoneContinueResumeStrip）
+   · ui/phone/PhoneBrowseExtras.kt（继续观看卡：58dp、52×34 封面、2dp 进度条、可关闭）
+   · ui/designsystem/MyDouyinTokens.kt（BlackHoleDark / PorcelainLight）
+   · ui/designsystem/PhonePrimitives.kt（PhoneChip 32dp 胶囊、PhoneCard 圆角 14）
+   数据面（已实测 sidecar）：
+   · feed(hongguo, discover) → items 8 条/页 + nextCursor/hasMore；
+     无 page.hero/shelves/filters → Hero 取 items 前 4 条并从「全部剧场」移除。
+   · 继续观看来自 sidecar /api/v1/hub/history（BFF 需新增 history 动作）；
+     当前非 hongguo 历史或无进度时自动隐藏，X 仅本会话关闭。
+   · discover 条目无 contentTypeLabel → 列表胶囊默认落「真人剧」（源码同款回退）；
+     有 contentTypeLabel 含「漫」时显示靛蓝「漫剧」。
+   · 海报视图 / 列表视图偏好记忆在 FM.store（vd.hgList，跨红果频道共用）。
+   画板：无参数 = 总览；?shot= 逐屏导出 PNG：
+     poster-dark | poster-light | list-dark | list-light
+     desktop-poster-dark | desktop-list-light
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 1. 主题令牌（对齐 MyDouyinTokens.kt） ── */
+.th-d{
+  --canvas:#000000; --surface:#15161C; --surface-2:#1F2028; --popover:#1B1C23;
+  --well:#181920;
+  --text:rgba(255,255,255,.94); --text-2:rgba(255,255,255,.68); --text-3:rgba(255,255,255,.56);
+  --hair:rgba(255,255,255,.10); --hair-2:rgba(255,255,255,.20);
+  --gold:#FBBF24; --danger:#FF453A;
+  --dock:rgba(34,36,44,.80); --dock-line:rgba(255,255,255,.17); --dock-hi:rgba(255,255,255,.13); --dock-spec:rgba(255,255,255,.22);
+  --frost:rgba(0,0,0,.79);
+  --bili:#FB7299; --hongguo:#FF4D3D; --live-accent:#10B981; --douyin:#FE2C55;
+  --kind-coral:#FF5A4E; --kind-indigo:#818CF8;
+  --shadow-dock:0 10px 26px rgba(0,0,0,.55);
+  --card-shadow:none;
+  --hero-overlay:rgba(0,0,0,.24);
+  --hero-fade:rgba(0,0,0,0);
+  --star-bg:rgba(31,32,40,.72);
+}
+.th-l{
+  --canvas:#F5F7FB; --surface:#FFFFFF; --surface-2:#EDF1F7; --popover:#FFFFFF;
+  --well:#E4E7EE;
+  --text:rgba(17,20,30,.94); --text-2:rgba(17,20,30,.70); --text-3:rgba(17,20,30,.58);
+  --hair:rgba(15,23,42,.08); --hair-2:rgba(15,23,42,.16);
+  --gold:#D97706; --danger:#DC2626;
+  --dock:rgba(255,255,255,.92); --dock-line:rgba(15,23,42,.12); --dock-hi:rgba(15,23,42,.08); --dock-spec:rgba(255,255,255,.70);
+  --frost:rgba(245,247,251,.86);
+  --bili:#D64371; --hongguo:#E23D2D; --live-accent:#059669; --douyin:#E61F47;
+  --kind-coral:#E23D2D; --kind-indigo:#4F46E5;
+  --shadow-dock:0 10px 24px rgba(15,23,42,.14);
+  --card-shadow:0 6px 16px rgba(15,23,42,.08);
+  --hero-overlay:rgba(255,255,255,.18);
+  --hero-fade:rgba(245,247,251,.0);
+  --star-bg:rgba(255,255,255,.86);
+}
+
+/* ── 2. 画板与截图模式 ── */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;background:#E7E7EF;color:#17171F;
+}
+b,em,i,span,h1,h2,h3,p{margin:0;padding:0;font-style:normal;font-weight:inherit}
+.tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.board{display:flex;flex-wrap:wrap;gap:44px;align-items:flex-start;padding:44px;width:max-content}
+.frame{position:relative;overflow:hidden;color:var(--text);background:var(--canvas)}
+.phone{width:390px;height:844px}
+.board .frame{border-radius:34px;box-shadow:0 30px 70px -30px rgba(20,20,50,.4)}
+.desktop{width:1440px;height:900px}
+.flabel{position:absolute;left:0;top:-30px;font-size:13px;font-weight:600;color:#55557A;letter-spacing:.02em;white-space:nowrap;z-index:20}
+body[data-shot] .flabel{display:none}
+body[data-shot]{background:#101014}
+body[data-shot] .board{display:block;width:auto;padding:0}
+body[data-shot] .frame{display:none;border-radius:0;box-shadow:none;margin:0 auto}
+body[data-shot="poster-dark"] #fPosterD,
+body[data-shot="poster-light"] #fPosterL,
+body[data-shot="list-dark"] #fListD,
+body[data-shot="list-light"] #fListL,
+body[data-shot="desktop-poster-dark"] #fDeskPD,
+body[data-shot="desktop-list-light"] #fDeskLL{display:block}
+body[data-shot="poster-dark"],body[data-shot="poster-light"],
+body[data-shot="list-dark"],body[data-shot="list-light"]{width:390px;height:844px;overflow:hidden}
+body[data-shot="desktop-poster-dark"],body[data-shot="desktop-list-light"]{width:1440px;height:900px;overflow:hidden}
+body[data-shot="desktop-poster-dark"]{background:#000000}
+body[data-shot="desktop-list-light"]{background:#F5F7FB}
+
+/* ── 3. 图标 / 应用图标 ── */
+.ic{width:20px;height:20px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+.appic{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;font-size:20px;font-weight:800;letter-spacing:-.02em;flex:none;box-shadow:0 2px 6px rgba(0,0,0,.28)}
+.appic.sm{width:28px;height:28px;border-radius:9px;font-size:14px;box-shadow:none}
+.appic.hg{background:#F3F1E9;color:#E23D2D}
+
+/* ── 4. 封面占位（纯 CSS 渐变 + 大字符水印，无外链） ── */
+.cv{position:absolute;inset:0;display:block;overflow:hidden}
+.cv::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 65% at 18% 0%,rgba(255,255,255,.25),transparent 55%),linear-gradient(180deg,transparent 42%,rgba(0,0,0,.46) 100%)}
+.cv::after{content:"";position:absolute;right:-26%;top:-8%;width:82%;aspect-ratio:1;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.24),rgba(255,255,255,0) 72%)}
+.cv b{position:absolute;left:8px;bottom:6px;font-size:32px;line-height:1;font-weight:900;letter-spacing:-.04em;color:rgba(255,255,255,.94);text-shadow:0 3px 12px rgba(0,0,0,.45)}
+.a1{background:linear-gradient(155deg,#10151d 0%,#26303c 46%,#7c2d2a 100%)}
+.a2{background:linear-gradient(150deg,#2a160f 0%,#a94d2a 52%,#f0b35e 100%)}
+.a3{background:linear-gradient(150deg,#060f20 0%,#1c3a8a 52%,#5ea0f2 100%)}
+.a4{background:linear-gradient(150deg,#f2e6d2 0%,#d9b789 46%,#a63b2d 100%)}
+.a5{background:linear-gradient(150deg,#0a241f 0%,#1f6f5c 52%,#a7e0c3 100%)}
+.a6{background:linear-gradient(150deg,#07131f 0%,#1b4965 55%,#a8dadc 100%)}
+.a7{background:linear-gradient(150deg,#0e1620 0%,#2b4759 55%,#8fb8ce 100%)}
+.a8{background:linear-gradient(150deg,#171c26 0%,#3a5068 55%,#93a9bd 100%)}
+.a9{background:linear-gradient(150deg,#1a1035 0%,#5b2e91 52%,#f0abfc 100%)}
+.a10{background:linear-gradient(150deg,#2b1a06 0%,#8a5a12 52%,#f5c66b 100%)}
+
+/* ── 5. 星海 FM 底部胶囊 tabbar（PhoneShell dock 规格，与既有 mockup 一致） ── */
+.dockzone{position:absolute;left:0;right:0;bottom:0;z-index:8}
+.dockzone::before{content:"";position:absolute;left:0;right:0;bottom:0;height:92px;
+  background:linear-gradient(180deg,rgba(0,0,0,0) 0%,var(--canvas) 94%);pointer-events:none}
+.th-l .dockzone::before{background:linear-gradient(180deg,rgba(245,247,251,0) 0%,var(--canvas) 94%)}
+.dock{
+  position:relative;margin:0 14px 8px;height:62px;border-radius:31px;
+  background:var(--dock);border:1px solid var(--dock-line);
+  box-shadow:var(--shadow-dock),inset 0 1px 0 var(--dock-spec);
+  display:flex;align-items:stretch;padding:5px 6px;
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+.dtab{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:26px}
+.dtab .ic{width:20px;height:20px;color:var(--text-2)}
+.dtab span{font-size:10.5px;line-height:12px;font-weight:500;color:var(--text-2)}
+.dtab.on .ic,.dtab.on span{color:var(--accent,var(--bili))}
+.dtab.on::before{content:"";position:absolute;inset:4px 6px;border-radius:22px;background:var(--dock-hi)}
+.dtab.on .ic,.dtab.on span{position:relative}
+
+/* ── 6. 红果频道固定顶栏（非沉浸态用主题令牌，沉浸态保持深色） ── */
+.hhead{position:absolute;left:0;right:0;top:0;z-index:6;height:88px;padding:40px 14px 0 12px;
+  display:flex;align-items:center;gap:8px;background:var(--canvas)}
+.brandpill{display:flex;align-items:center;gap:5px;height:34px;padding:0 7px 0 4px;border-radius:17px;flex:none;
+  background:var(--surface-2);border:1px solid var(--hair)}
+.brandpill .ic{width:13px;height:13px;color:var(--text-2)}
+.ctabs{display:flex;align-items:center;justify-content:space-between;gap:2px;flex:1;min-width:0;overflow:hidden;padding:0 2px 0 6px}
+.ctab{position:relative;flex:none;padding:10px 4px;font-size:16px;line-height:20px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.ctab.on{color:var(--text);font-weight:700}
+.ctab.on::after{content:"";position:absolute;left:50%;transform:translateX(-50%);bottom:2px;width:20px;height:3px;border-radius:2px;background:var(--accent,var(--hongguo))}
+.th-d .ctab.on::after{background:#fff}
+
+/* ── 7. 推荐页内容（滚动区） ── */
+.hgscroll{position:absolute;left:0;right:0;top:88px;bottom:0;overflow:hidden;background:var(--canvas)}
+
+/* 7.1 Hero 轮播（CinematicHeroCarousel：糊底 + 居中 3:4 封面 + 标题/收藏/播放 + 指示点） */
+.hero{position:relative;height:328px;overflow:hidden}
+.hero-bg{position:absolute;inset:-18px;overflow:hidden;z-index:0}
+.hero-bg .cv{filter:blur(28px) brightness(.76) saturate(1.15) contrast(1.05);transform:scale(1.28)}
+.hero-bg .cv b{display:none}
+.th-l .hero-bg .cv{filter:blur(28px) brightness(1.04) saturate(.92);opacity:.85}
+.hero-scrim{position:absolute;inset:0;z-index:1;background:var(--hero-overlay)}
+.hero-fade{position:absolute;inset:0;z-index:1;background:linear-gradient(180deg,rgba(0,0,0,0) 46%,var(--canvas) 99%)}
+.th-l .hero-fade{background:linear-gradient(180deg,rgba(245,247,251,0) 40%,rgba(245,247,251,.78) 78%,var(--canvas) 100%)}
+.hero-art{position:absolute;left:50%;top:28px;z-index:2;margin-left:-78px;width:156px;height:208px;border-radius:14px;overflow:hidden;
+  box-shadow:0 18px 40px -14px rgba(0,0,0,.7)}
+.hero-art .cv b{font-size:46px;left:10px;bottom:10px}
+.hero-info{position:absolute;left:16px;right:16px;bottom:22px;z-index:3;display:flex;align-items:center;gap:12px}
+.hero-tx{flex:1;min-width:0}
+.hero-tx h1{font-size:20px;line-height:26px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hero-tx .meta{margin-top:3px;font-size:12.5px;line-height:17px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hero-btns{display:flex;align-items:center;gap:10px;flex:none}
+.hero-star{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:var(--star-bg);border:1px solid var(--hair-2);color:var(--text)}
+.hero-star .ic{width:18px;height:18px;stroke-width:1.9}
+.hero-play{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--accent,var(--hongguo));color:#fff;box-shadow:0 8px 18px -6px rgba(255,77,61,.65)}
+.hero-play .ic{width:19px;height:19px;margin-left:2px}
+.hero-dots{position:absolute;left:0;right:0;bottom:8px;z-index:3;display:flex;justify-content:center;align-items:center;gap:5px}
+.hero-dots i{width:5px;height:5px;border-radius:50%;background:var(--text-3);opacity:.5;display:block}
+.hero-dots i.on{width:14px;border-radius:3px;background:var(--text);opacity:1}
+
+/* 7.2 继续观看（PhoneContinueResumeStrip：58dp 圆角卡 + 52×34 封面 + 闭按钮 + 2dp 进度条） */
+.resume{position:relative;margin:12px 16px 0;height:58px;border-radius:14px;background:var(--surface);border:1px solid var(--hair);
+  box-shadow:var(--card-shadow);overflow:hidden;display:flex;align-items:center;gap:10px;padding:0 10px}
+.resume-cv{position:relative;width:52px;height:34px;border-radius:7px;overflow:hidden;flex:none}
+.resume-cv .cv b{display:none}
+.resume-tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.resume-eyebrow{font-size:11px;line-height:15px;font-weight:600;color:var(--accent,var(--hongguo));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resume-title{font-size:13.5px;line-height:18px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resume-play{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--accent,var(--hongguo));color:#fff;flex:none}
+.resume-play .ic{width:12px;height:12px;margin-left:1.5px}
+.resume-x{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--text-3);flex:none}
+.resume-x .ic{width:14px;height:14px}
+.resume-bar{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--hair)}
+.resume-bar i{display:block;height:100%;background:var(--accent,var(--hongguo))}
+
+/* 7.3 全部剧场 + 海报/列表切换（HongguoViewToggle：32dp 胶囊 chip） */
+.sechead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 16px 10px}
+.sechead h2{font-size:18px;line-height:24px;font-weight:700;color:var(--text);white-space:nowrap}
+.vtoggle{display:flex;align-items:center;gap:6px}
+.vchip{height:32px;padding:0 12px;border-radius:16px;display:inline-flex;align-items:center;gap:5px;
+  background:var(--surface);border:1px solid var(--hair);color:var(--text-2);font-size:12.5px;font-weight:500;white-space:nowrap}
+.vchip .ic{width:14px;height:14px}
+.vchip.on{background:var(--accent,var(--hongguo));border-color:var(--accent,var(--hongguo));color:#fff;font-weight:600}
+
+/* 7.4 海报视图（DramaPosterCard：3:4、3 列、圆角 14、右下全N集、两行标题 + meta） */
+.pgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px;padding:0 16px}
+.pcard{display:flex;flex-direction:column;min-width:0}
+.pcover{position:relative;display:block;width:100%;aspect-ratio:3/4;border-radius:14px;overflow:hidden;background:var(--surface-2);box-shadow:var(--card-shadow)}
+.pcover .cv b{font-size:34px}
+.pbd{position:absolute;right:6px;bottom:6px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(0,0,0,.72);color:#fff;font-size:10.5px;font-weight:600;line-height:1;white-space:nowrap}
+.ptop{position:absolute;right:6px;top:6px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(32,26,14,.84);color:var(--gold);font-size:10px;font-weight:600;line-height:1;white-space:nowrap}
+.ptl{position:absolute;left:6px;top:6px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:var(--danger);color:#fff;font-size:10px;font-weight:600;line-height:1;white-space:nowrap}
+.pcard h3{margin-top:6px;font-size:13.5px;line-height:19px;font-weight:500;color:var(--text);height:38px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.pcard .pmeta{margin-top:2px;font-size:12px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 7.5 列表视图（HongguoCompactRow：60×80 封面 + 2 行标题 + 剧种胶囊 + 集数 + chevron） */
+.plist{display:flex;flex-direction:column;gap:12px;padding:0 16px}
+.lcard{display:flex;align-items:center;gap:12px;padding:8px;border-radius:14px;background:var(--surface);border:1px solid var(--hair);box-shadow:var(--card-shadow)}
+.lcover{position:relative;width:60px;height:80px;border-radius:10px;overflow:hidden;flex:none}
+.lcover .cv b{font-size:25px;left:5px;bottom:4px}
+.lmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.lmain h3{font-size:13.5px;line-height:19px;font-weight:500;color:var(--text);height:38px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.lrow{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.lkind{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:999px;
+  background:color-mix(in srgb,var(--kind-coral) 15%,transparent);color:var(--kind-coral);font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
+.lkind i{width:5px;height:5px;border-radius:50%;background:currentColor;display:block}
+.lkind.comic{background:color-mix(in srgb,var(--kind-indigo) 16%,transparent);color:var(--kind-indigo)}
+.lep{font-size:12px;line-height:16px;color:var(--text-2);white-space:nowrap}
+.lupd{font-size:12px;line-height:16px;color:var(--danger);white-space:nowrap}
+.lscore{min-width:0;font-size:12px;line-height:16px;color:var(--gold);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lsub{font-size:12px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lchev{flex:none;color:var(--text-3);display:grid;place-items:center}
+.lchev .ic{width:16px;height:16px}
+.more-hint{display:flex;justify-content:center;padding:14px 0 0;font-size:11.5px;color:var(--text-3)}
+
+/* ── 8. 桌面端（沿用既有 mockup 的 216px 侧栏壳层） ── */
+.desk{position:absolute;inset:0;display:grid;grid-template-columns:216px 1fr;background:var(--canvas);color:var(--text)}
+.dside{border-right:1px solid var(--hair);background:var(--surface);padding:18px 12px;display:flex;flex-direction:column;gap:4px}
+.dlogo{display:flex;align-items:center;gap:9px;padding:4px 8px 16px}
+.dlogo .bp{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,#38BDF8 0%,#0EA5E9 100%);color:#fff}
+.dlogo .bp svg{width:17px;height:17px}
+.dlogo b{font-size:16px;font-weight:800;letter-spacing:-.02em}
+.dnav{display:flex;align-items:center;gap:10px;height:38px;padding:0 10px;border-radius:11px;font-size:14px;font-weight:500;color:var(--text-2)}
+.dnav .ic{width:17px;height:17px}
+.dnav.on{background:var(--surface-2);color:var(--text);font-weight:600}
+.dnav.on .ic{color:var(--accent,var(--hongguo))}
+.dgroup{margin:14px 8px 4px;font-size:11px;font-weight:600;color:var(--text-3);letter-spacing:.03em}
+.dsrc{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:10px;font-size:13.5px;color:var(--text-2)}
+.dsrc .dot{width:6px;height:6px;border-radius:50%;background:var(--text-3)}
+.dsrc.on{background:color-mix(in srgb,var(--accent,var(--hongguo)) 12%,transparent);color:var(--text);font-weight:600}
+.dsrc.on .dot{background:var(--accent,var(--hongguo))}
+.dmain{display:flex;flex-direction:column;min-width:0;min-height:0}
+.dtop{height:56px;flex:none;display:flex;align-items:center;gap:14px;padding:0 24px;border-bottom:1px solid var(--hair);background:var(--surface)}
+.dsearch{width:360px;height:34px;border-radius:17px;background:var(--surface-2);display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--text-3);font-size:13px}
+.dsearch .ic{width:15px;height:15px}
+.dtop .sp{flex:1}
+.duser{width:30px;height:30px;border-radius:50%;background:var(--surface-2);display:grid;place-items:center;color:var(--text-2)}
+.dsub{height:54px;flex:none;display:flex;align-items:center;gap:14px;padding:0 28px;border-bottom:1px solid var(--hair);background:var(--canvas)}
+.dsub .ctabs{flex:none;justify-content:flex-start;gap:6px;padding:0;overflow:visible}
+.dsub .ctab{padding:10px 8px;font-size:15px}
+.dsub .ctab.on::after{width:18px}
+.dsub .vsource{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-3)}
+.dscroll{flex:1;min-height:0;overflow:hidden;padding:18px 28px 0}
+.dhero{position:relative;height:240px;border-radius:18px;overflow:hidden}
+.dhero .hero-bg{inset:-24px}
+.dhero .hero-fade{background:linear-gradient(90deg,rgba(0,0,0,.68) 0%,rgba(0,0,0,.24) 46%,rgba(0,0,0,.05) 100%)}
+.th-l .dhero .hero-fade{background:linear-gradient(90deg,rgba(255,255,255,.92) 0%,rgba(255,255,255,.62) 42%,rgba(255,255,255,.12) 100%)}
+.dhero .dscrim{position:absolute;inset:0;z-index:1;background:linear-gradient(0deg,rgba(0,0,0,.42),rgba(0,0,0,0) 55%)}
+.th-l .dhero .dscrim{background:linear-gradient(0deg,rgba(245,247,251,.4),rgba(245,247,251,0) 55%)}
+.dhero-in{position:absolute;inset:0;z-index:2;display:flex;align-items:center;gap:22px;padding:0 28px}
+.dhero-art{position:relative;width:132px;height:176px;border-radius:14px;overflow:hidden;flex:none;box-shadow:0 18px 40px -14px rgba(0,0,0,.65)}
+.dhero-art .cv b{font-size:42px}
+.dhero-tx{flex:1;min-width:0;max-width:620px}
+.dhero-tx h1{font-size:26px;line-height:34px;font-weight:700;color:var(--text)}
+.dhero-tx .meta{margin-top:8px;font-size:13px;line-height:18px;color:var(--text-2);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.dhero-tx .meta .dot{width:3px;height:3px;border-radius:50%;background:var(--text-3);display:inline-block}
+.dhero-acts{display:flex;align-items:center;gap:10px;margin-top:16px}
+.dbtn{height:38px;border-radius:19px;display:inline-flex;align-items:center;gap:6px;padding:0 16px;font-size:13px;font-weight:600;white-space:nowrap}
+.dbtn .ic{width:15px;height:15px}
+.dbtn.pri{background:var(--accent,var(--hongguo));color:#fff}
+.dbtn.gho{background:var(--star-bg);border:1px solid var(--hair-2);color:var(--text)}
+.dhero-dots{position:absolute;right:28px;bottom:18px;z-index:3;display:flex;align-items:center;gap:5px}
+.dhero-dots i{width:5px;height:5px;border-radius:50%;background:var(--text-3);opacity:.5;display:block}
+.dhero-dots i.on{width:14px;border-radius:3px;background:var(--text);opacity:1}
+.dresume{margin:14px 0 0}
+.dsechead{display:flex;align-items:center;justify-content:space-between;margin:16px 0 10px}
+.dsechead h2{font-size:18px;line-height:24px;font-weight:700}
+.dpgrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px 14px}
+.dplist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+.dscroll .pcard h3{font-size:13.5px}
+
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.2 6-5.5-3.1-5.5 3.1 1.2-6L3.2 9.6l6.1-.8z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 13a8 8 0 0 1 16 0M4 13v4a2 2 0 0 0 2 2h1v-6H4zm16 0v4a2 2 0 0 1-2 2h-1v-6h3z"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.7 7.7a6 6 0 0 0 0 8.6M16.3 7.7a6 6 0 0 1 0 8.6M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2.6"/><circle cx="17" cy="16" r="2.6"/><path d="M9.6 18V6.5L21 4v10"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2.5"/><path d="M16 10l5-3v10l-5-3z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c.6-3.5 3-5.5 6-5.5s5.4 2 6 5.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16 14.6c2.6.3 4.4 2 5 5.4"/></symbol>
+</svg>
+
+<div class="board">
+
+  <!-- ════════ 1. 红果 · 推荐 · 海报视图（深色） ════════ -->
+  <div class="frame phone th-d" id="fPosterD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 推荐 · 海报视图（深色）：Hero(前4条) + 继续观看 + 全部剧场 3 列海报</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs">
+        <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b>
+      </div>
+    </header>
+    <div class="hgscroll">
+      <section class="hero">
+        <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+        <i class="hero-scrim"></i><i class="hero-fade"></i>
+        <div class="hero-art"><span class="cv a1"><b>仙</b></span></div>
+        <div class="hero-info">
+          <div class="hero-tx">
+            <h1>仙缘劫起：凡尘问道</h1>
+            <div class="meta">全1000集</div>
+          </div>
+          <div class="hero-btns">
+            <span class="hero-star"><svg class="ic"><use href="#i-star"/></svg></span>
+            <span class="hero-play"><svg class="ic"><use href="#i-play"/></svg></span>
+          </div>
+        </div>
+        <div class="hero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+      </section>
+
+      <div class="resume">
+        <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+        <div class="resume-tx">
+          <span class="resume-eyebrow tnum">继续观看 · 第 1 集 · 00:00</span>
+          <span class="resume-title">轮椅绝尘</span>
+        </div>
+        <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+        <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="pgrid">
+        <div class="pcard">
+          <span class="pcover"><span class="cv a2"><b>摊</b></span><em class="pbd tnum">全258集</em></span>
+          <h3>成为在逃摊主，全国食客疯找我</h3>
+          <div class="pmeta">全258集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a3"><b>歌</b></span><em class="pbd tnum">全112集</em></span>
+          <h3>歌神降临，全网求我再唱一次</h3>
+          <div class="pmeta">全112集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a4"><b>青</b></span><em class="pbd tnum">全115集</em></span>
+          <h3>青云有路：从寒门到首辅</h3>
+          <div class="pmeta">全115集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a5"><b>灵</b></span><em class="pbd tnum">全310集</em></span>
+          <h3>青山灵田记：一田一虎一双人</h3>
+          <div class="pmeta">全310集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a6"><b>零</b></span><em class="pbd tnum">全140集</em></span>
+          <h3>零下80度我在地下室热得冒汗</h3>
+          <div class="pmeta">全140集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a7"><b>林</b></span><em class="pbd tnum">全150集</em></span>
+          <h3>林轩降临</h3>
+          <div class="pmeta">全150集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a9"><b>修</b></span><em class="pbd tnum">全182集</em></span>
+          <h3>修仙被淘汰，重生都市大爽特爽</h3>
+          <div class="pmeta">全182集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a10"><b>反</b></span><em class="pbd tnum">全134集</em></span>
+          <h3>外包反派，全员都能听到我心声</h3>
+          <div class="pmeta">全134集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a1"><b>屠</b></span><em class="pbd tnum">全291集</em></span>
+          <h3>屠户科举状元</h3>
+          <div class="pmeta">全291集</div>
+        </div>
+      </div>
+      <div class="more-hint">正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 2. 红果 · 推荐 · 列表视图（深色） ════════ -->
+  <div class="frame phone th-d" id="fListD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 推荐 · 列表视图（深色）：60×80 封面 + 真人剧胶囊 + 集数 + 箭头</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs">
+        <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b>
+      </div>
+    </header>
+    <div class="hgscroll">
+      <section class="hero">
+        <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+        <i class="hero-scrim"></i><i class="hero-fade"></i>
+        <div class="hero-art"><span class="cv a1"><b>仙</b></span></div>
+        <div class="hero-info">
+          <div class="hero-tx">
+            <h1>仙缘劫起：凡尘问道</h1>
+            <div class="meta">全1000集</div>
+          </div>
+          <div class="hero-btns">
+            <span class="hero-star"><svg class="ic"><use href="#i-star"/></svg></span>
+            <span class="hero-play"><svg class="ic"><use href="#i-play"/></svg></span>
+          </div>
+        </div>
+        <div class="hero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+      </section>
+
+      <div class="resume">
+        <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+        <div class="resume-tx">
+          <span class="resume-eyebrow tnum">继续观看 · 第 1 集 · 00:00</span>
+          <span class="resume-title">轮椅绝尘</span>
+        </div>
+        <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+        <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="plist">
+        <div class="lcard">
+          <span class="lcover"><span class="cv a2"><b>摊</b></span></span>
+          <div class="lmain">
+            <h3>成为在逃摊主，全国食客疯找我</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全258集</span></div>
+            <div class="lsub">全258集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a3"><b>歌</b></span></span>
+          <div class="lmain">
+            <h3>歌神降临，全网求我再唱一次</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全112集</span></div>
+            <div class="lsub">全112集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a4"><b>青</b></span></span>
+          <div class="lmain">
+            <h3>青云有路：从寒门到首辅</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全115集</span></div>
+            <div class="lsub">全115集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a5"><b>灵</b></span></span>
+          <div class="lmain">
+            <h3>青山灵田记：一田一虎一双人</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全310集</span></div>
+            <div class="lsub">全310集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 3. 红果 · 推荐 · 海报视图（浅色） ════════ -->
+  <div class="frame phone th-l" id="fPosterL" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 推荐 · 海报视图（浅色 PorcelainLight；继续观看带进度条状态）</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs">
+        <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b>
+      </div>
+    </header>
+    <div class="hgscroll">
+      <section class="hero">
+        <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+        <i class="hero-scrim"></i><i class="hero-fade"></i>
+        <div class="hero-art"><span class="cv a1"><b>仙</b></span></div>
+        <div class="hero-info">
+          <div class="hero-tx">
+            <h1>仙缘劫起：凡尘问道</h1>
+            <div class="meta">全1000集</div>
+          </div>
+          <div class="hero-btns">
+            <span class="hero-star"><svg class="ic"><use href="#i-star"/></svg></span>
+            <span class="hero-play"><svg class="ic"><use href="#i-play"/></svg></span>
+          </div>
+        </div>
+        <div class="hero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+      </section>
+
+      <div class="resume">
+        <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+        <div class="resume-tx">
+          <span class="resume-eyebrow tnum">继续观看 · 第 3 集 · 01:12</span>
+          <span class="resume-title">轮椅绝尘</span>
+        </div>
+        <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+        <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+        <span class="resume-bar"><i style="width:38%"></i></span>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="pgrid">
+        <div class="pcard">
+          <span class="pcover"><span class="cv a2"><b>摊</b></span><em class="pbd tnum">全258集</em></span>
+          <h3>成为在逃摊主，全国食客疯找我</h3>
+          <div class="pmeta">全258集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a3"><b>歌</b></span><em class="pbd tnum">全112集</em></span>
+          <h3>歌神降临，全网求我再唱一次</h3>
+          <div class="pmeta">全112集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a4"><b>青</b></span><em class="pbd tnum">全115集</em></span>
+          <h3>青云有路：从寒门到首辅</h3>
+          <div class="pmeta">全115集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a5"><b>灵</b></span><em class="pbd tnum">全310集</em></span>
+          <h3>青山灵田记：一田一虎一双人</h3>
+          <div class="pmeta">全310集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a6"><b>零</b></span><em class="pbd tnum">全140集</em></span>
+          <h3>零下80度我在地下室热得冒汗</h3>
+          <div class="pmeta">全140集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a7"><b>林</b></span><em class="pbd tnum">全150集</em></span>
+          <h3>林轩降临</h3>
+          <div class="pmeta">全150集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a9"><b>修</b></span><em class="pbd tnum">全182集</em></span>
+          <h3>修仙被淘汰，重生都市大爽特爽</h3>
+          <div class="pmeta">全182集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a10"><b>反</b></span><em class="pbd tnum">全134集</em></span>
+          <h3>外包反派，全员都能听到我心声</h3>
+          <div class="pmeta">全134集</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a1"><b>屠</b></span><em class="pbd tnum">全291集</em></span>
+          <h3>屠户科举状元</h3>
+          <div class="pmeta">全291集</div>
+        </div>
+      </div>
+      <div class="more-hint">正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 4. 红果 · 推荐 · 列表视图（浅色） ════════ -->
+  <div class="frame phone th-l" id="fListL" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 推荐 · 列表视图（浅色；漫剧胶囊示例：contentTypeLabel 含「漫」）</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs">
+        <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b>
+      </div>
+    </header>
+    <div class="hgscroll">
+      <section class="hero">
+        <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+        <i class="hero-scrim"></i><i class="hero-fade"></i>
+        <div class="hero-art"><span class="cv a1"><b>仙</b></span></div>
+        <div class="hero-info">
+          <div class="hero-tx">
+            <h1>仙缘劫起：凡尘问道</h1>
+            <div class="meta">全1000集</div>
+          </div>
+          <div class="hero-btns">
+            <span class="hero-star"><svg class="ic"><use href="#i-star"/></svg></span>
+            <span class="hero-play"><svg class="ic"><use href="#i-play"/></svg></span>
+          </div>
+        </div>
+        <div class="hero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+      </section>
+
+      <div class="resume">
+        <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+        <div class="resume-tx">
+          <span class="resume-eyebrow tnum">继续观看 · 第 3 集 · 01:12</span>
+          <span class="resume-title">轮椅绝尘</span>
+        </div>
+        <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+        <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+        <span class="resume-bar"><i style="width:38%"></i></span>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="plist">
+        <div class="lcard">
+          <span class="lcover"><span class="cv a2"><b>摊</b></span></span>
+          <div class="lmain">
+            <h3>成为在逃摊主，全国食客疯找我</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全258集</span></div>
+            <div class="lsub">全258集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a5"><b>灵</b></span></span>
+          <div class="lmain">
+            <h3>青山灵田记：一田一虎一双人</h3>
+            <div class="lrow"><span class="lkind comic"><i></i>漫剧</span><span class="lep tnum">全310集</span><span class="lscore tnum">4426.8万热度</span></div>
+            <div class="lsub">全310集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a4"><b>青</b></span></span>
+          <div class="lmain">
+            <h3>青云有路：从寒门到首辅</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全115集</span></div>
+            <div class="lsub">全115集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a6"><b>零</b></span></span>
+          <div class="lmain">
+            <h3>零下80度我在地下室热得冒汗</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全140集</span></div>
+            <div class="lsub">全140集</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 5. 桌面端 · 海报视图（深色） ════════ -->
+  <div class="frame desktop th-d" id="fDeskPD" style="--accent:var(--hongguo)">
+    <b class="flabel">桌面端 1440 · 海报视图（深色）：壳层侧栏 + 页签行 + 横幅 Hero + 6 列海报</b>
+    <div class="desk">
+      <div class="dside">
+        <div class="dlogo"><span class="bp"><svg class="ic fill"><use href="#i-play"/></svg></span><b>星海 FM</b></div>
+        <span class="dnav"><svg class="ic"><use href="#i-home"/></svg>首页</span>
+        <span class="dnav"><svg class="ic"><use href="#i-head"/></svg>有声书</span>
+        <span class="dnav"><svg class="ic"><use href="#i-radio"/></svg>广播</span>
+        <span class="dnav"><svg class="ic"><use href="#i-music"/></svg>音乐</span>
+        <span class="dnav on"><svg class="ic fill"><use href="#i-video"/></svg>影视</span>
+        <span class="dnav"><svg class="ic"><use href="#i-users"/></svg>我的</span>
+        <b class="dgroup">在线平台</b>
+        <span class="dsrc"><span class="dot"></span>B 站</span>
+        <span class="dsrc on"><span class="dot"></span>红果短剧</span>
+        <span class="dsrc"><span class="dot"></span>聚合直播</span>
+        <b class="dgroup">网盘</b>
+        <span class="dsrc"><span class="dot"></span>本地电影库</span>
+      </div>
+      <div class="dmain">
+        <div class="dtop">
+          <div class="dsearch"><svg class="ic"><use href="#i-search"/></svg>搜索影片、UP 主、房间号</div>
+          <span class="sp"></span>
+          <span class="duser"><svg class="ic"><use href="#i-users"/></svg></span>
+        </div>
+        <div class="dsub">
+          <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+          <div class="ctabs">
+            <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab">上新</b>
+          </div>
+          <span class="vsource">红果短剧 · 推荐</span>
+        </div>
+        <div class="dscroll">
+          <div class="dhero">
+            <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+            <i class="dscrim"></i><i class="hero-fade"></i>
+            <div class="dhero-in">
+              <div class="dhero-art"><span class="cv a1"><b>仙</b></span></div>
+              <div class="dhero-tx">
+                <h1>仙缘劫起：凡尘问道</h1>
+                <div class="meta"><span>全1000集</span><i class="dot"></i><span>玄幻</span><i class="dot"></i><span>大男主</span></div>
+                <div class="dhero-acts">
+                  <span class="dbtn pri"><svg class="ic"><use href="#i-play"/></svg>立即播放</span>
+                  <span class="dbtn gho"><svg class="ic"><use href="#i-star"/></svg>加入收藏</span>
+                </div>
+              </div>
+            </div>
+            <div class="dhero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+          </div>
+
+          <div class="resume dresume">
+            <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+            <div class="resume-tx">
+              <span class="resume-eyebrow tnum">继续观看 · 第 3 集 · 01:12</span>
+              <span class="resume-title">轮椅绝尘</span>
+            </div>
+            <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+            <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+            <span class="resume-bar"><i style="width:38%"></i></span>
+          </div>
+
+          <div class="dsechead">
+            <h2>全部剧场</h2>
+            <div class="vtoggle">
+              <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+              <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+            </div>
+          </div>
+
+          <div class="dpgrid">
+            <div class="pcard">
+              <span class="pcover"><span class="cv a2"><b>摊</b></span><em class="pbd tnum">全258集</em></span>
+              <h3>成为在逃摊主，全国食客疯找我</h3>
+              <div class="pmeta">全258集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a3"><b>歌</b></span><em class="pbd tnum">全112集</em></span>
+              <h3>歌神降临，全网求我再唱一次</h3>
+              <div class="pmeta">全112集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a4"><b>青</b></span><em class="pbd tnum">全115集</em></span>
+              <h3>青云有路：从寒门到首辅</h3>
+              <div class="pmeta">全115集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a5"><b>灵</b></span><em class="ptop tnum">4426.8万热度</em><em class="pbd tnum">全310集</em></span>
+              <h3>青山灵田记：一田一虎一双人</h3>
+              <div class="pmeta">漫剧 · 全310集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a6"><b>零</b></span><em class="pbd tnum">全140集</em></span>
+              <h3>零下80度我在地下室热得冒汗</h3>
+              <div class="pmeta">全140集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a7"><b>林</b></span><em class="pbd tnum">全150集</em></span>
+              <h3>林轩降临</h3>
+              <div class="pmeta">全150集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a9"><b>修</b></span><em class="pbd tnum">全182集</em></span>
+              <h3>修仙被淘汰，重生都市大爽特爽</h3>
+              <div class="pmeta">全182集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a10"><b>反</b></span><em class="pbd tnum">全134集</em></span>
+              <h3>外包反派，全员都能听到我心声</h3>
+              <div class="pmeta">全134集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a1"><b>屠</b></span><em class="pbd tnum">全291集</em></span>
+              <h3>屠户科举状元</h3>
+              <div class="pmeta">全291集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a2"><b>末</b></span><em class="pbd tnum">全134集</em></span>
+              <h3>末世重生：物资百倍增幅</h3>
+              <div class="pmeta">全134集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a3"><b>大</b></span><em class="pbd tnum">全110集</em></span>
+              <h3>一觉醒来，大明就剩十天了！</h3>
+              <div class="pmeta">全110集</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a6"><b>满</b></span><em class="pbd tnum">全60集</em></span>
+              <h3>满宫笑我摆设，我一策定山河</h3>
+              <div class="pmeta">全60集</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 6. 桌面端 · 列表视图（浅色） ════════ -->
+  <div class="frame desktop th-l" id="fDeskLL" style="--accent:var(--hongguo)">
+    <b class="flabel">桌面端 1440 · 列表视图（浅色）：两列行卡 + 漫剧胶囊 + 热度</b>
+    <div class="desk">
+      <div class="dside">
+        <div class="dlogo"><span class="bp"><svg class="ic fill"><use href="#i-play"/></svg></span><b>星海 FM</b></div>
+        <span class="dnav"><svg class="ic"><use href="#i-home"/></svg>首页</span>
+        <span class="dnav"><svg class="ic"><use href="#i-head"/></svg>有声书</span>
+        <span class="dnav"><svg class="ic"><use href="#i-radio"/></svg>广播</span>
+        <span class="dnav"><svg class="ic"><use href="#i-music"/></svg>音乐</span>
+        <span class="dnav on"><svg class="ic fill"><use href="#i-video"/></svg>影视</span>
+        <span class="dnav"><svg class="ic"><use href="#i-users"/></svg>我的</span>
+        <b class="dgroup">在线平台</b>
+        <span class="dsrc"><span class="dot"></span>B 站</span>
+        <span class="dsrc on"><span class="dot"></span>红果短剧</span>
+        <span class="dsrc"><span class="dot"></span>聚合直播</span>
+        <b class="dgroup">网盘</b>
+        <span class="dsrc"><span class="dot"></span>本地电影库</span>
+      </div>
+      <div class="dmain">
+        <div class="dtop">
+          <div class="dsearch"><svg class="ic"><use href="#i-search"/></svg>搜索影片、UP 主、房间号</div>
+          <span class="sp"></span>
+          <span class="duser"><svg class="ic"><use href="#i-users"/></svg></span>
+        </div>
+        <div class="dsub">
+          <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+          <div class="ctabs">
+            <b class="ctab">刷剧</b><b class="ctab on">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab">上新</b>
+          </div>
+          <span class="vsource">红果短剧 · 推荐</span>
+        </div>
+        <div class="dscroll">
+          <div class="dhero">
+            <div class="hero-bg"><span class="cv a1"><b>仙</b></span></div>
+            <i class="dscrim"></i><i class="hero-fade"></i>
+            <div class="dhero-in">
+              <div class="dhero-art"><span class="cv a1"><b>仙</b></span></div>
+              <div class="dhero-tx">
+                <h1>仙缘劫起：凡尘问道</h1>
+                <div class="meta"><span>全1000集</span><i class="dot"></i><span>玄幻</span><i class="dot"></i><span>大男主</span></div>
+                <div class="dhero-acts">
+                  <span class="dbtn pri"><svg class="ic"><use href="#i-play"/></svg>立即播放</span>
+                  <span class="dbtn gho"><svg class="ic"><use href="#i-star"/></svg>加入收藏</span>
+                </div>
+              </div>
+            </div>
+            <div class="dhero-dots"><i class="on"></i><i></i><i></i><i></i></div>
+          </div>
+
+          <div class="resume dresume">
+            <span class="resume-cv"><span class="cv a8"><b>轮</b></span></span>
+            <div class="resume-tx">
+              <span class="resume-eyebrow tnum">继续观看 · 第 3 集 · 01:12</span>
+              <span class="resume-title">轮椅绝尘</span>
+            </div>
+            <span class="resume-play"><svg class="ic"><use href="#i-play"/></svg></span>
+            <span class="resume-x"><svg class="ic"><use href="#i-close"/></svg></span>
+            <span class="resume-bar"><i style="width:38%"></i></span>
+          </div>
+
+          <div class="dsechead">
+            <h2>全部剧场</h2>
+            <div class="vtoggle">
+              <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+              <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+            </div>
+          </div>
+
+          <div class="dplist">
+            <div class="lcard">
+              <span class="lcover"><span class="cv a2"><b>摊</b></span></span>
+              <div class="lmain">
+                <h3>成为在逃摊主，全国食客疯找我</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全258集</span></div>
+                <div class="lsub">全258集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a3"><b>歌</b></span></span>
+              <div class="lmain">
+                <h3>歌神降临，全网求我再唱一次</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全112集</span></div>
+                <div class="lsub">全112集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a4"><b>青</b></span></span>
+              <div class="lmain">
+                <h3>青云有路：从寒门到首辅</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全115集</span></div>
+                <div class="lsub">全115集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a5"><b>灵</b></span></span>
+              <div class="lmain">
+                <h3>青山灵田记：一田一虎一双人</h3>
+                <div class="lrow"><span class="lkind comic"><i></i>漫剧</span><span class="lep tnum">全310集</span><span class="lscore tnum">4426.8万热度</span></div>
+                <div class="lsub">全310集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a6"><b>零</b></span></span>
+              <div class="lmain">
+                <h3>零下80度我在地下室热得冒汗</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全140集</span></div>
+                <div class="lsub">全140集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a7"><b>林</b></span></span>
+              <div class="lmain">
+                <h3>林轩降临</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全150集</span></div>
+                <div class="lsub">全150集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a9"><b>修</b></span></span>
+              <div class="lmain">
+                <h3>修仙被淘汰，重生都市大爽特爽</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全182集</span></div>
+                <div class="lsub">全182集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+            <div class="lcard">
+              <span class="lcover"><span class="cv a10"><b>反</b></span></span>
+              <div class="lmain">
+                <h3>外包反派，全员都能听到我心声</h3>
+                <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全134集</span></div>
+                <div class="lsub">全134集</div>
+              </div>
+              <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+/* ?shot=<名> → body[data-shot]（与仓库其他 mockup 相同的导出开关） */
+(function(){
+  var shot = new URLSearchParams(location.search).get('shot');
+  var known = ['poster-dark', 'poster-light', 'list-dark', 'list-light', 'desktop-poster-dark', 'desktop-list-light'];
+  if (shot && known.indexOf(shot) >= 0) document.body.dataset.shot = shot;
+})();
+</script>
+</body>
+</html>

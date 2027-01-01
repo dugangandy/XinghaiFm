@@ -93,10 +93,11 @@
     try { await call('progress', body || {}); } catch (e) {}
   }
   function search(q, mode, cursor) { return call('search', { q: q, mode: mode || '', cursor: cursor || '' }); }
+  function history(limit) { return call('history', { limit: limit || 30 }); }
   function danmaku(mode, id, ep, seg) { return call('danmaku', { mode: mode, id: id, episodeIndex: ep || 0, seg: seg || 0 }); }
 
   FM.video = {
-    call, status, channels, feed, detail, play, transcode, release, progress, search, danmaku,
+    call, status, channels, feed, detail, play, transcode, release, progress, search, history, danmaku,
     streamUrl, imageUrl, isDesktopLocal, isRemoteDesktop
   };
 })();

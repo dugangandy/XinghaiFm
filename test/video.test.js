@@ -82,6 +82,9 @@ test('video 模块：未开启时拒绝调用，开启但没有 sidecar 时给�
   await assert.rejects(function () { return VIDEO.call('feed', { mode: 'bili' }, opts); }, function (e) {
     return e.status === 403 && e.code === 'disabled';
   });
+  await assert.rejects(function () { return VIDEO.call('history', { limit: 5 }, opts); }, function (e) {
+    return e.status === 403 && e.code === 'disabled';
+  }, 'history 同属冷却/关闭门禁：未开启时 403 disabled');
   assert.deepStrictEqual(await VIDEO.call('status', {}, opts), { enabled: false, ready: false, modes: [] });
 
   await VIDEO.call('setEnabled', { enabled: true }, opts);
@@ -125,6 +128,10 @@ test('video 模块：online:video:modes 白名单在动作层生效（channels/f
   assert.deepStrictEqual((s.modes || []).map(function (m) { return m.id; }), ['bili']);
   /* 白名单内才进入启动流程（未装二进制 → 503 no-sidecar，而不是 400） */
   await assert.rejects(function () { return VIDEO.call('feed', { mode: 'bili' }, opts); }, function (e) {
+    return e.status === 503 && e.code === 'no-sidecar';
+  });
+  /* history 是跨平台历史，不受 mode 白名单限制：直接进入启动流程（无二进制 → 503 no-sidecar） */
+  await assert.rejects(function () { return VIDEO.call('history', { limit: 5 }, opts); }, function (e) {
     return e.status === 503 && e.code === 'no-sidecar';
   });
   VIDEO._reset();

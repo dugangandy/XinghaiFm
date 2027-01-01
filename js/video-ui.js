@@ -31,6 +31,16 @@
   const NETDISK = { id: 'netdisk', label: '本地电影库', glyph: '盘', grad: 'linear-gradient(135deg,#38BDF8,#0EA5E9)', group: '网盘', desc: '星海 FM 本地片库' };
   const GROUPS = ['短视频', '红果', '视频社区', '网盘', '影视剧集', '聚合直播'];
   const PREF_KEY = 'vd.platforms';
+  /* 红果推荐页本地偏好与状态：
+     vd.hgList = 海报/列表视图（跨红果频道共用，内存缓存避免 FM.store 1.5s 缓冲读回旧值）
+     vd.favs = 本地收藏（{source,id,title,cover,at} 数组，最多 300 条）
+     RESUME_DISMISS = 本次会话关闭过的「继续观看」卡（mode:id） */
+  const HGLIST_KEY = 'vd.hgList';
+  const FAV_KEY = 'vd.favs';
+  const RESUME_DISMISS = Object.create(null);
+  let hgListCache = null;
+  let favCache = null;
+  const HERO_LIMIT = 4;
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
   const IC = {
     back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -40,6 +50,9 @@
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></svg>',
     pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>',
     list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+    grid: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>',
+    star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.2 6-5.5-3.1-5.5 3.1 1.2-6L3.2 9.6l6.1-.8z"/></svg>',
+    chevR: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
   };
@@ -284,6 +297,300 @@
       '<span class="vd-title">' + esc(t) + '</span>' +
       (sub ? '<span class="vd-sub">' + esc(sub) + '</span>' : '') +
     '</button>';
+  }
+
+  /* ── 红果「推荐」(discover) 页：Hero + 继续观看 + 全部剧场（海报/列表） ── */
+  function feedCursor(fd) {
+    /* sidecar feed 翻页游标字段是 nextCursor；兼容旧契约里的 cursor */
+    return String((fd && (fd.nextCursor || fd.cursor)) || '');
+  }
+  function fmtClock(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + p(m) + ':' + p(s) : p(m) + ':' + p(s);
+  }
+  function hgViewListPref() {
+    if (hgListCache == null) {
+      try { hgListCache = !!(FM.store && FM.store.read) && !!FM.store.read(HGLIST_KEY, false); } catch (e) { hgListCache = false; }
+    }
+    return !!hgListCache;
+  }
+  function hgSetViewList(on) {
+    hgListCache = !!on;
+    try { if (FM.store && FM.store.write) { FM.store.write(HGLIST_KEY, hgListCache); if (FM.store.touch) FM.store.touch(HGLIST_KEY); } } catch (e) {}
+  }
+  function favsOf() {
+    if (favCache == null) {
+      try {
+        const a = (FM.store && FM.store.read) ? FM.store.read(FAV_KEY, []) : [];
+        favCache = Array.isArray(a) ? a.filter(function (x) { return x && typeof x === 'object' && x.source && x.id != null; }) : [];
+      } catch (e) { favCache = []; }
+    }
+    return favCache;
+  }
+  function favIs(source, id) {
+    return favsOf().some(function (x) { return String(x.source) === String(source) && String(x.id) === String(id); });
+  }
+  function favToggle(source, id, title, cover) {
+    const arr = favsOf();
+    const idx = arr.findIndex(function (x) { return String(x.source) === String(source) && String(x.id) === String(id); });
+    let on;
+    if (idx >= 0) { arr.splice(idx, 1); on = false; }
+    else {
+      arr.unshift({ source: String(source), id: String(id), title: String(title || ''), cover: String(cover || ''), at: Date.now() });
+      if (arr.length > 300) arr.length = 300;
+      on = true;
+    }
+    try { if (FM.store && FM.store.write) { FM.store.write(FAV_KEY, arr); if (FM.store.touch) FM.store.touch(FAV_KEY); } } catch (e) {}
+    return on;
+  }
+  function hgTitleOf(it) { return String((it && (it.title || it.subtitle)) || ''); }
+  function hgIsComic(it) {
+    const e = (it && it.extra) || {};
+    return String(e.contentTypeLabel || '').indexOf('漫') >= 0 || String((it && it.badge) || '').indexOf('漫剧') >= 0;
+  }
+  function hgKindOf(it) {
+    const e = (it && it.extra) || {};
+    const lab = String(e.contentTypeLabel || '').trim();
+    if (lab) return lab;
+    return hgIsComic(it) ? '漫剧' : '真人剧';
+  }
+  function hgEpText(it) {
+    const total = Number(it && it.totalEpisodes) || 0;
+    const ep = Number(it && it.episode) || 0;
+    if (total > 0 && ep > 0) return ep + '/' + total + '集';
+    if (total > 0) return '全' + total + '集';
+    if (it && it.badge && !it.score) return String(it.badge);
+    return String((it && it.subtitle) || '');
+  }
+  function hgMetricText(it) {
+    const s = String((it && it.score) || '').trim();
+    if (!s) return '';
+    const n = Number(s.replace(/分$/, ''));
+    if (isFinite(n) && n > 0 && n <= 10) return '★ ' + s.replace(/分$/, '') + ' 分';
+    return s;
+  }
+  function hgPmeta(it) {
+    const e = (it && it.extra) || {};
+    return [String(e.contentTypeLabel || '').trim(), String((it && it.subtitle) || '').trim()].filter(Boolean).join(' · ');
+  }
+  function recHeroSlideHtml(mode, it, idx) {
+    const id = String(it.id || '');
+    const title = hgTitleOf(it);
+    const cover = FM.video.imageUrl(it.cover);
+    const source = String(it.source || mode);
+    const on = favIs(source, id);
+    const metric = hgMetricText(it);
+    const meta = [metric, it.badge ? String(it.badge) : '', it.subtitle ? String(it.subtitle) : ''].filter(Boolean).join(' · ');
+    const detailAttr = ' data-vd-card="' + esc(mode + '|detail|' + id) + '"';
+    const playAttr = ' data-vd-card="' + esc(mode + '|play|' + id) + '"';
+    const fall = '<span class="vd-rec-hero-fall">' + esc(title.charAt(0) || '影') + '</span>';
+    return '<div class="vd-rec-hero-slide" data-vd-rec-slide="' + idx + '">' +
+      '<div class="vd-rec-hero-bg">' + (cover ? '<img alt="" loading="' + (idx < 2 ? 'eager' : 'lazy') + '" src="' + esc(cover) + '">' : '') + '</div>' +
+      '<i class="vd-rec-hero-scrim"></i><i class="vd-rec-hero-fade"></i>' +
+      '<div class="vd-rec-hero-in">' +
+        '<button type="button" class="vd-rec-hero-art"' + detailAttr + ' aria-label="查看《' + esc(title) + '》">' + (cover ? '<img alt="" loading="' + (idx < 2 ? 'eager' : 'lazy') + '" src="' + esc(cover) + '">' : fall) + '</button>' +
+        '<div class="vd-rec-hero-info">' +
+          '<button type="button" class="vd-rec-hero-tx"' + detailAttr + '>' +
+            '<span class="vd-rec-hero-name">' + esc(title) + '</span>' +
+            (meta ? '<span class="vd-rec-hero-meta">' + esc(meta) + '</span>' : '') +
+          '</button>' +
+          '<div class="vd-rec-hero-btns">' +
+            '<button type="button" class="vd-rec-hero-star' + (on ? ' on' : '') + '" data-vd-act="hgFav" data-vd-fav="' + esc(source + ':' + id) + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '取消收藏' : '加入收藏') + '" title="' + (on ? '取消收藏' : '加入收藏') + '">' +
+              IC.star + '<span class="vd-rec-hero-btnlab">' + (on ? '已收藏' : '加入收藏') + '</span></button>' +
+            '<button type="button" class="vd-rec-hero-play"' + playAttr + ' aria-label="播放《' + esc(title) + '》">' +
+              IC.play + '<span class="vd-rec-hero-btnlab">立即播放</span></button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+  function recHeroHtml(mode, items) {
+    if (!items.length) return '';
+    const dots = items.length > 1
+      ? '<div class="vd-rec-hero-dots">' + items.map(function (_, i) {
+          return '<button type="button" class="vd-rec-dotbtn' + (i === 0 ? ' on' : '') + '" data-vd-act="hgDot" data-vd-idx="' + i + '" aria-label="切换到第 ' + (i + 1) + ' 个推荐"><i class="vd-rec-dot"></i></button>';
+        }).join('') + '</div>'
+      : '';
+    return '<section class="vd-rec-hero" aria-label="推荐轮播">' +
+      '<div class="vd-rec-hero-track" data-vd-rec-track>' + items.map(function (it, i) { return recHeroSlideHtml(mode, it, i); }).join('') + '</div>' +
+      dots + '</section>';
+  }
+  function recResumeHtml(card) {
+    const id = String(card.id || '');
+    const ep = Math.max(0, Number(card.episode) || 0);
+    const pos = Math.max(0, Number(card.progressSec) || 0);
+    const dur = Math.max(0, Number(card.durationSec) || 0);
+    const idx = ep > 0 ? ep - 1 : 0;
+    const bits = ['继续观看'];
+    if (ep > 0) bits.push('第 ' + ep + ' 集');
+    if (ep > 0 || pos > 0) bits.push(fmtClock(pos));
+    const title = String(card.title || card.subtitle || '继续观看');
+    const cover = FM.video.imageUrl(card.cover);
+    const frac = (dur > 0 && pos > 0) ? Math.min(1, Math.max(0.02, pos / dur)) : 0;
+    return '<div class="vd-rec-resume" data-vd-resume-id="' + esc(id) + '">' +
+      '<button type="button" class="vd-rec-resume-main" data-vd-go="' + esc(HOME + '/m/hongguo/p/' + encodeURIComponent(id) + '/' + idx) + '">' +
+        '<span class="vd-rec-resume-cv">' + (cover ? '<img alt="" src="' + esc(cover) + '">' : '') + '</span>' +
+        '<span class="vd-rec-resume-tx">' +
+          '<span class="vd-rec-resume-eyebrow tnum">' + esc(bits.join(' · ')) + '</span>' +
+          '<span class="vd-rec-resume-title">' + esc(title) + '</span>' +
+        '</span>' +
+        '<span class="vd-rec-resume-play">' + IC.play + '</span>' +
+      '</button>' +
+      '<button type="button" class="vd-rec-resume-x" data-vd-act="hgResumeClose" aria-label="关闭继续观看" title="关闭">' + IC.close + '</button>' +
+      (frac ? '<i class="vd-rec-resume-bar"><b style="width:' + (frac * 100).toFixed(1) + '%"></b></i>' : '') +
+    '</div>';
+  }
+  function recPosterCardHtml(mode, it) {
+    const id = String(it.id || '');
+    const title = hgTitleOf(it);
+    const cover = FM.video.imageUrl(it.cover);
+    const ep = hgEpText(it);
+    const meta = hgPmeta(it);
+    const metric = hgMetricText(it);
+    return '<button type="button" class="vd-rec-pcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+      '<span class="vd-rec-pcover">' +
+        (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
+        (metric ? '<em class="vd-rec-ptop tnum">' + esc(metric) + '</em>' : '') +
+        (ep ? '<em class="vd-rec-pbd tnum">' + esc(ep) + '</em>' : '') +
+      '</span>' +
+      '<span class="vd-rec-ptitle">' + esc(title) + '</span>' +
+      (meta ? '<span class="vd-rec-pmeta">' + esc(meta) + '</span>' : '') +
+    '</button>';
+  }
+  function recRowCardHtml(mode, it) {
+    const id = String(it.id || '');
+    const title = hgTitleOf(it);
+    const cover = FM.video.imageUrl(it.cover);
+    const kind = hgKindOf(it);
+    const ep = hgEpText(it);
+    const metric = hgMetricText(it);
+    const sub = String(it.subtitle || '');
+    return '<button type="button" class="vd-rec-lcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+      '<span class="vd-rec-lcover">' + (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') + '</span>' +
+      '<span class="vd-rec-lmain">' +
+        '<span class="vd-rec-ltitle">' + esc(title) + '</span>' +
+        '<span class="vd-rec-lrow">' +
+          '<em class="vd-rec-kind' + (hgIsComic(it) ? ' comic' : '') + '"><i></i>' + esc(kind) + '</em>' +
+          (ep ? '<span class="vd-rec-lep tnum">' + esc(ep) + '</span>' : '') +
+          (metric ? '<span class="vd-rec-lscore tnum">' + esc(metric) + '</span>' : '') +
+        '</span>' +
+        (sub ? '<span class="vd-rec-lsub">' + esc(sub) + '</span>' : '') +
+      '</span>' +
+      '<span class="vd-rec-lchev">' + IC.chevR + '</span>' +
+    '</button>';
+  }
+  function recCardsHtml(mode, items, listOn) {
+    if (!items.length) return '';
+    const fn = listOn ? recRowCardHtml : recPosterCardHtml;
+    return items.map(function (it) { return fn(mode, it); }).join('');
+  }
+  function recToggleHtml(listOn) {
+    return '<div class="vd-rec-toggle" role="group" aria-label="视图切换">' +
+      '<button type="button" class="vd-rec-vchip' + (listOn ? '' : ' on') + '" data-vd-act="hgView" data-vd-view="poster" aria-pressed="' + (listOn ? 'false' : 'true') + '">' + IC.grid + '海报视图</button>' +
+      '<button type="button" class="vd-rec-vchip' + (listOn ? ' on' : '') + '" data-vd-act="hgView" data-vd-view="list" aria-pressed="' + (listOn ? 'true' : 'false') + '">' + IC.list + '列表视图</button>' +
+    '</div>';
+  }
+  function buildRecommendStage(hg, items, cursor) {
+    const hero = items.slice(0, HERO_LIMIT);
+    const rest = items.slice(HERO_LIMIT);
+    const listOn = hgViewListPref();
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec';
+    st.innerHTML =
+      recHeroHtml(hg.mode, hero) +
+      '<div class="vd-rec-resume-slot" data-vd-rec-resume></div>' +
+      '<div class="vd-rec-sechead"><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid') + '" data-vd-rec-cards>' + recCardsHtml(hg.mode, rest, listOn) + '</div>' +
+      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
+    return { st: st, hero: hero, rest: rest, cursor: cursor || '', listOn: listOn };
+  }
+  function wireRecHero(stage, rec) {
+    const track = stage.querySelector('[data-vd-rec-track]');
+    const dots = stage.querySelectorAll('.vd-rec-dotbtn');
+    if (!track || dots.length < 2) return;
+    let raf = 0;
+    const paint = function () {
+      raf = 0;
+      if (!track.isConnected || !track.clientWidth) return;
+      const idx = Math.round(track.scrollLeft / track.clientWidth);
+      const cur = Math.max(0, Math.min(dots.length - 1, idx));
+      for (let i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === cur);
+    };
+    track.addEventListener('scroll', function () {
+      if (ST.hg && ST.hg.rec !== rec) return;
+      if (!raf) raf = requestAnimationFrame(paint);
+    }, { passive: true });
+  }
+  function loadRecHistory(hg, stage, rec, token, seq) {
+    if (!FM.video.history) return;
+    FM.video.history(30).then(function (res) {
+      if (ST.hg !== hg || hg.rec !== rec || hg.seq !== seq || token !== ST.token) return;
+      const list = (res && res.items) || [];
+      const card = list.find(function (x) { return x && x.source === 'hongguo' && x.id != null; });
+      if (!card) return;
+      if (RESUME_DISMISS['hongguo:' + String(card.id)]) return;
+      const slot = stage.querySelector('[data-vd-rec-resume]');
+      if (!slot || !slot.isConnected) return;
+      slot.innerHTML = recResumeHtml(card);
+    }, function () {});
+  }
+  function loadRecMore(hg, rec, token, seq) {
+    if (!rec || rec.loading || !rec.cursor) return;
+    rec.loading = true;
+    if (rec.moreEl) rec.moreEl.hidden = false;
+    const cur = rec.cursor;
+    FM.video.feed(hg.mode, hg.channel, cur).then(function (fd) {
+      if (ST.hg !== hg || hg.rec !== rec || hg.seq !== seq || token !== ST.token) return;
+      rec.loading = false;
+      if (rec.moreEl) rec.moreEl.hidden = true;
+      const more = (fd && fd.items) || [];
+      const nextCursor = feedCursor(fd);
+      /* 游标不前进就停，避免反复追加同一页 */
+      rec.cursor = nextCursor && nextCursor !== cur ? nextCursor : '';
+      if (!more.length) return;
+      const fresh = [];
+      more.forEach(function (it) {
+        const id = String((it && it.id) || '');
+        if (!id || rec.seen.has(id)) return;
+        rec.seen.add(id);
+        fresh.push(it);
+      });
+      if (!fresh.length) return;
+      rec.items = rec.items.concat(fresh);
+      rec.all = rec.all.concat(fresh);
+      if (rec.cardsEl) rec.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(hg.mode, fresh, rec.listOn));
+    }).catch(function () {
+      if (ST.hg === hg && hg.rec === rec) {
+        rec.loading = false;
+        if (rec.moreEl) rec.moreEl.hidden = true;
+      }
+    });
+  }
+  function wireRecommend(hg, stage, sec, items, cursor, token, seq) {
+    const rec = hg.rec = {
+      stage: stage,
+      hero: sec.hero.slice(),
+      all: items.slice(),
+      items: sec.rest.slice(),
+      seen: new Set(items.map(function (x) { return String(x.id || ''); })),
+      cursor: cursor || '',
+      loading: false,
+      listOn: !!sec.listOn,
+      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
+      moreEl: stage.querySelector('[data-vd-rec-more]')
+    };
+    wireRecHero(stage, rec);
+    loadRecHistory(hg, stage, rec, token, seq);
+    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
+    stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg.rec !== rec || hg.seq !== seq || token !== ST.token) return;
+      if (rec.loading || !rec.cursor) return;
+      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadRecMore(hg, rec, token, seq);
+    }, { passive: true });
+    /* 首屏移除 4 条 Hero 后「全部剧场」可能不足 6 张：主动补一页，避免首屏只剩 4 张卡 */
+    if (rec.cursor && rec.items.length < 6) loadRecMore(hg, rec, token, seq);
   }
 
   /* ── 三个子页 ── */
@@ -618,7 +925,7 @@
       if (ST.imm !== imm || ST.token !== token) return;
       imm.loading = false;
       const more = (fd && fd.items) || [];
-      const nextCursor = (fd && fd.cursor) || '';
+      const nextCursor = feedCursor(fd);
       /* 游标不前进就停，避免反复追加同一页 */
       imm.cursor = nextCursor === imm.cursor ? '' : nextCursor;
       if (!more.length) return;
@@ -720,6 +1027,8 @@
     const token = ST.token;
     const seq = ++hg.seq;
     hg.channel = channel;
+    /* 切频道/重试即作废旧推荐页的滚动翻页与历史回填回调 */
+    hg.rec = null;
     try {
       const known = hg.channels.find(function (c) { return c.id === channel; }) || {};
       paintHgTabs(hg, channel);
@@ -744,14 +1053,23 @@
       const fd = await FM.video.feed(hg.mode, channel, '');
       if (ST.hg !== hg || seq !== hg.seq || token !== ST.token) return;
       const items = (fd && fd.items) || [];
-      const cursor = (fd && fd.cursor) || '';
+      const cursor = feedCursor(fd);
       const immMode = known.kind === 'short_feed' && items.length > 0;
+      const recMode = !immMode && hg.mode === 'hongguo' && channel === 'discover' && items.length > 0;
       hg.root.classList.toggle('is-imm', immMode);
       retireStage(loading, 0);
-      const stage = immMode ? buildImmersiveStage(hg, items) : buildGridStage(hg.mode, items);
-      stage.classList.add(hgStageClass(dir));
-      hg.body.appendChild(stage);
-      if (immMode) wireImmersiveFeed(stage, hg.mode, channel, items, cursor, token);
+      if (recMode) {
+        const sec = buildRecommendStage(hg, items, cursor);
+        const stage = sec.st;
+        stage.classList.add(hgStageClass(dir));
+        hg.body.appendChild(stage);
+        wireRecommend(hg, stage, sec, items, cursor, token, seq);
+      } else {
+        const stage = immMode ? buildImmersiveStage(hg, items) : buildGridStage(hg.mode, items);
+        stage.classList.add(hgStageClass(dir));
+        hg.body.appendChild(stage);
+        if (immMode) wireImmersiveFeed(stage, hg.mode, channel, items, cursor, token);
+      }
     } catch (e) {
       if (ST.hg !== hg || seq !== hg.seq || token !== ST.token) return;
       const loading = hg.body.querySelector('.vd-hglastage');
@@ -1161,6 +1479,62 @@
         const cap = el.closest('.vd-immcap');
         if (!cap) return;
         el.textContent = cap.classList.toggle('open') ? '收起' : '展开';
+      } else if (act === 'hgDot') {
+        const hg = ST.hg, rec = hg && hg.rec;
+        if (!rec || !rec.stage) return;
+        const track = rec.stage.querySelector('[data-vd-rec-track]');
+        if (!track) return;
+        const idx = Math.max(0, Math.min(track.children.length - 1, Number(el.getAttribute('data-vd-idx')) || 0));
+        try { track.scrollTo({ left: idx * track.clientWidth, behavior: 'smooth' }); }
+        catch (e) { track.scrollLeft = idx * track.clientWidth; }
+      } else if (act === 'hgView') {
+        const hg = ST.hg;
+        const rec = hg && hg.rec;
+        if (!rec) return;
+        const listOn = el.getAttribute('data-vd-view') === 'list';
+        if (rec.listOn === listOn) return;
+        rec.listOn = listOn;
+        hgSetViewList(listOn);
+        if (rec.cardsEl) {
+          rec.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
+          rec.cardsEl.innerHTML = recCardsHtml(hg.mode, rec.items, listOn);
+        }
+        const tg = el.closest('.vd-rec-toggle');
+        if (tg) {
+          const chips = tg.querySelectorAll('[data-vd-act="hgView"]');
+          for (let i = 0; i < chips.length; i++) {
+            const on = (chips[i].getAttribute('data-vd-view') === 'list') === listOn;
+            chips[i].classList.toggle('on', on);
+            chips[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
+        }
+      } else if (act === 'hgFav') {
+        const fav = String(el.getAttribute('data-vd-fav') || '');
+        const cut = fav.indexOf(':');
+        if (cut <= 0) return;
+        const source = fav.slice(0, cut), id = fav.slice(cut + 1);
+        const hg = ST.hg, rec = hg && hg.rec;
+        const it = rec && rec.all.find(function (x) { return String(x.id) === id; });
+        const on = favToggle(source, id, it ? hgTitleOf(it) : '', it ? (it.cover || '') : '');
+        if (page) {
+          const btns = page.querySelectorAll('[data-vd-act="hgFav"]');
+          for (let i = 0; i < btns.length; i++) {
+            if (btns[i].getAttribute('data-vd-fav') !== fav) continue;
+            btns[i].classList.toggle('on', on);
+            btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+            const lab = on ? '取消收藏' : '加入收藏';
+            btns[i].setAttribute('aria-label', lab);
+            btns[i].setAttribute('title', lab);
+            const sp = btns[i].querySelector('.vd-rec-hero-btnlab');
+            if (sp) sp.textContent = on ? '已收藏' : '加入收藏';
+          }
+        }
+        if (FM.ui && FM.ui.toast) { try { FM.ui.toast(on ? '已收藏' : '已取消收藏'); } catch (e2) {} }
+      } else if (act === 'hgResumeClose') {
+        const card = el.closest('.vd-rec-resume');
+        const id = card && card.getAttribute('data-vd-resume-id');
+        if (id) RESUME_DISMISS['hongguo:' + id] = true;
+        if (card && card.parentNode) card.parentNode.removeChild(card);
       } else if (act === 'hgRetry') {
         const hg = ST.hg;
         if (hg && page && page.contains(hg.root)) loadHongguoChannel(hg, hg.channel, 0);
