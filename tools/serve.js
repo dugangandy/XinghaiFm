@@ -81,6 +81,8 @@ const APP_VERSION = (function () {
   catch (e) { return ''; }
 })();
 const COVER_DIR = '.fm-covers';
+/* 本地海报文件（电影同目录 poster.jpg/folder.jpg…），/api/cover/@local/ 从库根直读 */
+const POSTER_EXT = new Set(['jpg', 'jpeg', 'png', 'webp']);
 /* 口令文件可重定向（测试/多实例用），默认项目根目录 */
 const AUTH_FILE = process.env.FM_AUTH_FILE ? path.resolve(process.env.FM_AUTH_FILE) : path.join(APP_ROOT, '.auth.json');
 const MEDIA_EXT = new Set([
@@ -884,6 +886,7 @@ async function walkAndCache(root) {
   const out = [];
   /* 同 main.js：先收集文件，再 8 路并发 stat，别一个文件一个 stat 串着等 */
   const pending = [];
+  const images = [];
   const STAT_CONC = 8;
   let rootOk = true;          // 根目录这一层 readdir 是否成功（下面据此决定能不能落盘）
   async function walk(dir, prefix, depth) {
@@ -898,7 +901,10 @@ async function walkAndCache(root) {
         if (depth < MAX_DEPTH) await walk(abs, rel, depth + 1);
       } else if (ent.isFile()) {
         const ext = path.extname(ent.name).slice(1).toLowerCase();
-        if (!MEDIA_EXT.has(ext)) continue;
+        if (!MEDIA_EXT.has(ext)) {
+          if (POSTER_EXT.has(ext)) images.push({ rel, name: ent.name, ext });
+          continue;
+        }
         pending.push({ rel, name: ent.name, ext, depth, abs, size: 0, mtime: 0 });
       }
     }
@@ -915,7 +921,7 @@ async function walkAndCache(root) {
   pending.forEach(function (it) {
     out.push({ rel: it.rel, name: it.name, ext: it.ext, size: it.size, mtime: it.mtime, depth: it.depth });
   });
-  const data = { rootName: path.basename(root), root: root, scannedAt: Date.now(), files: out };
+  const data = { rootName: path.basename(root), root: root, scannedAt: Date.now(), files: out, posters: covers.pickPosters(images, out) };
   /* 根目录自己读不出来（NAS 关机、外接盘拔掉、SMB 会话断了）：readdir 出错在上面是静默
      return 的，照旧落盘就成了「0 条」的新缓存，界面上整个库瞬间变空。这里保留上次结果、
      不写盘，等目录回来再扫。 */
@@ -2231,10 +2237,23 @@ async function handleRequest(req, res) {
   if (p.indexOf('/api/cover/') === 0) {
     const lib = reqLib(uid, req, u);
     if (!lib) return send(res, 404, 'server mode off');
+    const sub = p.slice('/api/cover/'.length);
+    /* 本地海报：/api/cover/@local/<相对路径>，直接从影片同目录读图（只认图片扩展名、仅本地库） */
+    if (sub.indexOf('@local/') === 0) {
+      const rel = sub.slice('@local/'.length);
+      const ext = path.extname(rel).slice(1).toLowerCase();
+      if (lib.type === 'alist' || !POSTER_EXT.has(ext)) return send(res, 404, 'not found');
+      let pfile;
+      try { pfile = inside(lib.path, rel); } catch (e) { return send(res, 403, 'forbidden'); }
+      try {
+        const buf = await fsp.readFile(pfile);
+        return send(res, 200, buf, { 'content-type': MIME[path.extname(pfile).toLowerCase()] || 'image/jpeg', 'cache-control': 'max-age=300' });
+      } catch (e) { return send(res, 404, 'not found'); }
+    }
     const coverDir = coverDirForLib(lib);
     if (!coverDir) return send(res, 404, 'not found');
     try {
-      const file = inside(coverDir, p.slice('/api/cover/'.length));
+      const file = inside(coverDir, sub);
       const buf = await fsp.readFile(file);
       return send(res, 200, buf, { 'content-type': MIME[path.extname(file).toLowerCase()] || 'image/jpeg', 'cache-control': 'max-age=86400' });
     } catch (e) { return send(res, 404, 'not found'); }
@@ -2249,7 +2268,9 @@ async function handleRequest(req, res) {
     const page = Math.max(0, Math.min(20, parseInt(u.searchParams.get('page') || '0', 10) || 0));
     const limit = Math.max(1, Math.min(24, parseInt(u.searchParams.get('limit') || '8', 10) || 8));
     const seed = Math.abs(parseInt(u.searchParams.get('seed') || '0', 10) || 0);
-    try { return json(res, await covers.searchCandidates(u.searchParams.get('q') || '', limit, { page: page, limit: limit, seed: seed })); }
+    const kind = u.searchParams.get('kind') === 'video' ? 'video' : '';
+    const dirName = u.searchParams.get('dir') || '';
+    try { return json(res, await covers.searchCandidates(u.searchParams.get('q') || '', limit, { page: page, limit: limit, seed: seed, kind: kind, dirName: dirName })); }
     catch (e) { return json(res, []); }
   }
   if (p === '/api/cover' && req.method === 'POST') {

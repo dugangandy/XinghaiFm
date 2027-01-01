@@ -18,6 +18,11 @@
   let loadedLib = '';           // coverVer 属于哪个库：换库要清空，否则同名目录会带上别的库的版本号
   let loaded = false;
   let blobRevs = [];            // 当前 urlOf 里那批 blob URL 的回收函数
+  /* 本地海报（影片同目录 poster.jpg/folder.jpg…，album.localPoster 来自扫描结果）：
+     和 .fm-covers 索引分开记，key 是「库 id + '\n' + 相对路径」，跨库也能各自命中。 */
+  const localUrls = new Map();  // key -> 可用的 <img> 地址（null 表示解析失败）
+  const localPending = new Set();
+  let localRepaintTimer = 0;
 
   /* blob URL 不能立刻回收：DOM 里可能还挂着上一轮的地址。延迟 60 秒，
      足够界面完成一次 apply / render，又不至于反复 load 时无限累积。 */
@@ -65,6 +70,54 @@
       const lib = libId === undefined ? (FM.fs.activeId || '') : libId;
       return 'fm://app/__cover/' + encodeURIComponent(file) + (lib ? '?lib=' + encodeURIComponent(lib) : '');
     }
+    return null;
+  }
+
+  /* 本地海报地址：桌面端 / 服务端（cookie 会话）可以直接拼；服务端远程模式要 cover 票据、
+     纯网页本地目录要读成 blob URL，这两种走异步补一次重绘。 */
+  function localUrlSync(libId, rel) {
+    const segs = String(rel || '').split('/').filter(Boolean).map(encodeURIComponent).join('/');
+    if (!segs) return null;
+    if (FM.fs.native) return 'fm://app/__cover/@local/' + segs + (libId ? '?lib=' + encodeURIComponent(libId) : '');
+    if (FM.fs.server && !FM.fs.remote) return '/api/cover/@local/' + segs + '?libId=' + encodeURIComponent(libId || '');
+    return null;
+  }
+  function scheduleLocalRepaint(libId) {
+    if (libId && libId !== (FM.fs.activeId || '')) return;   /* 跨库由 ensureLib 流程重绘 */
+    if (localRepaintTimer) return;
+    localRepaintTimer = setTimeout(function () {
+      localRepaintTimer = 0;
+      apply();
+      try { if (FM.ui && FM.ui.renderAll) FM.ui.renderAll({ quiet: true }); } catch (e) {}
+    }, 60);
+  }
+  function localPromise(libId, rel) {
+    const segs = String(rel || '').split('/').map(encodeURIComponent).join('/');
+    if (FM.fs.server) {
+      if (!FM.fs.signedUrl) return Promise.resolve(null);
+      return Promise.resolve(FM.fs.signedUrl('/api/cover/@local/' + segs, libId)).catch(function () { return null; });
+    }
+    if (FM.fs.src) {
+      return Promise.resolve(FM.fs.src(rel)).then(function (r) { return (r && r.url) || null; }).catch(function () { return null; });
+    }
+    return Promise.resolve(null);
+  }
+  /* 拿一张本地海报的显示地址；同步模式直接给，异步模式先返回 null 并在完成后补重绘 */
+  function localUrlOf(album, libId) {
+    const rel = album && album.localPoster;
+    if (!rel) return null;
+    const id = String(libId === undefined ? (FM.fs.activeId || '') : (libId || ''));
+    const key = id + '\n' + rel;
+    if (localUrls.has(key)) return localUrls.get(key) || null;
+    const sync = localUrlSync(id, rel);
+    if (sync) { localUrls.set(key, sync); return sync; }
+    if (localPending.has(key)) return null;
+    localPending.add(key);
+    localPromise(id, rel).then(function (url) {
+      localPending.delete(key);
+      localUrls.set(key, url || null);
+      if (url) scheduleLocalRepaint(id);
+    });
     return null;
   }
 
@@ -195,28 +248,45 @@
 
   async function loadLib(id) {
     const got = await readIndex(id);
-    /* 读盘期间切库了也没关系：这份索引按 libId 存，不会盖掉别人的 */
-    if (!got || typeof got !== 'object') return false;
-    const entries = Object.keys(got)
-      .filter(function (k) { return got[k] && got[k].file; })
-      .map(function (k) { return { key: k, file: got[k].file, norm: norm(k) }; });
-    if (!entries.length) return false;
+    /* 读盘期间切库了也没关系：这份索引按 libId 存，不会盖掉别人的。
+       还没有 .fm-covers/covers.json 很正常（电影库常见：只有影片同目录的本地海报） */
+    const map = (got && typeof got === 'object') ? got : {};
+    const entries = Object.keys(map)
+      .filter(function (k) { return map[k] && map[k].file; })
+      .map(function (k) { return { key: k, file: map[k].file, norm: norm(k) }; });
 
     const uris = new Map();
-    if (FM.fs.native) {
-      entries.forEach(function (e) { uris.set(e.key, urlFor(e.file, id)); });
-    } else if (FM.fs.server) {
-      /* 服务端按 query 里的 libId 定位库，和当前库同一套签名地址 */
-      for (const e of entries) {
-        try { uris.set(e.key, await FM.fs.signedUrl('/api/cover/' + encodeURIComponent(e.file), id)); } catch (err) {}
+    if (entries.length) {
+      if (FM.fs.native) {
+        entries.forEach(function (e) { uris.set(e.key, urlFor(e.file, id)); });
+      } else if (FM.fs.server) {
+        /* 服务端按 query 里的 libId 定位库，和当前库同一套签名地址 */
+        for (const e of entries) {
+          try { uris.set(e.key, await FM.fs.signedUrl('/api/cover/' + encodeURIComponent(e.file), id)); } catch (err) {}
+        }
       }
-    } else {
-      return false;
     }
     const list = entries
       .filter(function (e) { return uris.get(e.key); })
       .map(function (e) { return { key: e.key, norm: e.norm, url: uris.get(e.key) }; });
-    if (!list.length) return false;
+    /* 别的库的本地海报：按该库快照专辑的 localPoster 先把地址备好，forAlbum 才能同步命中 */
+    let localCount = 0;
+    try {
+      const snap = (FM.lib && typeof FM.lib.view === 'function') ? FM.lib.view(id) : null;
+      const albumsS = (snap && typeof snap.albums === 'function') ? snap.albums() : [];
+      const rels = [];
+      albumsS.forEach(function (a) { if (a && a.localPoster && rels.indexOf(a.localPoster) < 0) rels.push(a.localPoster); });
+      for (const rel of rels) {
+        const key = id + '\n' + rel;
+        if (localUrls.has(key)) { if (localUrls.get(key)) localCount++; continue; }
+        const sync = localUrlSync(id, rel);
+        if (sync) { localUrls.set(key, sync); localCount++; continue; }
+        const url = await localPromise(id, rel);
+        localUrls.set(key, url || null);
+        if (url) localCount++;
+      }
+    } catch (e) {}
+    if (!list.length && !localCount) return false;
     ext.set(id, { urlOf: uris, index: list, cache: new Map() });
     return true;
   }
@@ -249,7 +319,7 @@
     if (!id || id === (FM.fs.activeId || '')) return null;
     const st = ext.get(id);
     if (!st) return null;
-    return pick(st.urlOf, st.index, st.cache, album);
+    return pick(st.urlOf, st.index, st.cache, album) || localUrlOf(album, id);
   }
 
   function apply() {
@@ -257,7 +327,8 @@
     let n = 0;
     FM.lib.albums().forEach(function (a) {
       const key = a.dirName || a.key;
-      let url = of(a);
+      /* 取图顺序：已保存的 .fm-covers 封面（手工/刮削）→ 影片同目录的本地海报 → 首字渐变 */
+      let url = of(a) || localUrlOf(a, FM.fs.activeId || '');
       /* 换图后文件名可能没变（旧版后端是覆盖同名文件），加个版本参数逼浏览器重新取图 */
       const v = coverVer.get(key);
       if (url && v) url += (url.indexOf('?') >= 0 ? '&' : '?') + 'r=' + v;
@@ -317,11 +388,13 @@
     lastError = '';
     try {
       if (FM.fs.native && window.fmNative && window.fmNative.searchCover) {
-        return filterCandidates((await window.fmNative.searchCover(title, { page: page, seed: seed, limit: limit })) || [], title, limit);
+        return filterCandidates((await window.fmNative.searchCover(title, { page: page, seed: seed, limit: limit, kind: o.kind || '', dirName: o.dirName || '' })) || [], title, limit);
       }
       if (FM.fs.server) {
         const r = await FM.fs.apiFetch('/api/covers/search?q=' + encodeURIComponent(title || '')
-          + '&page=' + page + '&limit=' + limit + '&seed=' + seed);
+          + '&page=' + page + '&limit=' + limit + '&seed=' + seed
+          + (o.kind ? '&kind=' + encodeURIComponent(o.kind) : '')
+          + (o.dirName ? '&dir=' + encodeURIComponent(o.dirName) : ''));
         if (!r) { lastError = '服务端无响应'; return []; }
         if (!r.ok) {
           lastError = '服务端返回 ' + r.status

@@ -134,6 +134,8 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
@@ -148,6 +150,8 @@ const COVER_PREFIX = '__cover';
 const TC_PREFIX = '__tc';
 const COVER_DIR = '.fm-covers';
 const META_FILE = '.fm-meta.json';
+/* 本地海报文件（电影同目录 poster.jpg/folder.jpg…），放在 .fm-covers 之前兜底 */
+const POSTER_EXT = { jpg: 1, jpeg: 1, png: 1, webp: 1 };
 const MEDIA_MIME = {
   '.mp3': 'audio/mpeg',
   '.m4a': 'audio/mp4',
@@ -260,6 +264,20 @@ async function serveCover(name, libId) {
   const cfg = getConfig();
   const lib = (libId && cfg.libs.find(l => l.id === libId)) || activeLib();
   if (!lib || !name) return new Response('not found', { status: 404 });
+  /* 本地海报：fm://app/__cover/@local/<相对路径>?lib=<库>，直接从影片同目录读图（只认图片扩展名） */
+  if (name.indexOf('@local/') === 0) {
+    const rel = name.slice('@local/'.length);
+    if (lib.type === 'alist' || !POSTER_EXT[path.extname(rel).slice(1).toLowerCase()]) return new Response('not found', { status: 404 });
+    let pfile;
+    try { pfile = insideRoot(rel, lib); } catch (e) { return new Response('forbidden', { status: 403 }); }
+    try {
+      const data = await fsp.readFile(pfile);
+      return new Response(data, {
+        status: 200,
+        headers: { 'content-type': MIME[path.extname(pfile).toLowerCase()] || 'image/jpeg', 'cache-control': 'max-age=300' }
+      });
+    } catch (e) { return new Response('not found', { status: 404 }); }
+  }
   let file;
   try { file = insideRoot(COVER_DIR + '/' + name, lib); } catch (e) { return new Response('forbidden', { status: 403 }); }
   try {
@@ -386,6 +404,7 @@ async function walkAndCache(root) {
      NAS / 移动硬盘 / 机械盘上能把整库扫描拖到分钟级，8 路并发快一个数量级，
      又不至于把磁盘打满（网络盘再大会退化成排队，不会更慢） */
   const pending = [];
+  const images = [];
   const STAT_CONC = 8;
   let rootOk = true;          // 根目录这一层 readdir 是否成功（下面据此决定能不能落盘）
   async function walk(dir, prefix, depth) {
@@ -401,7 +420,11 @@ async function walkAndCache(root) {
       } else if (entry.isFile()) {
         const dot = entry.name.lastIndexOf('.');
         const ext = dot < 0 ? '' : entry.name.slice(dot + 1).toLowerCase();
-        if (!MEDIA.has(ext)) continue;
+        if (!MEDIA.has(ext)) {
+          /* 海报图片（poster.jpg / folder.jpg / 与视频同名）不进媒体列表，单独收集 */
+          if (POSTER_EXT[ext]) images.push({ rel, name: entry.name, ext });
+          continue;
+        }
         pending.push({ rel, name: entry.name, ext, depth, abs, size: 0, mtime: 0 });
       }
     }
@@ -418,7 +441,7 @@ async function walkAndCache(root) {
   pending.forEach(function (it) {
     out.push({ rel: it.rel, name: it.name, ext: it.ext, size: it.size, mtime: it.mtime, depth: it.depth });
   });
-  const data = { rootName: path.basename(root), root: root, scannedAt: Date.now(), files: out };
+  const data = { rootName: path.basename(root), root: root, scannedAt: Date.now(), files: out, posters: covers.pickPosters(images, out) };
   /* 根目录自己读不出来（NAS 关机、外接盘拔掉、SMB 会话断了）：readdir 出错在上面是静默
      return 的，照旧落盘就成了「0 条」的新缓存，界面上整个库瞬间变空。这里保留上次结果、
      不写盘，等目录回来再扫。 */
@@ -735,7 +758,7 @@ function bindIpc() {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const limit = Math.max(1, Math.min(24, Number(o.limit) || 8));
     try {
-      return await covers.searchCandidates(title, limit, { page: o.page, limit: limit, seed: o.seed });
+      return await covers.searchCandidates(title, limit, { page: o.page, limit: limit, seed: o.seed, kind: o.kind, dirName: o.dirName });
     } catch (err) { return []; }
   });
   /* libId 由渲染层带上：封面写入可能跨过切库那一刻，不能按「主进程当前库」定位，

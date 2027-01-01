@@ -4,7 +4,7 @@
   const U = FM.util, L = FM.lib, P = FM.player, ABV = FM.audiobookView;
   const esc = U.escape, icon = U.icon, fmtT = U.fmtTime, fmtS = U.fmtSize, fmtD = U.fmtDur;
 
-  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '', abSearchOpen: false, abTab: '' };
+  const state = { view: 'home', cat: null, catKind: '', albumId: null, albumLib: '', radioId: '', q: '', qScope: 'all', qTab: 'album', detailQ: '', sortDesc: false, showHidden: false, page: 0, trackShown: 0, qMore: false, gridShown: 0, musicSearch: false, musicInput: '', musicQ: '', abInput: '', abQ: '', abSearchOpen: false, abTab: '', vlTab: '', vlTabKey: '', vlTabUser: false, vlSearchOpen: false, vlInput: '', vlQ: '' };
   const PAGE = 30;            // 专辑声音列表每页集数（手机端滚动加载也拿它当批大小）
   const SEARCH_ALBUMS = 24;   // 搜索结果首屏最多画多少张卡片（点「显示更多」才展开）
   const SEARCH_TRACKS = 40;   // 搜索结果首屏最多画多少行单集（音频 / 视频各自算）
@@ -35,6 +35,8 @@
   let localSearchTimer = 0;   // 本地音乐搜索输入防抖
   let abSearchTimer = 0;      // 本地有声书搜索输入防抖
   let abContLiveAt = 0;       // 本地有声书「继续收听」进度条实时刷新节流
+  let vlSearchTabs = null;    // 本地电影库页内搜索期间复用的页签数据（避免每次输入重建）
+  let vlContLiveAt = 0;       // 本地电影库「继续观看」进度条实时刷新节流
   let searchTotal = 0;        // 当前标签的命中总数（副标题「当前显示 x / y」用）
   let searchCountOn = false;  // 命中超过首屏预算时才显示上面那个计数
   let statsViewTeardown = null;   // 统计页的实时订阅与定时器，换页时必须显式清掉
@@ -1977,6 +1979,7 @@
     state.musicInput = '';
     state.musicQ = '';
     resetAbSearch();
+    resetVlSearch();
     state.radioId = '';
     state.catKind = '';
     state.albumLib = '';
@@ -10787,38 +10790,387 @@
     if (scan0) scan0.onclick = function () { switchLib(B.libId, { keepRoute: true }); };
   }
 
+  /* ── 本地电影库（影视频道 · 本地电影库平台）───────────────────
+   * 参照红果平台页（plan/video-local-mockup.html）：
+   *   · 顶部平台胶囊 + 分类/目录页签 + 搜索；页签下划线选中态
+   *   · 库按分类/二级目录分组时页签取「有影片的分类」；平铺库取「专辑目录」名
+   *   · 不属于任何分类/目录的影片（根目录散落文件）收进固定最后一个「更多」
+   *   · 点击页签只切选中态与下方影片网格，不跳路由、不重建页签行
+   * 其它库（跨库只读快照）不显示「继续观看」（进度只属于活动库），播放动作仍只读。 */
+  function vlActiveLibId(B) { return B.foreign ? (B.libId || '') : (FM.fs.activeId || ''); }
+  function vlPrepare(B) {
+    const key = (B.foreign ? 'f:' : 'a:') + vlActiveLibId(B) + '|' + (B.model && B.model.dirMode ? B.model.dirMode() : '') +
+      '|' + (state.showHidden ? '1' : '0');
+    if (state.vlTabKey !== key) {
+      state.vlTabKey = key;
+      state.vlTab = '';
+      state.vlTabUser = false;
+      state.vlSearchOpen = false;
+      state.vlInput = '';
+      state.vlQ = '';
+      vlSearchTabs = null;
+    }
+    const tabs = vlTabsOf(B);
+    /* 只有用户点过的页签才沿用；首次进入 / 换库 / 刷新时若分类还没加载完只剩「更多」，
+       不能把它记成默认选中，等分类到达后仍要落到第一个页签 */
+    let sel = state.vlTabUser ? tabs.find(function (g) { return g.id === state.vlTab; }) : null;
+    if (!sel) {
+      sel = tabs[0] || null;
+      state.vlTabUser = false;
+    }
+    if (sel) state.vlTab = sel.id;
+    return { tabs: tabs, sel: sel };
+  }
+  /* 把专辑里的视频轨摊平成「影片」条目：单视频专辑用专辑名（支持改名）；连续剧/合集用每集文件名 */
+  function vlMovieOf(album, track) {
+    const one = (album.videoCount || 0) === 1;
+    return {
+      aid: album.id,
+      tid: track.id,
+      album: album,
+      track: track,
+      title: one ? (album.title || track.title || album.dirName || '') : (track.title || album.title || ''),
+      dur: Number(track.duration) || 0,
+      size: Number(track.size) || 0
+    };
+  }
+  function vlMoviesOfAlbums(M, albums) {
+    const out = [];
+    (albums || []).forEach(function (a) {
+      (M.albumTracks(a.id) || []).forEach(function (t) {
+        if (t && t.kind === 'video') out.push(vlMovieOf(a, t));
+      });
+    });
+    return out;
+  }
+  function vlTabsOf(B) {
+    const M = B.model;
+    if (!M) return [];
+    const all = M.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return (a.videoCount || 0) > 0; });
+    const out = [];
+    const grouped = !!(M.isDirGroup && M.isDirGroup());
+    if (grouped) {
+      /* 分类/二级目录 / 自动检测：页签 = 有影片的分类（顺序沿用分类表） */
+      const cats = (M.cats ? M.cats() : []) || [];
+      const inCat = function (a, id) { return Array.isArray(a.cats) && a.cats.indexOf(id) >= 0; };
+      const matched = new Set();
+      cats.forEach(function (c) {
+        const albums = all.filter(function (a) { return inCat(a, c.id); });
+        const movies = vlMoviesOfAlbums(M, albums);
+        if (!movies.length) return;
+        albums.forEach(function (a) { matched.add(a.id); });
+        out.push({ id: c.id, label: c.name || '未命名分类', movies: movies });
+      });
+      /* 不属于任何分类的专辑（含根目录散落影片）→ 更多 */
+      const restAlbums = all.filter(function (a) { return !matched.has(a.id); });
+      const rest = vlMoviesOfAlbums(M, restAlbums);
+      if (rest.length) out.push({ id: '__more', label: '更多', movies: rest, more: true });
+      return out;
+    }
+    /* 平铺库（一层文件夹 = 一张专辑）：页签 = 专辑目录名，点击展示该目录下的影片 */
+    all.forEach(function (a) {
+      if (a.key === '__root__') return;
+      const movies = vlMoviesOfAlbums(M, [a]);
+      if (movies.length) out.push({ id: a.id, label: a.title || a.dirName || a.key || '未命名', movies: movies, album: a });
+    });
+    /* 没有目录的影片：直接放在电影库根目录的文件（__root__ 专辑）→ 更多 */
+    const rootAlbums = all.filter(function (a) { return a.key === '__root__'; });
+    const rootMovies = vlMoviesOfAlbums(M, rootAlbums);
+    if (rootMovies.length) out.push({ id: '__more', label: '更多', movies: rootMovies, more: true });
+    return out;
+  }
+  function vlProgressMap(B) { return B.foreign ? {} : (L.progressForLib() || {}); }
+  function vlProgressPct(p) {
+    if (!p || p.done) return 0;
+    const d = Number(p.d) || 0;
+    const pos = Number(p.p) || 0;
+    if (d <= 0 || pos < 10) return 0;
+    return Math.max(1, Math.min(99, Math.round(pos * 100 / d)));
+  }
+  function vlContinueOf(sel, B, pm) {
+    if (!sel || B.foreign || !ABV) return null;
+    let best = null;
+    sel.movies.forEach(function (m) {
+      const e = ABV.resumeEntry([m.track], pm);
+      if (!e) return;
+      if (!best || (Number(e.p.t) || 0) > (Number(best.p.t) || 0)) best = { m: m, t: e.t, p: e.p };
+    });
+    return best;
+  }
+  function vlShortDur(sec) {
+    /* 海报角标：>=1h 显示 H:MM（与效果图一致），不足 1h 显示 M:SS */
+    if (!sec || sec <= 0) return '';
+    const n = Math.round(sec);
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = n % 60;
+    const pad = function (x) { return (x < 10 ? '0' : '') + x; };
+    return h > 0 ? h + ':' + pad(m) : m + ':' + pad(s);
+  }
+  function vlHeadHtml(tabs, sel, pill) {
+    return '<div class="vl-head">' +
+      '<div class="vl-head-l">' + pill +
+        '<nav class="vl-tabs" role="tablist" aria-label="本地电影库页签">' +
+          tabs.map(function (g) {
+            const on = !!sel && g.id === sel.id;
+            return '<button type="button" class="vl-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" tabindex="' + (on ? '0' : '-1') + '" data-act="vl-tab" data-id="' + esc(g.id) + '">' + esc(g.label) + '</button>';
+          }).join('') +
+        '</nav>' +
+      '</div>' +
+      '<button type="button" class="vl-search-btn" data-act="vl-search-open" aria-label="搜索本地电影库" title="搜索">' + icon('search') + '</button>' +
+    '</div>';
+  }
+  function vlCoverOf(a, B, coverLib) {
+    return a.cover || ((B.foreign || coverLib) && FM.covers ? FM.covers.forAlbum(a, coverLib) : null);
+  }
+  /* 合集/剧集（一张专辑多部影片）没有单独封面时，兜底用每部片名首字 + 按文件路径取色，
+     避免同一张专辑下所有电影都显示同一个字、同一个渐变 */
+  function vlInitialOf(text) {
+    /* 先剥掉前导书名号 / 括号 / 标点，避免兜底大字显示成「《」或「【」 */
+    const s = String(text || '').trim().replace(/^[\s《》〈〉【】\[\]（）()「」『』“”"'·・丨—–\-:：.,，、!！?？~～]+/, '');
+    if (!s) return '影';
+    const c = s.charAt(0);
+    if (/[\u4e00-\u9fff]/.test(c)) return c;
+    const w = (s.match(/[A-Za-z0-9]+/) || [''])[0];
+    return w ? w.slice(0, 4) : c;
+  }
+  function vlFallbackOf(m) {
+    const a = m.album, t = m.track;
+    const multi = (a.videoCount || 0) !== 1;
+    return {
+      initial: multi ? vlInitialOf(m.title || t.title || '') : initialOf(a),
+      seed: multi ? U.hash(t.rel || t.id || '') : a.seed
+    };
+  }
+  function vlContinueHtml(it, B) {
+    if (!it) return '';
+    const m = it.m, a = m.album, t = m.track, p = it.p || {};
+    const coverLib = B.foreign ? B.libId : '';
+    const cover = vlCoverOf(a, B, coverLib);
+    const fb = vlFallbackOf(m);
+    const initial = fb.initial;
+    const here = !!(P.current && P.current.id === t.id && P.media && P.media.src);
+    const playing = here && P.playing;
+    const dur = Number(p.d) || m.dur || 0;
+    const pos = Math.max(0, Number(p.p) || 0);
+    const pct = dur > 0 ? Math.max(1, Math.min(100, Math.round(pos * 100 / dur))) : 0;
+    const prog = dur > 0 ? '已看 ' + fmtT(pos) + ' / ' + fmtT(dur) : (pos > 0 ? '已看 ' + fmtT(pos) : '');
+    const bg = cover
+      ? '<img class="vl-cont-bg" loading="eager" decoding="async" src="' + esc(cover) + '" alt="">'
+      : '<span class="vl-cont-bg vl-cont-fallback" style="' + U.coverVars(fb.seed) + '"><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span></span>';
+    return '<button type="button" class="vl-cont" data-act="vl-continue" data-aid="' + esc(a.id) + '" data-tid="' + esc(t.id) + '" aria-label="继续观看：' + esc(m.title) + (prog ? '，' + esc(prog) : '') + '">' +
+      bg + '<span class="vl-cont-shade"></span>' +
+      '<span class="vl-cont-in">' +
+        '<span class="vl-cont-k">' + icon('clock') + '继续观看</span>' +
+        '<span class="vl-cont-t">' + esc(m.title) + '</span>' +
+        (prog ? '<span class="vl-cont-m tnum">' + esc(prog) + '</span>' : '') +
+        (pct > 0 ? '<span class="vl-cont-bar"><i style="width:' + pct + '%"></i></span>' : '') +
+      '</span>' +
+      '<span class="vl-cont-play">' + icon(playing ? 'pause' : 'play', playing ? '' : 'vl-ico-play') + '</span>' +
+    '</button>';
+  }
+  /* 继续观看卡片实时同步：播放/暂停图标、已看时间与进度条（播放器 track/state/time 事件调用） */
+  function vlContPaint(btn) {
+    const cur = P.current;
+    const here = !!(cur && !(btn.closest && btn.closest('[data-browse]')) && btn.dataset.tid === cur.id && P.media && P.media.src);
+    const playing = here && P.playing;
+    btn.classList.toggle('playing', playing);
+    const ico = btn.querySelector('.vl-cont-play');
+    if (ico) ico.innerHTML = icon(playing ? 'pause' : 'play', playing ? '' : 'vl-ico-play');
+    if (!here) return;
+    const pos = Math.max(0, Number(P.media && P.media.currentTime) || 0);
+    let dur = Number(P.media && P.media.duration);
+    if (!isFinite(dur) || dur <= 0) dur = Number(cur.duration) || 0;
+    if (!isFinite(dur) || dur <= 0) return;
+    const m = btn.querySelector('.vl-cont-m');
+    if (m) m.textContent = '已看 ' + fmtT(pos) + ' / ' + fmtT(dur);
+    const bar = btn.querySelector('.vl-cont-bar i');
+    if (bar) bar.style.width = Math.max(1, Math.min(100, Math.round(pos * 100 / dur))) + '%';
+  }
+  function paintVlCont() {
+    if (state.view !== 'video' || state.q) return;
+    const host = refs.view && refs.view.querySelector('[data-vl-cont]');
+    const btn = host && host.querySelector('.vl-cont');
+    if (btn) vlContPaint(btn);
+  }
+  function vlCardHtml(m, B, pm) {
+    const a = m.album, t = m.track;
+    const coverLib = B.foreign ? B.libId : '';
+    const cover = vlCoverOf(a, B, coverLib);
+    const fb = vlFallbackOf(m);
+    const initial = fb.initial;
+    const p = pm ? pm[t.id] : null;
+    const pct = vlProgressPct(p);
+    const art = cover
+      ? '<img class="cover-img vl-cover-img" loading="lazy" decoding="async" src="' + esc(cover) + '" alt="">'
+      : '<span class="vl-cover-fallback" style="' + U.coverVars(fb.seed) + '"><span class="card-char' + (initial.length > 2 ? ' word' : '') + '">' + esc(initial) + '</span></span>';
+    const dur = vlShortDur(m.dur);
+    const meta = [];
+    if (m.size > 0) meta.push(fmtS(m.size));
+    const metaHtml = meta.length || pct > 0
+      ? '<span class="vl-meta tnum">' + meta.map(esc).join('<i> · </i>') + (pct > 0 ? '<em class="vl-seen">已看 ' + pct + '%</em>' : '') + '</span>'
+      : '';
+    return '<button type="button" class="vl-card" data-act="vl-open" data-aid="' + esc(a.id) + '" data-tid="' + esc(t.id) + '" aria-label="' + esc(m.title) + '">' +
+      '<span class="vl-poster">' + art +
+        (dur ? '<em class="vl-dur tnum">' + esc(dur) + '</em>' : '') +
+        (pct > 0 ? '<span class="vl-pbar"><i style="width:' + pct + '%"></i></span>' : '') +
+      '</span>' +
+      '<span class="vl-name">' + esc(m.title) + '</span>' +
+      metaHtml +
+    '</button>';
+  }
+  function vlBodyHtml(sel, B, pm) {
+    pm = pm || vlProgressMap(B);
+    const cont = vlContinueOf(sel, B, pm);
+    const head = sel.more
+      ? '<div class="vl-secrow"><b>未归入目录的影片</b><span class="tnum">共 ' + sel.movies.length + ' 部</span></div>' +
+        '<div class="vl-hint">' + icon('folder') + '<span>直接放在电影库根目录、不属于任何目录的影片会收在这里</span></div>'
+      : '<div class="vl-secrow"><b>全部影片</b><span class="tnum">共 ' + sel.movies.length + ' 部</span></div>';
+    return (cont ? '<div class="vl-cont-wrap" data-vl-cont>' + vlContinueHtml(cont, B) + '</div>' : '') +
+      head + '<div class="vl-grid">' + sel.movies.map(function (m) { return vlCardHtml(m, B, pm); }).join('') + '</div>';
+  }
+  /* 切页签：只改选中态与下方内容（不重建页签行，横向滚动位置/焦点保留） */
+  function vlTabSwitch(id) {
+    const B = kindBrowse('video');
+    if (!B.model) return;
+    const tabs = vlTabsOf(B);
+    const sel = tabs.find(function (g) { return g.id === id; });
+    if (!sel) return;
+    state.vlTab = sel.id;
+    state.vlTabUser = true;
+    state.vlSearchOpen = false;
+    const page = refs.view && refs.view.querySelector('.vl-page');
+    if (!page) return;
+    U.$$('.vl-tab', page).forEach(function (btn) {
+      const on = btn.dataset.id === sel.id;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.tabIndex = on ? 0 : -1;
+    });
+    const body = page.querySelector('[data-vl-body]');
+    if (body) {
+      body.innerHTML = vlBodyHtml(sel, B, vlProgressMap(B));
+      applyPlayingState(body);
+    }
+    const onEl = page.querySelector('.vl-tab.on');
+    const sc = page.querySelector('.vl-tabs');
+    if (onEl && sc) {
+      const want = onEl.offsetLeft - (sc.clientWidth - onEl.offsetWidth) / 2;
+      sc.scrollLeft = Math.max(0, want);
+    }
+    if (refs.view) refs.view.scrollTop = 0;
+  }
+  function resetVlSearch() {
+    state.vlSearchOpen = false;
+    state.vlInput = '';
+    state.vlQ = '';
+    vlSearchTabs = null;
+  }
+  function openVlSearch() {
+    resetVlSearch();
+    state.vlSearchOpen = true;
+    renderMain({ quiet: true });
+    if (refs.view) refs.view.scrollTop = 0;
+    setTimeout(function () {
+      const inp = refs.view && refs.view.querySelector('[data-vl-search-input]');
+      if (inp) { try { inp.focus(); } catch (e) {} }
+    }, 30);
+  }
+  function closeVlSearch() {
+    resetVlSearch();
+    renderMain({ quiet: true });
+    if (refs.view) refs.view.scrollTop = 0;
+  }
+  function vlSearchHits(tabs, q) {
+    const seen = new Set();
+    const hits = [];
+    const needle = String(q || '').trim().toLowerCase();
+    if (!needle) return hits;
+    (tabs || []).forEach(function (g) {
+      (g.movies || []).forEach(function (m) {
+        const key = m.aid + '|' + m.tid;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const hay = ((m.title || '') + ' ' + (m.album.title || '') + ' ' + (m.track.title || '') + ' ' + (m.album.dirName || '')).toLowerCase();
+        if (hay.indexOf(needle) >= 0) hits.push(m);
+      });
+    });
+    return hits;
+  }
+  function vlSearchResultsHtml(tabs, B, q) {
+    const query = String(q || '').trim();
+    if (!query) {
+      return '<div class="empty"><div class="empty-art">' + icon('search') + '</div>' +
+        '<h3>搜索本地电影库</h3><p>输入片名，在当前电影库里查找电影。</p></div>';
+    }
+    const hits = vlSearchHits(tabs, query);
+    if (!hits.length) {
+      return '<div class="empty"><div class="empty-art">' + icon('search') + '</div>' +
+        '<h3>没有找到「' + esc(query) + '」</h3><p>换个关键词再试试。</p></div>';
+    }
+    const pm = vlProgressMap(B);
+    return '<div class="vl-secrow"><b>搜索结果</b><span class="tnum">共 ' + hits.length + ' 部</span></div>' +
+      '<div class="vl-grid">' + hits.map(function (m) { return vlCardHtml(m, B, pm); }).join('') + '</div>';
+  }
+  function vlPaintSearchResults() {
+    const B = kindBrowse('video');
+    const box = refs.view && refs.view.querySelector('[data-vl-results]');
+    if (!box || !B.model) return;
+    box.innerHTML = vlSearchResultsHtml(vlSearchTabs || vlTabsOf(B), B, state.vlQ);
+  }
+  function cancelVlSearch() { closeVlSearch(); }
+
+  function viewVideoLocal() {
+    const B = kindBrowse('video');
+    const name = browseName(B);
+    const wrap = U.el('div');
+    if (B.foreign && B.libId) wrap.dataset.browse = B.libId;
+    /* 平台胶囊放左上角：点击打开切换平台抽屉（本地电影库是网盘分类下的平台之一） */
+    const pill = (FM.videoUI && FM.videoUI.platPill) ? FM.videoUI.platPill('netdisk') : '';
+    const srTitle = '<h1 class="vl-sr">影视 · 本地电影库</h1>';
+    if (!B.model) {
+      wrap.innerHTML = '<div class="vl-page">' + srTitle + '<div class="vl-head"><div class="vl-head-l">' + pill + '</div></div>' +
+        abNoIndexHtml(B, 'video') + '</div>';
+      bindAbScan(wrap, B);
+      return wrap;
+    }
+    const ready = vlPrepare(B);
+    const tabs = ready.tabs, sel = ready.sel;
+    if (!tabs.length || !sel) {
+      const emptyHead = B.foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视';
+      wrap.innerHTML = '<div class="vl-page">' + srTitle + '<div class="vl-head"><div class="vl-head-l">' + pill + '</div></div>' +
+        '<div class="empty"><div class="empty-art">' + icon('video') + '</div>' +
+        '<h3>' + emptyHead + '</h3><p>当前影视来源库没有视频文件。</p></div></div>';
+      return wrap;
+    }
+    if (state.vlSearchOpen) {
+      /* 搜索期间页签数据不变：记下来，输入框每次变化只按关键词过滤，不重建分类/目录页签 */
+      vlSearchTabs = tabs;
+      wrap.innerHTML = '<div class="vl-page">' + srTitle +
+        '<div class="vl-head"><div class="vl-head-l">' + pill + '</div></div>' +
+        '<form class="vl-search" data-vl-search-form role="search">' +
+          '<div class="vl-search-box">' +
+            '<span class="vl-search-ic" aria-hidden="true">' + icon('search') + '</span>' +
+            '<input type="text" data-vl-search-input value="' + esc(state.vlInput) + '" placeholder="搜索本地电影（仅当前电影库）" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索本地电影">' +
+            '<button type="button" class="vl-search-clear" data-act="vl-search-clear" aria-label="清空搜索"' + (state.vlInput ? '' : ' hidden') + '>' + icon('close') + '</button>' +
+          '</div>' +
+          '<button type="button" class="vl-search-cancel" data-act="vl-search-cancel">取消</button>' +
+        '</form>' +
+        '<div class="vl-body" data-vl-results>' + vlSearchResultsHtml(tabs, B, state.vlQ) + '</div>' +
+      '</div>';
+      return wrap;
+    }
+    wrap.innerHTML = '<div class="vl-page">' + srTitle + vlHeadHtml(tabs, sel, pill) +
+      '<div class="vl-body" data-vl-body>' + vlBodyHtml(sel, B, vlProgressMap(B)) + '</div>' +
+    '</div>';
+    return wrap;
+  }
+
   /* ── 影视：按固定来源库渲染（别的库走只读快照，不切活动库、不断播） ── */
   function viewKind(kind) {
     if (kind === 'music') return viewOnlineMusic();
     if (kind === 'audio') return viewAudiobook();
-    const B = kindBrowse(kind);
-    const name = browseName(B);
-    const foreign = B.foreign;
-    const wrap = U.el('div');
-    /* 影视频道顶部不再放「本地影视 / 在线视频」来源页签（与 MyDouyin 对齐）：
-       左上角平台胶囊呼出切换平台抽屉（本地电影库是其中一个平台） */
-    const pill = (FM.videoUI && FM.videoUI.platPill) ? FM.videoUI.platPill('netdisk') : '';
-    const head = '<div class="view-head"><div class="vd-head-l">' + pill +
-          '<div><div class="page-title">影视</div>' +
-          '<div class="page-sub">' + esc(name) + '</div></div>' +
-        '</div></div>';
-    if (!B.model) {
-      /* 本页浏览的库在本机还没有索引缓存（从没打开过 / 缓存被清）：只读快照造不出来，给说明和出口 */
-      wrap.innerHTML = head + abNoIndexHtml(B, 'video');
-      bindAbScan(wrap, B);
-      if (foreign && B.libId) wrap.dataset.browse = B.libId;
-      return wrap;
-    }
-    const list = B.model.allAlbums({ showHidden: state.showHidden }).filter(function (a) { return a.videoCount > 0; });
-    if (foreign && B.libId) wrap.dataset.browse = B.libId;
-    const emptyHead = foreign ? '「' + esc(name) + '」里没有影视' : '这里还没有影视';
-    wrap.innerHTML = head +
-      (list.length ? gridHtml(list, { browseLib: foreign ? B.libId : '', hideLib: true })
-        : '<div class="empty"><div class="empty-art">' + icon('video') + '</div>' +
-          '<h3>' + emptyHead + '</h3><p>当前影视来源库没有视频文件。</p></div>');
-    const sub = wrap.querySelector('.page-sub');
-    if (sub) sub.textContent = name + ' · ' + list.length + ' 部影视';
-    return wrap;
+    return viewVideoLocal();
   }
 
   /* ── 本地有声书页内搜索：只搜当前有声书来源库（B.model），不跨库 ── */
@@ -14223,6 +14575,14 @@
         scheduleAbSearch();
         return;
       }
+      if (e.target.matches && e.target.matches('[data-vl-search-input]')) {
+        state.vlInput = e.target.value;
+        const clear = refs.view.querySelector('[data-act="vl-search-clear"]');
+        if (clear) clear.hidden = !state.vlInput;
+        state.vlQ = state.vlInput.trim();
+        vlPaintSearchResults();
+        return;
+      }
       if (e.target.id === 'tkSearch') {
         state.detailQ = e.target.value.trim();
         state.page = 0;
@@ -14249,12 +14609,31 @@
         e.preventDefault();
         submitAbSearch();
       }
+      if (e.target.matches && e.target.matches('[data-vl-search-form]')) {
+        e.preventDefault();
+        const inp = e.target.querySelector('[data-vl-search-input]');
+        state.vlInput = inp ? inp.value : state.vlInput;
+        state.vlQ = String(state.vlInput || '').trim();
+        vlPaintSearchResults();
+      }
     });
     /* 跳转框里按回车等于点「跳转」；本地有声书搜索框回车立即提交 */
     refs.view.addEventListener('keydown', function (e) {
       if (e.target.matches && e.target.matches('[data-ab-search-input]')) {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { e.preventDefault(); submitAbSearch(); }
+        return;
+      }
+      if (e.target.matches && e.target.matches('[data-vl-search-input]')) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          state.vlQ = String(e.target.value || '').trim();
+          vlPaintSearchResults();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeVlSearch();
+        }
         return;
       }
       const abTab = e.target.closest && e.target.closest('.ab-tab');
@@ -14267,6 +14646,22 @@
         else if (e.key === 'Home') n = 0;
         else if (e.key === 'End') n = tabs.length - 1;
         if (n >= 0 && tabs[n] && tabs[n] !== abTab) {
+          e.preventDefault();
+          tabs[n].focus();
+          tabs[n].click();
+        }
+        return;
+      }
+      const vlTab = e.target.closest && e.target.closest('.vl-tab');
+      if (vlTab) {
+        const tabs = U.$$('.vl-tab', vlTab.closest('.vl-tabs') || refs.view);
+        const i = tabs.indexOf(vlTab);
+        let n = -1;
+        if (e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') n = 0;
+        else if (e.key === 'End') n = tabs.length - 1;
+        if (n >= 0 && tabs[n] && tabs[n] !== vlTab) {
           e.preventDefault();
           tabs[n].focus();
           tabs[n].click();
@@ -14470,6 +14865,38 @@
         case 'ab-tab':
           abTabSwitch(id);
           break;
+        /* 本地电影库（顶部分类/目录页签 + 继续观看 + 影片网格） */
+        case 'vl-tab':
+          vlTabSwitch(id);
+          break;
+        case 'vl-open': {
+          const aid = actEl.dataset.aid;
+          if (!aid) break;
+          const host = actEl.closest('[data-browse]');
+          if (host && host.dataset.browse) go('#/album/' + aid + '/' + encodeURIComponent(host.dataset.browse));
+          else go('#/album/' + aid);
+          break;
+        }
+        case 'vl-continue': {
+          const aid = actEl.dataset.aid, tid = actEl.dataset.tid;
+          const t = L.track(tid), a = L.album(aid);
+          if (!t || !a) break;
+          if (P.current && P.current.id === tid && P.media && P.media.src) { P.toggle(); break; }
+          P.playAlbum(aid, tid);
+          break;
+        }
+        case 'vl-search-open': openVlSearch(); break;
+        case 'vl-search-clear': {
+          state.vlInput = '';
+          state.vlQ = '';
+          const inp = refs.view && refs.view.querySelector('[data-vl-search-input]');
+          if (inp) { inp.value = ''; try { inp.focus(); } catch (e) {} }
+          const clear = refs.view && refs.view.querySelector('[data-act="vl-search-clear"]');
+          if (clear) clear.hidden = true;
+          vlPaintSearchResults();
+          break;
+        }
+        case 'vl-search-cancel': cancelVlSearch(); break;
         case 'ab-more':
           appendAbMore();
           break;
@@ -14637,6 +15064,7 @@
       const foreign = !!(card.dataset.lib || (card.closest && card.closest('[data-browse]')));
       card.classList.toggle('playing', !!(cur && !foreign && cur.albumId === card.dataset.id));
     });
+    U.$$('.vl-cont', root || document).forEach(vlContPaint);
     syncOnlineRows(root || document);
   }
 
@@ -14786,6 +15214,9 @@
     /* 搜索结果分页：自动获取=第 0 屏；加载更多 page+1；换一换用新 seed 让后端打散同分档 */
     const PAGE_SIZE = 8;
     let page = 0, seed = 0, searching = false, lastKw = '';
+    /* 视频专辑走豆瓣电影刮削（片名+年份），其它专辑仍走书封/课程/喜马拉雅 */
+    const isVideoAlbum = (a.videoCount || 0) > 0;
+    const searchOpts = { kind: isVideoAlbum ? 'video' : '', dirName: isVideoAlbum ? (a.dirName || a.key || a.title || '') : '' };
     /* 上游每次翻页都会重新抓取，结果会漂移；按 url 去重，避免同一张图重复出现在两屏里 */
     const shownUrls = new Set();
 
@@ -14836,7 +15267,7 @@
       shuffleBtn.disabled = true;
       moreBtn.disabled = true;
       let list = [];
-      try { list = await FM.covers.search(kw, { page: page, seed: seed, limit: PAGE_SIZE }); } catch (e) {}
+      try { list = await FM.covers.search(kw, Object.assign({ page: page, seed: seed, limit: PAGE_SIZE }, searchOpts)); } catch (e) {}
       searching = false;
       autoBtn.disabled = false;
       autoBtn.textContent = '自动获取';
@@ -14868,9 +15299,14 @@
         shownUrls.add(c.url);
         added++;
         /* 缩略图下面带标题，一眼能看出这张图对应哪张专辑 */
+        /* 豆瓣图床不带 Referer 会 418：这类候选不写 no-referrer，让浏览器带上页面来源；
+           其它图床（喜马/百度/帆书）反而怕外站 Referer，维持 no-referrer */
+        const needReferer = /doubanio\.com/.test(c.url);
+        const imgAttrs = { src: c.url, alt: '' };
+        if (!needReferer) imgAttrs.referrerpolicy = 'no-referrer';
         const cell = U.el('div', { class: 'cover-cand', title: c.title || '' }, [
           U.el('div', { class: 'cover-cand-pic' }, [
-            U.el('img', { src: c.url, alt: '', referrerpolicy: 'no-referrer' })
+            U.el('img', imgAttrs)
           ]),
           U.el('span', { class: 'cover-cand-src', text: coverSrcLabel(c.source) }),
           U.el('div', { class: 'cover-cand-title', text: c.title || '' })
@@ -14878,6 +15314,8 @@
         cell.addEventListener('click', function () {
           pending = { kind: c.source || 'xmly', url: c.url, albumId: c.id, title: c.title, source: c.source || 'xmly' };
           deleteMode = false;
+          if (needReferer) preview.removeAttribute('referrerpolicy');
+          else preview.setAttribute('referrerpolicy', 'no-referrer');
           preview.src = c.url;
           preview.style.display = 'block';
           const prev = candsBox.querySelector('.cover-cand.active');
@@ -14932,6 +15370,7 @@
             deleteMode = !deleteMode;
             if (deleteMode) {
               pending = null;
+              preview.setAttribute('referrerpolicy', 'no-referrer');
               preview.src = a.cover || '';
               preview.style.display = a.cover ? 'block' : 'none';
               /* 预览已经退回原封面，候选图上的选中框也得去掉，否则看起来像还选了新图 */
@@ -14967,7 +15406,7 @@
    * 未选择的专辑一张都不写，这是需求的硬约束。
    * 搜索复用 FM.covers.search（网页端 /api/covers/search、桌面端 IPC），
    * 写入走 FM.covers.saveOne / saveMany —— 后者批量期间只刷新一次索引。 */
-  const COVER_SRC_LABEL = { fanshu: '帆书', douban: '豆瓣', xmly: '喜马', geekbang: '极客', baidu: '百度' };
+  const COVER_SRC_LABEL = { fanshu: '帆书', douban: '豆瓣', xmly: '喜马', geekbang: '极客', baidu: '百度', douban_movie: '豆瓣电影' };
   function coverSrcLabel(src) { return COVER_SRC_LABEL[src] || '喜马'; }
 
   const AUTO_COVER_SCORE = 0.9;    /* 自动替换阈值：宁缺勿滥，只信几乎完全同名的帆书/喜马拉雅结果 */
@@ -15152,11 +15591,18 @@
     row.status = 'searching';
     paintCoverRow(row);
     let list = [];
-    try { list = await FM.covers.search(a.title || row.title, { limit: COVER_PICK_MAX, page: 0 }); } catch (e) { list = []; }
+    const isVideoAlbum = (a.videoCount || 0) > 0;
+    try {
+      list = await FM.covers.search(a.title || row.title, {
+        limit: COVER_PICK_MAX, page: 0,
+        kind: isVideoAlbum ? 'video' : '', dirName: a.dirName || a.key || row.dirName || ''
+      });
+    } catch (e) { list = []; }
     if (job.cancel) { row.status = 'pending'; paintCoverRow(row); return; }
     const cands = (list || []).filter(function (c) { return c && c.url; });
-    /* 只有帆书官方和喜马拉雅才允许自动写入：极客/豆瓣/百度是按词搜出来的图，标题对不上也不能信 */
-    const autoSrc = { fanshu: 1, xmly: 1 };
+    /* 允许自动写入的来源：帆书官方、喜马拉雅、豆瓣电影（电影按片名+年份匹配，分数已含年份校验）；
+       极客/豆瓣读书/百度是按词搜出来的图，标题对不上不能信 */
+    const autoSrc = { fanshu: 1, xmly: 1, douban_movie: 1 };
     const best = cands.filter(function (c) {
       return autoSrc[c.source] && Number(c.score) >= AUTO_COVER_SCORE;
     }).sort(function (x, y) {
@@ -15484,7 +15930,7 @@
           '<h1 class="am-title">专辑管理</h1>' +
           '<p class="am-desc">这里只列还没有封面的专辑，每页 ' + COVER_PAGE_SIZE +
             ' 条。一键抓取只处理当前页：帆书官方/喜马拉雅相似度 ≥ ' + AUTO_COVER_SCORE +
-            ' 的自动写入，其余挑一张再保存，未选中的不会写入。</p>' +
+            ' 的自动写入（视频专辑改按豆瓣电影片名+年份匹配），其余挑一张再保存，未选中的不会写入。</p>' +
         '</div>' +
         '<button class="btn ' + (job.running ? 'btn-ghost am-stop' : 'btn-primary') + '"' +
           ' data-act="' + (job.running ? 'cover-stop' : 'cover-fetch') + '"' +
@@ -18453,6 +18899,7 @@
       syncAlbumPlayBtn();
       syncLocateFab();
       paintAbContinue();
+      paintVlCont();
       /* 用户主动点开视频集才展开播放页；启动恢复上次进度不弹。
          视频直接看画面：不自动弹选集列表，若之前开着（从音频队列过来）则关掉。 */
       if (t.kind === 'video' && !(opt && opt.restored)) {
@@ -18462,12 +18909,13 @@
       }
     });
     P.on('kind', applyKind);
-    P.on('state', function (playing) { paintState(playing); syncAlbumPlayBtn(); syncLocateFab(); onlineSyncHeroCards(); paintAbContinue(); });
+    P.on('state', function (playing) { paintState(playing); syncAlbumPlayBtn(); syncLocateFab(); onlineSyncHeroCards(); paintAbContinue(); paintVlCont(); });
     P.on('time', paintTime);
     P.on('time', function () {
       if (refs.sheet && refs.sheet.classList.contains('is-music')) mpPaintLyric(P.media ? P.media.currentTime : 0);
       const nowT = Date.now();
       if (nowT - abContLiveAt >= 1000) { abContLiveAt = nowT; paintAbContinue(true); }
+      if (nowT - vlContLiveAt >= 1000) { vlContLiveAt = nowT; paintVlCont(); }
     });
     P.on('rate', paintRate);
     P.on('volume', paintVolume);

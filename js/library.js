@@ -475,6 +475,8 @@
     const autoFor = function (text) { return autoCats(text).filter(function (id) { return catIds.has(id); }); };
     const favs = FM.fs.favIds || new Set();
     const trackFavs = FM.fs.favTrackIds || new Set();
+    /* 扫描阶段从影片同目录挑出的本地海报：目录相对路径 → 图片相对路径（见 cover-fetch.pickPosters） */
+    const posters = (scan && scan.posters) || {};
     const nextAlbums = [];
     const nextTracks = [];
     const albumIds = new Set();
@@ -562,6 +564,7 @@
         id: albumId,
         key: group.key,
         path: group.key === '__root__' ? '' : group.key,
+        localPoster: (group.key && group.key !== '__root__' && posters[group.key]) || '',
         dirCat: dirCat,
         dirName: dirName,
         title: (own && meta.title) || parsed.title,
@@ -661,7 +664,7 @@
       dirs.push(a.key && a.key !== '__root__' ? a.key + '/' : '');
       return [
         a.id, a.key, a.dirCat || '', a.dirName || '', a.title || '', a.origTitle || '',
-        a.seed, a.count, a.size, a.duration, a.addedAt, a.tags || []
+        a.seed, a.count, a.size, a.duration, a.addedAt, a.tags || [], a.localPoster || ''
       ];
     });
     /* 有一行 rel 不以自己专辑的前缀开头，就整组不剥 —— 宁可多存，不能还原错 */
@@ -1038,7 +1041,7 @@
         dirCat: r[2] || '', dirName: r[3] || '',
         title: r[4] || '', origTitle: r[5] || '',
         seed: r[6], count: r[7], size: r[8], duration: r[9],
-        addedAt: r[10], tags: r[11] || []
+        addedAt: r[10], tags: r[11] || [], localPoster: r[12] || ''
       };
     });
     try { Object.defineProperty(cached, '__albums', { value: list, enumerable: false, configurable: true }); } catch (e) {}

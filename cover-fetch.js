@@ -57,6 +57,7 @@ function parseArgs(argv) {
     if (a === '--root') o.root = argv[++i];
     else if (a === '--force') o.force = true;
     else if (a === '--only') o.only = argv[++i];
+    else if (a === '--kind') o.kind = argv[++i];
     else if (a === '--delay') o.delay = parseInt(argv[++i], 10) || 0;
   }
   return o;
@@ -564,6 +565,257 @@ async function doubanFor(name) {
   };
 }
 
+/* ── 电影封面：本地电影库（海报优先读同目录图片，其次豆瓣电影刮削）──────
+ * 豆瓣 /j/subject_suggest 返回 [{ title, sub_title, year, img, id, type }]：
+ *   · img 是 s_ratio_poster 小图，换 l_ratio_poster 拿 600 左右大图（实测 ~300KB）
+ *   · 图床带 Referer 校验：不带任何 Referer 会 418，下载必须带 https://movie.douban.com/
+ * 片名 + 年份：目录名常带年份/清晰度尾巴（流浪地球2.2023.BluRay.2160p），
+ * 先剥掉再比标题；目录里写了年份而候选年份差 1 年以上就压到阈值以下，宁可不自动选。 */
+const MOVIE_YEAR_RE = /(?:^|[^\d])(19\d{2}|20[0-2]\d)(?:[^\d]|$)/;
+const MOVIE_NOISE = {
+  bluray: 1, 'blu-ray': 1, bdrip: 1, 'web-dl': 1, webdl: 1, webrip: 1, hdtv: 1, hdrip: 1,
+  remux: 1, hdr: 1, hdr10: 1, dv: 1, atmos: 1, truehd: 1, dts: 1, x264: 1, x265: 1, h264: 1, h265: 1,
+  hevc: 1, avc: 1, aac: 1, ac3: 1, hd: 1, bd: 1, '1080p': 1, '2160p': 1, '720p': 1, '480p': 1, '4k': 1, '8k': 1,
+  'h264': 1, 'h265': 1, mp4: 1, mkv: 1, chs: 1, cht: 1, gb: 1, big5: 1, sub: 1, subs: 1,
+  '国语': 1, '粤语': 1, '中字': 1, '双字': 1, '中英': 1, '中英双字': 1, '字幕': 1, '高清': 1, '超清': 1,
+  '蓝光': 1, '蓝光原盘': 1, '原盘': 1, '加长版': 1, '未删减': 1, '完整版': 1, '导演剪辑版': 1, '国语版': 1, '粤语版': 1
+};
+const MOVIE_VIDEO_EXT = { mp4: 1, m4v: 1, mov: 1, webm: 1, ogv: 1, flv: 1, mkv: 1, avi: 1, ts: 1, m2ts: 1, wmv: 1, rmvb: 1 };
+const MOVIE_AUDIO_EXT = { mp3: 1, flac: 1, m4a: 1, m4b: 1, wav: 1, ogg: 1, opus: 1, aac: 1, wma: 1, ape: 1, wv: 1 };
+
+function yearOf(name) {
+  const s = String(name || '');
+  /* 先看括号里的年份（「1917 (2019)」这种片名本身是数字的不能用第一个四位数当成年份），
+     其次取最后出现的四位数年份（「流浪地球2.2023.2160p」中间夹着分辨率词） */
+  const br = s.match(/[（(\[【]\s*(19\d{2}|20[0-2]\d)\s*[）)\]】]/);
+  if (br) return br[1];
+  const all = s.match(new RegExp(MOVIE_YEAR_RE.source, 'g')) || [];
+  if (!all.length) return '';
+  const m = all[all.length - 1].match(/(19\d{2}|20[0-2]\d)/);
+  return m ? m[1] : '';
+}
+/* 电影目录名 → 干净片名：去括号标签、把 . 和 _ 换空格、遇到年份/清晰度词就截断 */
+function movieTitleOf(dirName) {
+  let s = String(dirName || '').trim();
+  if (!s) return '';
+  const book = s.match(/^《([^》]+)》/);
+  if (book) s = book[1] + s.slice(book[0].length);
+  let prev;
+  do { prev = s; s = s.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, ' '); } while (s !== prev);
+  s = s.replace(/[._]+/g, ' ');
+  /* 紧贴片名的四位年份（《控方证人》1957、流浪地球2-2023）先剥掉再分词 */
+  const wn = yearOf(s);
+  if (wn) s = s.replace(new RegExp('(19\\d{2}|20[0-2]\\d)'), ' ');
+  const out = [];
+  let stop = false;
+  String(s).split(/[\s丨|｜]+/).filter(Boolean).forEach(function (tk) {
+    if (stop) return;
+    if (/^(19\d{2}|20[0-2]\d)$/.test(tk) || MOVIE_NOISE[String(tk).toLowerCase()]) { stop = true; return; }
+    out.push(tk);
+  });
+  const t = out.join(' ').trim();
+  return t || titleOf(dirName);
+}
+
+function movieScore(name, title, wantYear, candYear) {
+  const a = norm(movieTitleOf(name));
+  const b = norm(title);
+  if (!a || !b) return 0;
+  let s;
+  if (a === b) s = 1;
+  else if (a.indexOf(b) >= 0 || b.indexOf(a) >= 0) s = 0.92;
+  else s = dice(a, b);
+  const wy = String(wantYear || '');
+  const cy = String(candYear || '');
+  if (wy && cy) {
+    const diff = Math.abs(Number(wy) - Number(cy));
+    if (!isFinite(diff) || diff > 1) s = Math.min(s, 0.5);
+    else if (diff === 0) s = Math.min(1, s + 0.04);
+  }
+  return Math.round(s * 100) / 100;
+}
+
+/* 豆瓣电影 subject_suggest（与书同一个 suggest 接口，只是电影域、字段叫 img / year）。
+ * 实测连续打 5 次左右会被「软限流」：HTTP 仍然 200，但返回空数组 []，约 30 秒后恢复。
+ * 这里用 dsLastHitAt 判断「刚成功过就突然空」= 限流：批量流程（没传 noWait）自动歇 30 秒重试一次；
+ * 交互式搜索（noWait）先返回空，避免界面卡半分钟。 */
+let dsLastHitAt = 0;
+let dsBlockUntil = 0;
+const DS_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const dsPicCache = new Map();      // 豆瓣条目 id → 大图地址（详情接口结果，避免重复请求）
+function dsCooldownLeft() { return Math.max(0, dsBlockUntil - Date.now()); }
+async function dsFetchJson(url, referer) {
+  try {
+    const r = await fetchText(url, { 'user-agent': DS_UA, 'accept': 'application/json, text/plain, */*', 'referer': referer });
+    if (r.status !== 200) return null;
+    try { return JSON.parse(r.text); } catch (e) { return null; }
+  } catch (e) { return null; }
+}
+/* 取某部电影的海报大图：搜索接口只给有时效、绑 Referer 的 120×150 小图，
+   真正的大图在条目详情接口的 pic 里（img*.doubanio.com，可公网预览、可下载）。 */
+async function dsSubjectCover(id) {
+  if (!id) return '';
+  if (dsPicCache.has(id)) return dsPicCache.get(id);
+  const j = await dsFetchJson('https://m.douban.com/rexxar/api/v2/movie/' + encodeURIComponent(id),
+    'https://m.douban.com/movie/subject/' + encodeURIComponent(id) + '/');
+  let url = '';
+  if (j && j.pic) url = String(j.pic.large || j.pic.normal || '');
+  url = url.replace(/\/(?:s|m)_ratio_poster\//, '/l_ratio_poster/');
+  if (url) dsPicCache.set(id, url);
+  return url;
+}
+/* 豆瓣电影搜索（m 站 rexxar subjects 接口）：比 suggest 接口耐打（实测 ~18 次请求才 403），
+ * 限流时 403 / 空列表：记 45 秒冷却，批量流程（没传 noWait）歇够后重试一次；
+ * 交互式搜索（noWait）先返回空，界面还能靠百度图片兜底，别卡半分钟。 */
+async function searchDoubanMovie(query, maxN, year, dirName, opts) {
+  const o = opts || {};
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const wait = dsCooldownLeft();
+  if (wait > 0) {
+    if (o.noWait) return [];
+    await sleep(wait);
+  }
+  const srcName = dirName || q;
+  const wy = String(year || yearOf(srcName) || '');
+  const j = await dsFetchJson('https://m.douban.com/rexxar/api/v2/search/subjects?q=' + encodeURIComponent(q) + '&type=movie',
+    'https://m.douban.com/search/?query=' + encodeURIComponent(q));
+  if (!j) {
+    dsBlockUntil = Date.now() + 45000;
+    if (!o.noWait && !o.retried) {
+      await sleep(Math.max(0, dsBlockUntil - Date.now()));
+      return searchDoubanMovie(query, maxN, year, dirName, Object.assign({}, o, { retried: true }));
+    }
+    return [];
+  }
+  const items = (j.subjects && Array.isArray(j.subjects.items)) ? j.subjects.items : [];
+  if (!items.length && Date.now() - dsLastHitAt < 60000) {
+    dsBlockUntil = Date.now() + 45000;
+    if (!o.noWait && !o.retried) {
+      await sleep(Math.max(0, dsBlockUntil - Date.now()));
+      return searchDoubanMovie(query, maxN, year, dirName, Object.assign({}, o, { retried: true }));
+    }
+    return [];
+  }
+  if (items.length) dsLastHitAt = Date.now();
+  const n = Math.max(1, Number(maxN) || 8);
+  const scored = items.map(function (it) {
+    const t = (it && it.target) || {};
+    return {
+      id: String(t.id || ''), title: String(t.title || ''), year: String(t.year || ''),
+      score: movieScore(srcName, t.title || '', wy, t.year || '')
+    };
+  }).filter(function (c) { return c.id && c.title && c.score >= 0.5; })
+    .sort(function (x, y) { return (y.score - x.score) || (movieYearExact(y, wy) - movieYearExact(x, wy)); })
+    .slice(0, n);
+  const coverLimit = Math.max(1, Math.min(scored.length, Number(o.coverLimit) || scored.length || 1));
+  for (let i = 0; i < scored.length; i++) {
+    if (i < coverLimit) {
+      if (i > 0) await sleep(120);
+      scored[i].url = await dsSubjectCover(scored[i].id);
+    } else {
+      scored[i].url = '';
+    }
+  }
+  return scored.map(function (c) {
+    return { id: c.id, title: c.title, year: c.year, url: c.url, score: c.score, source: 'douban_movie' };
+  }).filter(function (c) { return c.url; });
+}
+function movieYearExact(c, wy) { return (wy && c && c.year && c.year === wy) ? 1 : 0; }
+
+async function doubanMovieFor(name) {
+  const q = movieTitleOf(name) || titleOf(name);
+  const year = yearOf(name);
+  const list = await searchDoubanMovie(q, 8, year, name, { coverLimit: 1 });
+  const best = list[0];
+  if (!best || best.score < 0.8) return null;
+  return {
+    source: 'douban_movie', url: best.url,
+    title: best.title + (best.year ? ' (' + best.year + ')' : ''),
+    id: best.id, score: best.score, referer: 'https://movie.douban.com/'
+  };
+}
+
+/* 电影库的专辑目录：找「直接躺着视频文件」的目录（兼容平铺 电影/ 与 分类/电影/ 两层），
+   返回结构与 albumDirs 一致；根目录散落影片不单独成专辑（它们归「更多」）。 */
+async function movieAlbumDirs(root, only) {
+  const out = [];
+  const seen = new Set();
+  async function walk(dir, depth) {
+    let list;
+    try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
+    const hasVideo = list.some(function (e) {
+      return e.isFile() && MOVIE_VIDEO_EXT[path.extname(e.name).slice(1).toLowerCase()];
+    });
+    if (depth > 1 && hasVideo) {
+      const name = path.basename(dir);
+      if (!seen.has(name) && (!only || name.indexOf(only) >= 0)) {
+        seen.add(name);
+        out.push({ name: name, dir: dir, year: Number(yearOf(name)) || 0 });
+      }
+      return;
+    }
+    if (depth > 3) return;
+    for (const ent of list) {
+      if (!ent.isDirectory() || /^[._]/.test(ent.name)) continue;
+      await walk(path.join(dir, ent.name), depth + 1);
+    }
+  }
+  await walk(root, 1);
+  return out.sort(function (a, b) { return a.name.localeCompare(b.name, 'zh'); });
+}
+
+/* 这个目录里有没有本地海报（和 pickPosters 同口径：poster > folder > cover > movie > thumb > 与视频同名） */
+async function localPosterOf(dir) {
+  let list;
+  try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return ''; }
+  const imgs = [], stems = new Set();
+  for (const ent of list) {
+    if (!ent.isFile()) continue;
+    const ext = path.extname(ent.name).slice(1).toLowerCase();
+    if (POSTER_EXT[ext]) imgs.push({ name: ent.name, ext: ext });
+    else if (MOVIE_VIDEO_EXT[ext]) stems.add(posterStem(ent.name));
+  }
+  let bestRank = 99, bestRel = '';
+  imgs.forEach(function (it) {
+    const base = posterStem(it.name);
+    let rank = POSTER_RANK[base] || 0;
+    if (!rank && stems.has(base)) rank = 6;
+    if (rank && rank < bestRank) { bestRank = rank; bestRel = it.name; }
+  });
+  return bestRel;
+}
+
+/* 库是电影库还是音频库：最多看三层，视频文件数 ≥ 音频文件数就当电影库 */
+async function detectKind(root) {
+  let video = 0, audio = 0;
+  async function walk(dir, depth) {
+    let list;
+    try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of list) {
+      if (/^[._]/.test(ent.name)) continue;
+      if (ent.isDirectory()) { if (depth < 3) await walk(path.join(dir, ent.name), depth + 1); continue; }
+      if (!ent.isFile()) continue;
+      const ext = path.extname(ent.name).slice(1).toLowerCase();
+      if (MOVIE_VIDEO_EXT[ext]) video++;
+      else if (MOVIE_AUDIO_EXT[ext]) audio++;
+    }
+  }
+  await walk(root, 1);
+  return (video > 0 && video >= audio) ? 'video' : 'audio';
+}
+
+/* 封面下载：按来源选尺寸/加 Referer，统一量短边过滤低清图 */
+async function fetchSizedCover(url, referer) {
+  let dl = String(url || '');
+  if (/xmcdn\.com/.test(dl)) dl = dl.replace(/!.*$/, '') + '!op_type=3&columns=600&rows=600';
+  else if (/doubanio\.com/.test(dl)) dl = dl.replace(/\/(?:s|m)_ratio_poster\//, '/l_ratio_poster/');
+  const got = await fetchImage(dl, referer ? { referer: referer } : null);
+  const dim = imageSize(got.buf);
+  if (dim && Math.min(dim.w, dim.h) < MIN_EDGE) throw new Error('分辨率过低 ' + dim.w + '×' + dim.h);
+  return got;
+}
+
 /* 网页里搜候选：官方书目按书名排序，返回可预览的 URL（勾选在界面做） */
 async function searchFanshu(query, maxN, years) {
   const q = String(query || '').trim();
@@ -629,15 +881,20 @@ async function run(rootArg, options) {
   let manual = {};
   try { manual = JSON.parse(await fsp.readFile(path.join(coverDir, 'manual.json'), 'utf8')) || {}; } catch (e) { manual = {}; }
 
-  const albums = await albumDirs(root, opt.only);
-  say('共 ' + albums.length + ' 个专辑目录，封面存到 ' + coverDir + '\n');
+  /* 电影库（视频文件为主）走另一套取图：同目录本地海报优先，其次豆瓣电影按片名+年份刮削；
+     音频库保持帆书官方 → 豆瓣 → 喜马拉雅。opt.kind 显式给了就用它，否则自动判断 */
+  const kind = (opt.kind === 'video' || opt.kind === 'audio') ? opt.kind : await detectKind(root);
+  const albums = kind === 'video' ? await movieAlbumDirs(root, opt.only) : await albumDirs(root, opt.only);
+  say('共 ' + albums.length + ' 个专辑目录（' + (kind === 'video' ? '电影' : '音频') + '），封面存到 ' + coverDir + '\n');
 
   /* 帆书官方书目：目录里带年份就只拉那几年；平铺目录按默认年份段拉一次。
      拉不到（网络/接口变更）就返回空数组，后面照常走豆瓣和喜马拉雅。 */
   const years = Array.from(new Set(albums.map(a => a.year).filter(Boolean)));
   let books = [];
-  try { books = await fanshuBooks(years); } catch (e) { books = []; }
-  if (books.length) say('帆书官方书目 ' + books.length + ' 条\n');
+  if (kind !== 'video') {
+    try { books = await fanshuBooks(years); } catch (e) { books = []; }
+    if (books.length) say('帆书官方书目 ' + books.length + ' 条\n');
+  }
 
   let ok = 0, kept = 0, failed = 0;
   const misses = [];
@@ -678,6 +935,46 @@ async function run(rootArg, options) {
         failed++;
         say("✗ " + dirName + " → 下载失败 " + e.message + String.fromCharCode(10));
       }
+      continue;
+    }
+
+    /* 电影库：同目录已有本地海报就跳过（显示时本地海报优先于刮削）；否则豆瓣电影按片名+年份刮削 */
+    if (kind === 'video') {
+      const localPoster = await localPosterOf(item.dir);
+      if (localPoster) {
+        kept++;
+        say('· 跳过（本地海报 ' + localPoster + '）' + dirName.slice(0, 30) + '\n');
+        continue;
+      }
+      const movie = await doubanMovieFor(dirName);
+      if (!movie) {
+        failed++;
+        misses.push(dirName + '  （豆瓣电影没搜到匹配）');
+        say('✗ ' + dirName.slice(0, 30) + ' → 豆瓣电影没有匹配\n');
+        await sleep(400);
+        continue;
+      }
+      try {
+        const got = await fetchSizedCover(movie.url, movie.referer);
+        const ext = /png/i.test(got.type) ? '.png' : '.jpg';
+        const file = crypto.createHash('sha1').update(dirName).digest('hex').slice(0, 16) + ext;
+        await fsp.writeFile(path.join(coverDir, file), got.buf);
+        await mergeMapEntry(coverDir, dirName, {
+          file: file,
+          title: movie.title,
+          albumId: movie.id,
+          score: +movie.score.toFixed(3),
+          at: new Date().toISOString().slice(0, 10),
+          source: movie.source
+        });
+        ok++;
+        say('✓ ' + movie.score.toFixed(2) + ' [douban_movie] ' + dirName.slice(0, 26) + ' → ' + movie.title.slice(0, 40) + '\n');
+      } catch (e) {
+        failed++;
+        misses.push(dirName + '  （下载失败：' + e.message + '）');
+        say('✗ ' + dirName.slice(0, 30) + ' → 下载失败 ' + e.message + '\n');
+      }
+      await sleep(400);
       continue;
     }
 
@@ -741,14 +1038,7 @@ async function run(rootArg, options) {
 
     /* 原图常 1MB+，喜马拉雅 CDN 走缩放参数拿 600×600；其它源原样下。
        帆书官方常给 168×224 的小图，量到短边不足 300 就换豆瓣再试一次。 */
-    const fetchSized = async function (url, referer) {
-      const clean = String(url).replace(/!.*$/, '');
-      const dl = /xmcdn\.com/.test(clean) ? clean + '!op_type=3&columns=600&rows=600' : clean;
-      const got = await fetchImage(dl, referer ? { referer: referer } : null);
-      const dim = imageSize(got.buf);
-      if (dim && Math.min(dim.w, dim.h) < MIN_EDGE) throw new Error('分辨率过低 ' + dim.w + '×' + dim.h);
-      return got;
-    };
+    const fetchSized = fetchSizedCover;
 
     let saveBuf = null, saveType = '', lastErr = '';
     try {
@@ -848,11 +1138,15 @@ async function pendingOf(root) {
   let map = {};
   try { map = JSON.parse(await fsp.readFile(path.join(root, COVER_DIR, 'covers.json'), 'utf8')) || {}; } catch (e) { map = {}; }
   let dirs = [];
-  try { dirs = await albumDirs(root, ''); } catch (e) { return 0; }
-  return dirs.filter(function (item) {
+  let kind = 'audio';
+  try { kind = await detectKind(root); dirs = kind === 'video' ? await movieAlbumDirs(root, '') : await albumDirs(root, ''); } catch (e) { return 0; }
+  let pending = 0;
+  for (const item of dirs) {
+    if (kind === 'video' && await localPosterOf(item.dir)) continue;
     const m = map[item.name];
-    return !m || !m.file || !fs.existsSync(path.join(root, COVER_DIR, m.file));
-  }).length;
+    if (!m || !m.file || !fs.existsSync(path.join(root, COVER_DIR, m.file))) pending++;
+  }
+  return pending;
 }
 
 /* 命令行入口：保留 --root/--force/--only，方便单独验一个目录 */
@@ -947,11 +1241,12 @@ async function saveCoverForDir(root, dirName, opt) {
     ext = /png/i.test(m[1]) ? '.png' : /webp/i.test(m[1]) ? '.webp' : '.jpg';
   } else if (opt.url) {
     let dl = String(opt.url);
-    /* 喜马拉雅 CDN 换成 600×600；其它源保持原地址 */
+    /* 喜马拉雅 CDN 换成 600×600；豆瓣电影海报换 l_ratio_poster 大图 */
     if (/xmcdn\.com/.test(dl)) dl = dl.replace(/!.*$/, '') + '!op_type=3&columns=600&rows=600';
-    /* 帆书/豆瓣/百度的图床都看 Referer，不带会被 403 */
+    else if (/doubanio\.com/.test(dl) && opt.source === 'douban_movie') dl = dl.replace(/\/(?:s|m)_ratio_poster\//, '/l_ratio_poster/');
+    /* 帆书/豆瓣/百度的图床都看 Referer，不带会被 403（豆瓣电影图不带 Referer 直接 418） */
     const referer = /dushu365\.com|fanshu\.cn/.test(dl) ? 'https://www.fanshu.cn/'
-      : /doubanio\.com|douban\.com/.test(dl) ? 'https://book.douban.com/'
+      : /doubanio\.com|douban\.com/.test(dl) ? (opt.source === 'douban_movie' ? 'https://movie.douban.com/' : 'https://book.douban.com/')
       : /baidu\.com|bdimg\.com|bdstatic\.com|bcebos\.com/.test(dl) ? 'https://image.baidu.com/'
       : null;
     const got = await fetchImage(dl, referer ? { referer: referer } : null);
@@ -1134,6 +1429,18 @@ async function searchCandidates(title, maxN, opts) {
     pool.push(c);
   };
 
+  /* 电影/视频专辑：只走豆瓣电影（片名+年份）+ 百度图片兜底，别拿帆书/喜马拉雅的书封去硬套 */
+  if (o.kind === 'video' || o.kind === 'movie') {
+    const srcName = String(o.dirName || '') || kw;
+    const movies = await searchDoubanMovie(movieTitleOf(srcName) || kw, Math.max(want * 2, 10), yearOf(srcName), srcName, { noWait: true, coverLimit: Math.min(Math.max(limit, 4), 6) }).catch(function () { return []; });
+    movies.forEach(push);
+    if (pool.length < want) {
+      const bd = await searchBaidu(kw, Math.max(limit * 2, 12), 0).catch(function () { return []; });
+      bd.forEach(push);
+    }
+    return slicePage(pool, page, limit, seed);
+  }
+
   /* 1. 帆书官方（书封首选）+ 极客时间（技术课程最准），并行拉。
      豆瓣不放进候选池：它要求 Referer 是 book.douban.com，浏览器预览会被 418 拦掉；
      批量抓取走服务端下载（带 Referer）时仍然会用豆瓣兜底。 */
@@ -1174,7 +1481,70 @@ async function searchCandidates(title, maxN, opts) {
   return slicePage(pool, page, limit, seed);
 }
 
+/* ── 本地海报文件（扫描阶段用）──────────────────────────────
+ * 电影库里常见把海报放在影片同目录：poster.jpg / folder.jpg / cover.jpg / movie.jpg，
+ * 或者与视频同名的图片（流浪地球2.mp4 + 流浪地球2.jpg）。
+ * 扫描时由 main.js / serve.js 收集图片文件，用 pickPosters() 给每个目录挑一张；
+ * 结果作为 scan.posters = { 目录相对路径: 图片相对路径 } 交给 library.js 挂到专辑上。
+ * 优先级固定，和扩展名无关；同一目录多张只留优先级最高的一张。 */
+const POSTER_EXT = { jpg: 1, jpeg: 1, png: 1, webp: 1 };
+const POSTER_RANK = { poster: 1, folder: 2, cover: 3, movie: 4, thumb: 5 };
+const VIDEO_LIKE_EXT = /^(mp4|m4v|mov|webm|ogv|flv|mkv|avi|ts|m2ts|wmv|rmvb)$/i;
+
+function posterExtOf(name) {
+  const dot = String(name || '').lastIndexOf('.');
+  return dot < 0 ? '' : String(name).slice(dot + 1).toLowerCase();
+}
+function posterStem(name) {
+  const s = String(name || '');
+  const dot = s.lastIndexOf('.');
+  return (dot > 0 ? s.slice(0, dot) : s).trim().toLowerCase();
+}
+/* imgs: [{ rel, name?, ext? }]；media: [{ rel, ext? }]（同一次扫描的媒体文件）
+   只在「目录里真的有视频」时才出海报，根目录（无目录层级）不参与（散落影片归「更多」，不共用海报） */
+function pickPosters(imgs, media) {
+  const stemsByDir = new Map();
+  (media || []).forEach(function (m) {
+    const rel = String((m && m.rel) || '');
+    const cut = rel.lastIndexOf('/');
+    if (cut <= 0) return;
+    const dir = rel.slice(0, cut);
+    const name = rel.slice(cut + 1);
+    const ext = String((m && m.ext) || posterExtOf(name)).toLowerCase();
+    if (!VIDEO_LIKE_EXT.test(ext)) return;
+    let set = stemsByDir.get(dir);
+    if (!set) { set = new Set(); stemsByDir.set(dir, set); }
+    set.add(posterStem(name));
+  });
+  const best = new Map();
+  (imgs || []).forEach(function (it) {
+    const rel = String((it && it.rel) || '');
+    const cut = rel.lastIndexOf('/');
+    if (cut <= 0) return;                       /* 根目录图片不当某张专辑的海报 */
+    const dir = rel.slice(0, cut);
+    if (!stemsByDir.has(dir)) return;           /* 这个目录没有视频，不认 */
+    const name = String((it && it.name) || rel.slice(cut + 1));
+    const ext = String((it && it.ext) || posterExtOf(name)).toLowerCase();
+    if (!POSTER_EXT[ext]) return;
+    const base = posterStem(name);
+    let rank = POSTER_RANK[base] || 0;
+    if (!rank && stemsByDir.get(dir).has(base)) rank = 6;   /* 与视频同名 */
+    if (!rank) return;
+    const cur = best.get(dir);
+    if (!cur || rank < cur.rank || (rank === cur.rank && rel < cur.rel)) best.set(dir, { rank: rank, rel: rel });
+  });
+  const out = {};
+  best.forEach(function (v, dir) { out[dir] = v.rel; });
+  return out;
+}
+
 module.exports = { run: run, auto: auto, pendingOf: pendingOf, titleOf: titleOf, cli: cli,
+  pickPosters: pickPosters, POSTER_EXT: POSTER_EXT, POSTER_RANK: POSTER_RANK,
+  posterExtOf: posterExtOf, posterStem: posterStem,
+  /* 电影封面（给单测用） */
+  movieTitleOf: movieTitleOf, yearOf: yearOf, movieScore: movieScore,
+  searchDoubanMovie: searchDoubanMovie, movieAlbumDirs: movieAlbumDirs, detectKind: detectKind,
+  localPosterOf: localPosterOf,
   searchCandidates: searchCandidates, saveCoverForDir: saveCoverForDir, removeCover: removeCover,
   /* 给单测用：地址拦截规则、体积上限、文件名过滤、帆书书名匹配 */
   isBlockedIp: isBlockedIp, assertPublicUrl: assertPublicUrl, MAX_IMAGE_BYTES: MAX_IMAGE_BYTES,

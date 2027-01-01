@@ -1661,25 +1661,71 @@
     return granted;
   }
 
+  /* ── 本地海报（与 cover-fetch.js 的 pickPosters 同口径；浏览器里不能 require）── */
+  const POSTER_EXT = { jpg: 1, jpeg: 1, png: 1, webp: 1 };
+  const POSTER_RANK = { poster: 1, folder: 2, cover: 3, movie: 4, thumb: 5 };
+  const VIDEO_LIKE = /^(mp4|m4v|mov|webm|ogv|flv|mkv|avi|ts|m2ts|wmv|rmvb)$/i;
+  function pickPosters(imgs, media) {
+    const stemsByDir = new Map();
+    (media || []).forEach(function (m) {
+      const rel = String((m && m.rel) || '');
+      const cut = rel.lastIndexOf('/');
+      if (cut <= 0) return;
+      const ext = String((m && m.ext) || '').toLowerCase();
+      if (!VIDEO_LIKE.test(ext)) return;
+      const name = rel.slice(cut + 1);
+      const dot = name.lastIndexOf('.');
+      const stem = (dot > 0 ? name.slice(0, dot) : name).trim().toLowerCase();
+      const dir = rel.slice(0, cut);
+      let set = stemsByDir.get(dir);
+      if (!set) { set = new Set(); stemsByDir.set(dir, set); }
+      set.add(stem);
+    });
+    const best = new Map();
+    (imgs || []).forEach(function (it) {
+      const rel = String((it && it.rel) || '');
+      const cut = rel.lastIndexOf('/');
+      if (cut <= 0) return;
+      const dir = rel.slice(0, cut);
+      if (!stemsByDir.has(dir)) return;
+      const name = String((it && it.name) || rel.slice(cut + 1));
+      const dot = name.lastIndexOf('.');
+      const ext = (dot < 0 ? '' : name.slice(dot + 1)).toLowerCase();
+      if (!POSTER_EXT[ext]) return;
+      const base = (dot > 0 ? name.slice(0, dot) : name).trim().toLowerCase();
+      let rank = POSTER_RANK[base] || 0;
+      if (!rank && stemsByDir.get(dir).has(base)) rank = 6;
+      if (!rank) return;
+      const cur = best.get(dir);
+      if (!cur || rank < cur.rank || (rank === cur.rank && rel < cur.rel)) best.set(dir, { rank: rank, rel: rel });
+    });
+    const out = {};
+    best.forEach(function (v, d) { out[d] = v.rel; });
+    return out;
+  }
+
   /* ── 扫描 ── */
-  async function walkHandle(dir, prefix, depth, out, onProgress) {
+  async function walkHandle(dir, prefix, depth, out, onProgress, imgs) {
     for await (const entry of dir.entries()) {
       const name = entry[0], handle = entry[1];
       if (SKIP.test(name)) continue;
       const rel = prefix ? prefix + '/' + name : name;
       if (handle.kind === 'directory') {
-        if (depth < MAX_DEPTH) await walkHandle(handle, rel, depth + 1, out, onProgress);
+        if (depth < MAX_DEPTH) await walkHandle(handle, rel, depth + 1, out, onProgress, imgs);
       } else {
         const dot = name.lastIndexOf('.');
         const ext = dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
-        if (!MEDIA[ext]) continue;
+        if (!MEDIA[ext]) {
+          if (imgs && POSTER_EXT[ext]) imgs.push({ rel: rel, name: name, ext: ext });
+          continue;
+        }
         out.push({ rel, name, ext, handle, depth, size: 0, mtime: 0 });
         if (onProgress && out.length % 80 === 0) onProgress({ phase: 'list', count: out.length });
       }
     }
   }
 
-  async function walkFiles(files, onProgress) {
+  async function walkFiles(files, onProgress, imgs) {
     const out = [];
     files.forEach(function (f) {
       const p = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
@@ -1688,7 +1734,10 @@
       const name = segs[segs.length - 1];
       const dot = name.lastIndexOf('.');
       const ext = dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
-      if (!MEDIA[ext]) return;
+      if (!MEDIA[ext]) {
+        if (imgs && POSTER_EXT[ext]) imgs.push({ rel: rel, name: name, ext: ext });
+        return;
+      }
       out.push({ rel, name, ext, depth: segs.length - 1, size: f.size, mtime: f.lastModified, file: f });
     });
     if (onProgress) onProgress({ phase: 'list', count: out.length });
@@ -1746,7 +1795,7 @@
          failed：后台那次已经失败（不是超时），界面要明确告诉用户「这是旧结果」。 */
       return {
         libId, rootName: data.rootName || activeLib.name, root: data.root || 'server', mode,
-        files: data.files, scannedAt: Number(data.scannedAt) || 0, dirMode,
+        files: data.files, posters: data.posters || {}, scannedAt: Number(data.scannedAt) || 0, dirMode,
         dirGroup: dirMode === undefined ? undefined : dirMode !== 'flat',
         stale: !!data.stale,
         failed: !!data.failed,
@@ -1766,18 +1815,19 @@
       if (dirMode !== undefined) { activeLib.dirMode = dirMode; activeLib.dirGroup = dirMode !== 'flat'; }
       return {
         libId, rootName: res.rootName || activeLib.name, root: res.root, mode,
-        files: res.files, scannedAt: Number(res.scannedAt) || 0, dirMode,
+        files: res.files, posters: res.posters || {}, scannedAt: Number(res.scannedAt) || 0, dirMode,
         dirGroup: dirMode === undefined ? undefined : dirMode !== 'flat',
         stale: !!res.stale
       };
     }
 
     let items;
+    const imgs = [];
     if (mode === 'handle') {
       items = [];
-      await walkHandle(rootHandle, '', 1, items, onProgress);
+      await walkHandle(rootHandle, '', 1, items, onProgress, imgs);
     } else {
-      items = await walkFiles(Array.from(fileMap.values()), onProgress);
+      items = await walkFiles(Array.from(fileMap.values()), onProgress, imgs);
     }
     if (onProgress) onProgress({ phase: 'size', done: 0, total: items.length });
     await resolveSizes(items, onProgress);
@@ -1790,7 +1840,8 @@
       dirGroup: !!activeLib.dirGroup,
       files: items.map(function (it) {
         return { rel: it.rel, name: it.name, ext: it.ext, size: it.size, mtime: it.mtime, depth: it.depth };
-      })
+      }),
+      posters: pickPosters(imgs, items)
     };
   }
 
