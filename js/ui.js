@@ -5604,7 +5604,6 @@
       return '<button type="button" class="oh-tab' + (on ? ' on' : '') + '" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" data-ol-nav="' + t[0] + '">' + t[1] + '</button>';
     }).join('');
     return '<div class="oh-head' + (searching ? ' is-searching' : '') + '"><div class="oh-head-in">' +
-      '<span class="oh-brand" aria-hidden="true"><i>星</i><b>星海FM</b><u></u><em>音乐</em></span>' +
       '<nav class="oh-tabs" role="tablist" aria-label="音乐频道">' + tabs + '</nav>' +
       '<button type="button" class="oh-search" data-ol-open-search data-search-mode="' + (local ? 'local' : 'online') + '" aria-label="' + (local ? '搜索本地音乐' : '搜索在线音乐') + '">' +
         onlineSearchPillHtml(local) +
