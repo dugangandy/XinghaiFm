@@ -3041,7 +3041,7 @@
     });
   }
 
-  /* 设置项唯一数据源：顶栏齿轮菜单与「我的」页共用，权限 / 显隐口径只写一处 */
+  /* 设置项唯一数据源：桌面设置抽屉与安卓「我的」设置页共用，权限 / 显隐口径只写一处 */
   function settingsGroups() {
     /* 外观是每个人自己的显示偏好，不跟管理员权限绑定；旧 APK 壳没有原生桥时不显示入口 */
     const general = [];
@@ -3172,8 +3172,8 @@
     ].filter(function (g) { return g.items.length; });
   }
 
-  /* ── 设置页分组（仅「我的」/ 安卓的设置页用）：settingsGroups() 是唯一数据源，
-       这里按 iOS 分组卡片重排；桌面顶栏齿轮菜单仍直接读 settingsGroups() ── */
+  /* ── 设置页分组（「我的」/ 安卓的设置页与桌面设置抽屉共用）：settingsGroups() 是唯一数据源，
+       这里按 iOS 分组卡片重排 ── */
   const SET_ROW_LOOK = {
     appearance: { icon: 'moon', tone: 'purple' },
     online: { icon: 'music', tone: 'pink' },
@@ -3320,15 +3320,9 @@
     return b;
   }
 
-  /* 设置：左上角齿轮打开的设置面板，与顶栏设置菜单同一份 settingsGroups() */
-  function openMeSettings() {
+  /* 设置页内容：手机 / 安卓的外壳设置页与桌面顶栏齿轮抽屉共用同一份 DOM 与样式 */
+  function buildSettingsPage(runSetting) {
     const body = U.el('div', { class: 'mp-settings' });
-    let m = null;
-    /* 点具体设置项前先收起设置页，后续弹窗 / 抽屉不再叠在它上面 */
-    const runSetting = function (it) {
-      if (m) { const cur = m; m = null; cur.close(); }
-      if (typeof it.onClick === 'function') it.onClick();
-    };
     const afterClose = function (it) {
       return Object.assign({}, it, { onClick: function () { runSetting(it); } });
     };
@@ -3355,6 +3349,18 @@
       secEl.appendChild(card);
       body.appendChild(secEl);
     });
+    return body;
+  }
+
+  /* 设置：安卓 / 手机「我的」页左上角齿轮打开的设置页（弹窗 / 全屏） */
+  function openMeSettings() {
+    let m = null;
+    /* 点具体设置项前先收起设置页，后续弹窗 / 抽屉不再叠在它上面 */
+    const runSetting = function (it) {
+      if (m) { const cur = m; m = null; cur.close(); }
+      if (typeof it.onClick === 'function') it.onClick();
+    };
+    const body = buildSettingsPage(runSetting);
     m = openModal({ title: '设置', body: body, cls: 'me-settings-modal', maskCls: 'me-settings-mask', actions: [] });
     /* 设置页左上角返回：换图标但仍是同一颗关闭按钮 */
     const backBtn = m.box.querySelector('.modal-head .icon-btn');
@@ -14420,7 +14426,7 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLibSwitch(); }
       });
     }
-    if (refs.btnSettings) refs.btnSettings.addEventListener('click', openSettingsMenu);
+    if (refs.btnSettings) refs.btnSettings.addEventListener('click', openSettingsDrawer);
     refs.libSwitch.addEventListener('click', function () { openLibMenu(refs.libSwitch); });
     if (refs.btnLogout) {
       refs.btnLogout.addEventListener('click', function () { location.href = '/__auth/logout'; });
@@ -19962,7 +19968,7 @@
     if (list.length) items.push({ sep: true });
     if (canManageLib()) items.push({ label: '资源库设置…', icon: 'edit', onClick: openLibDrawer });
     if (canManageUsers()) items.push({ label: '用户管理', icon: 'users', onClick: openUserDrawer });
-    /* 服务器设置属于主机级配置，只有管理员能看到（同 openSettingsMenu 的口径） */
+    /* 服务器设置属于主机级配置，只有管理员能看到（同 openSettingsDrawer 的口径） */
     if (canManageLib()) {
       if (FM.android) {
         items.push({ label: '服务器地址…', icon: 'server', onClick: function () { FM.android.openSettings(); } });
@@ -20020,19 +20026,80 @@
   }
 
   /* ── 设置（顶栏齿轮，桌面端保留）──
-     手机端顶栏齿轮隐藏，所有设置入口统一收进「我的」页；
-     两份界面共用 settingsGroups()，权限 / 显隐口径只维护一处 */
-  function openSettingsMenu() {
-    const items = [];
-    settingsGroups().forEach(function (g, gi) {
-      if (gi) items.push({ sep: true });
-      g.items.forEach(function (it) { items.push(it); });
+     桌面端齿轮打开右侧设置抽屉（宽 420px、全高，点遮罩 / × / Esc 关闭），
+     内容复用安卓设置页的 settingsPageSections() 与 settingsRow()；
+     手机端顶栏齿轮隐藏，所有设置入口统一收进「我的」页。
+     权限 / 显隐口径都来自 settingsGroups()，只维护一处 */
+  function openSettingsDrawer() {
+    closeMenu();
+    const mask = U.el('div', { class: 'settings-drawer-mask' });
+    const panel = U.el('div', { class: 'settings-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': '设置' });
+    panel.tabIndex = -1;
+    let closed = false;
+    const prevFocus = document.activeElement;
+
+    const head = U.el('div', { class: 'settings-drawer-head' });
+    head.appendChild(U.el('h2', { class: 'settings-drawer-title', text: '设置' }));
+    const x = U.el('button', { class: 'icon-btn', type: 'button', title: '关闭', 'aria-label': '关闭', html: icon('close') });
+    x.onclick = function () { close(); };
+    head.appendChild(x);
+
+    /* 点具体设置项前先收起抽屉，后续弹窗 / 抽屉不再叠在它上面（与安卓设置页同一口径） */
+    const runSetting = function (it) {
+      close();
+      if (typeof it.onClick === 'function') it.onClick();
+    };
+    const body = U.el('div', { class: 'settings-drawer-body' }, [buildSettingsPage(runSetting)]);
+    panel.append(head, body);
+    refs.modalRoot.append(mask, panel);
+
+    /* 键盘焦点留在抽屉内：Tab / Shift+Tab 在首尾可聚焦元素间循环（同 openModal） */
+    panel.addEventListener('keydown', function (e) {
+      if (e.key !== 'Tab') return;
+      const list = Array.prototype.slice.call(panel.querySelectorAll(
+        'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+      )).filter(function (el) { return el.getClientRects().length > 0; });
+      if (!list.length) { e.preventDefault(); try { panel.focus({ preventScroll: true }); } catch (err) {} return; }
+      const first = list[0], last = list[list.length - 1], active = document.activeElement;
+      if (!panel.contains(active)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
+      if (e.shiftKey) {
+        if (active === first || active === panel) { e.preventDefault(); last.focus(); }
+      } else if (active === last) { e.preventDefault(); first.focus(); }
     });
-    updMenu = openMenu(refs.btnSettings, items);
+
+    /* ESC 关抽屉，但别把上面叠着的确认框一起关掉 */
+    function onKey(e) {
+      if (e.key !== 'Escape' || closed) return;
+      if (refs.modalRoot.querySelector('.modal-mask')) return;
+      close();
+    }
+    function close() {
+      if (closed) return;
+      closed = true;
+      dropLayer(close);
+      document.removeEventListener('keydown', onKey);
+      mask.classList.remove('show');
+      panel.classList.remove('open');
+      setTimeout(function () { mask.remove(); panel.remove(); }, 300);
+      /* 焦点还给打开抽屉的齿轮（键盘用户不会掉到 body） */
+      if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus({ preventScroll: true }); } catch (e) {}
+      }
+    }
+    pushLayer(close);
+    mask.addEventListener('mousedown', function (e) { if (e.target === mask) close(); });
+    document.addEventListener('keydown', onKey);
+    requestAnimationFrame(function () {
+      if (closed) return;
+      mask.classList.add('show');
+      panel.classList.add('open');
+      try { panel.focus({ preventScroll: true }); } catch (e) {}
+    });
+    /* 与安卓设置页同一口径：打开时静默查一次更新，回来刷新「软件更新」右侧小字 */
     if (FM.android && FM.android.native && FM.android.canUpdate) {
-      /* 展开菜单就查一次（60 秒内复用上次结果），回来后只改那行小字 */
       checkUpdate({}).then(updPaintMenu);
     }
+    return { close: close, panel: panel };
   }
 
   /* ── 在线更新（只有 APK 有）─────────────────────────────
@@ -20046,7 +20113,6 @@
     state: null,     /* 原生下载状态（updateState / onUpdateProgress） */
     dialog: null     /* 打开着的更新弹窗 */
   };
-  let updMenu = null;
 
   function updCode(v) {
     const p = String(v || '').split('.');
@@ -20093,12 +20159,7 @@
 
   function updPaintMenu() {
     const tailText = updMenuTail();
-    const el = updMenu;
-    if (el && el.isConnected) {
-      const tail = el.querySelector('.upd-item .menu-tail');
-      if (tail) tail.textContent = tailText;
-    }
-    /* 「我的」页里的软件更新行也用同一个状态文案 */
+    /* 设置抽屉（桌面）与「我的」页里的软件更新行都用同一个状态文案 */
     document.querySelectorAll('[data-upd-tail]').forEach(function (n) { n.textContent = tailText; });
   }
 

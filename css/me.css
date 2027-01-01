@@ -52,6 +52,7 @@
 /* 共用表面：用 panel 叠在 bg-2 上，浅色得到近白分组，深色得到深灰分组 */
 .mp-page,
 .mp-settings,
+.settings-drawer,
 .modal.mx-modal.me-settings-modal{
   --mp-accent:var(--accent-ink);
   --mp-danger:var(--danger-ink);
@@ -70,10 +71,16 @@
   --mp-tone-gray:#8E8E93;
   --mp-sw-off:rgba(255,255,255,.18);
   --mp-sw-on:#34C759;
+  /* 桌面设置抽屉底色（浅色在下方覆盖成白） */
+  --mp-drawer-bg:linear-gradient(180deg,#0c111d 0%,#080b14 100%);
 }
 html.fm-light .mp-settings,
+html.fm-light .settings-drawer,
 html.fm-light .modal.mx-modal.me-settings-modal{
   --mp-sw-off:rgba(15,23,42,.16);
+}
+html.fm-light .settings-drawer{
+  --mp-drawer-bg:linear-gradient(180deg,#ffffff 0%,#f7f8fa 100%);
 }
 .mp-page{
   position:relative;
@@ -498,6 +505,58 @@ html.fm-light .modal.mx-modal.me-settings-modal{
 }
 .modal.mx-modal.me-settings-modal .modal-foot{display:none}
 @keyframes meSetIn{from{opacity:.6;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+/* ── 桌面端设置抽屉（顶栏齿轮）：右侧全高，内容复用 mp-settings 分组卡片 ── */
+.settings-drawer-mask{
+  position:fixed;inset:0;z-index:84;
+  background:rgba(5,8,16,.56);
+  -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
+  opacity:0;transition:opacity .24s var(--ease);
+}
+.settings-drawer-mask.show{opacity:1}
+.settings-drawer{
+  position:fixed;right:0;top:0;bottom:0;z-index:85;
+  width:min(420px,92vw);
+  display:flex;flex-direction:column;
+  background:var(--mp-drawer-bg);
+  border-left:1px solid var(--mp-line-strong);
+  box-shadow:-36px 0 90px -24px rgba(0,0,0,.9);
+  transform:translateX(101%);
+  transition:transform .26s var(--ease);
+}
+.settings-drawer.open{transform:none}
+.settings-drawer-head{
+  flex:none;height:60px;display:flex;align-items:center;gap:10px;
+  padding:0 12px 0 20px;border-bottom:1px solid var(--mp-line);
+}
+.settings-drawer-title{margin:0;font-size:16px;font-weight:600;letter-spacing:.01em;color:var(--txt)}
+.settings-drawer-head .icon-btn{
+  margin-left:auto;flex:none;width:34px;height:34px;border-radius:50%;
+  color:var(--txt-2);background:transparent;border:0;
+}
+.settings-drawer-head .icon-btn:hover{background:var(--panel-2);color:var(--txt)}
+.settings-drawer-head .icon-btn .i{width:17px;height:17px}
+.settings-drawer-body{
+  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:rgba(120,132,150,.32) transparent;
+}
+.settings-drawer-body::-webkit-scrollbar{width:6px}
+.settings-drawer-body::-webkit-scrollbar-thumb{background:rgba(120,132,150,.3);border-radius:99px}
+/* 抽屉里的设置页：桌面密度（行高 54 / 主字 15 / 副字 12），卡片叠在抽屉底色上 */
+.settings-drawer .mp-settings{padding:16px 16px 22px;gap:18px;background:transparent}
+.settings-drawer .mp-row{min-height:54px;padding:9px 14px;gap:12px}
+.settings-drawer .mp-row:hover{background:rgba(255,255,255,.04)}
+.settings-drawer .mp-row:active{box-shadow:none}
+.settings-drawer .mp-row-txt b{font-size:15px}
+.settings-drawer .mp-row + .mp-row::before{left:56px}
+.settings-drawer .mp-subhead::before{left:14px}
+.settings-drawer .mp-subhead{padding:12px 14px 4px;font-size:11.5px;letter-spacing:.02em}
+.settings-drawer .mp-card > .mp-subhead:first-child{padding-top:10px}
+.settings-drawer .mp-row-ico{width:30px;height:30px;border-radius:8px}
+.settings-drawer .mp-row-arrow{color:var(--dim-2)}
+.settings-drawer .mp-switch{width:44px;height:26px;border-radius:13px}
+.settings-drawer .mp-switch::after{width:22px;height:22px}
+.settings-drawer .mp-switch.on::after{transform:translateX(18px)}
 
 /* ── 平板 / 桌面：内容收窄，分组改圆角 ── */
 @media (min-width:761px){
