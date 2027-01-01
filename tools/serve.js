@@ -636,12 +636,15 @@ const MEDIA_CSP_EXTRA = YT_CSP_EXTRA + ' ' + NETEASE_MEDIA_CSP;
 /* 喜马拉雅登录用极验 v4（gt4.js）：脚本/样式/验证弹层/接口都在 geetest.com 子域，
    不放行的话页面会报「无法加载安全验证」（只有导入凭据兜底可用）。 */
 const GEETEST_CSP = 'https://*.geetest.com https://geetest.com https://*.geevisit.com https://*.gsensebot.com';
+/* 登录页内联脚本要按 sha256 追加到 script-src 后面：前缀单独成常量，
+   CSP 构造与 cspForLogin 共用，避免两边写法漂移导致替换落空 */
+const SCRIPT_SRC_PREFIX = "script-src 'self' 'wasm-unsafe-eval' ";
 
 const CSP = [
   "default-src 'self'",
   /* wasm-unsafe-eval：客户端转码要编译 wma/ogg 的 WebAssembly 模块。
      只放开 wasm，不动 'unsafe-eval' 本身。 */
-  "script-src 'self' 'wasm-unsafe-eval' " + GEETEST_CSP,
+  SCRIPT_SRC_PREFIX + GEETEST_CSP,
   "style-src 'self' 'unsafe-inline' " + GEETEST_CSP,
   "img-src 'self' data: blob: https: http:",
   "media-src 'self' blob: data: http://127.0.0.1:* " + MEDIA_CSP_EXTRA,
@@ -809,24 +812,104 @@ function faviconUri() {
   return _favUri;
 }
 
-function loginPage(err, next) {
-  const style = 'body{background:#05070e;color:#e9eefb;font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif;display:grid;place-items:center;height:100vh;margin:0}' +
-    'form{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);padding:28px 26px;border-radius:16px;width:300px}' +
-    'h1{font-size:16px;margin:0 0 18px;font-weight:650}' +
-    'input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.35);color:#e9eefb;font-size:14px;outline:none}' +
-    'input:focus{border-color:#22d3ee}' +
-    'button{margin-top:14px;width:100%;padding:10px;border:0;border-radius:10px;background:linear-gradient(120deg,#22d3ee,#6366f1);color:#04070d;font-weight:700;cursor:pointer}' +
-    'p.err{color:#fca5a5;font-size:12px;margin:0 0 12px}' +
-    'input+input{margin-top:10px}';
-    return '<!doctype html><meta charset="utf-8"><link rel="icon" href="' + faviconUri() + '"><title>星海 FM</title><style>' + style + '</style>' +
-    '<form method="post" action="/__auth">' +
-      '<h1>星海 FM</h1>' +
-      (err ? '<p class="err">' + escHtml(err) + '</p>' : '') +
-      '<input type="hidden" name="next" value="' + escHtml(safeNext(next)) + '">' +
-      '<input type="text" name="user" placeholder="用户名" autofocus autocomplete="username">' +
-      '<input type="password" name="pw" placeholder="密码" autocomplete="current-password">' +
-      '<button type="submit">进入媒体库</button>' +
-    '</form>';
+/* 登录页：不引用任何静态资源（鉴权前返回），样式与脚本全部内联。
+   移动端优先：视口自适应、16px 输入框避免 iOS 聚焦放大、safe-area 留白。
+   记住密码只写本机 localStorage（简单编码，不是加密）；退出登录（?out=1）与取消勾选都会清掉。 */
+const LOGIN_SCRIPT = [
+  '(function(){',
+  'var KEY="fm_login_rm",K="xhfm2026";',
+  'if(/[?&]out=1(?:&|$)/.test(location.search)){try{localStorage.removeItem(KEY)}catch(e){}try{history.replaceState(null,"",location.pathname)}catch(e){}return}',
+  'var u=document.getElementById("u"),p=document.getElementById("p"),rm=document.getElementById("rm"),f=document.getElementById("f"),go=document.getElementById("go"),eye=document.getElementById("eye"),eyeOn=document.getElementById("eyeOn"),eyeOff=document.getElementById("eyeOff");',
+  'function enc(s){try{var b=new TextEncoder().encode(s),o="",i;for(i=0;i<b.length;i++)o+=String.fromCharCode(b[i]^K.charCodeAt(i%K.length));return btoa(o)}catch(e){return ""}}',
+  'function dec(t){try{var r=atob(t),b=new Uint8Array(r.length),i;for(i=0;i<r.length;i++)b[i]=r.charCodeAt(i)^K.charCodeAt(i%K.length);return new TextDecoder().decode(b)}catch(e){return ""}}',
+  'function fill(){try{var raw=localStorage.getItem(KEY);if(!raw)return;var o=JSON.parse(raw)||{};if(!u.value&&o.u)u.value=o.u;if(!p.value&&o.p)p.value=dec(o.p);if(o.u||o.p)rm.checked=true}catch(e){}}',
+  'function scheduleFill(){setTimeout(fill,0)}',
+  'if(document.readyState==="complete")scheduleFill();else window.addEventListener("load",scheduleFill);',
+  'window.addEventListener("pageshow",scheduleFill);',
+  'rm.addEventListener("click",function(){if(!rm.checked){try{localStorage.removeItem(KEY)}catch(e){}}});',
+  'f.addEventListener("submit",function(){try{if(rm.checked)localStorage.setItem(KEY,JSON.stringify({u:u.value.trim(),p:enc(p.value)}));else localStorage.removeItem(KEY)}catch(e){}go.disabled=true;go.textContent="登录中…"});',
+  'eye.addEventListener("click",function(){var show=p.type==="password";p.type=show?"text":"password";eye.setAttribute("aria-label",show?"隐藏密码":"显示密码");eye.setAttribute("aria-pressed",show?"true":"false");eyeOn.hidden=show;eyeOff.hidden=!show});',
+  '})();'
+].join('');
+/* 登录页内联脚本保持常量：CSP 的 script-src 只放行它的 sha256 哈希，不开 'unsafe-inline' */
+const LOGIN_SCRIPT_HASH = crypto.createHash('sha256').update(LOGIN_SCRIPT).digest('base64');
+function cspForLogin() {
+  const csp = cspFor();
+  if (csp.indexOf(SCRIPT_SRC_PREFIX) < 0) throw new Error('CSP 的 script-src 结构与预期不一致，无法放行登录页脚本');
+  return csp.replace(SCRIPT_SRC_PREFIX, SCRIPT_SRC_PREFIX + "'sha256-" + LOGIN_SCRIPT_HASH + "' ");
+}
+function sendLogin(res, code, err, next, username) {
+  return send(res, code, loginPage(err, next, username), {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': cspForLogin()
+  });
+}
+function loginPage(err, next, username) {
+  const style = [
+    '*{box-sizing:border-box}',
+    '[hidden]{display:none!important}',
+    'body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px 20px;background:#060810;background-image:radial-gradient(720px 420px at 12% -8%,rgba(99,102,241,.30),transparent 62%),radial-gradient(620px 420px at 100% 108%,rgba(34,211,238,.16),transparent 60%);color:#e9eefb;font:15px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}',
+    '.card{width:100%;max-width:380px;padding:34px 30px 28px;border-radius:24px;background:rgba(15,19,34,.72);border:1px solid rgba(255,255,255,.08);box-shadow:0 24px 60px rgba(0,0,0,.45);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}',
+    '.brand{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:26px}',
+    '.logo{width:60px;height:60px;border-radius:16px;box-shadow:0 8px 24px rgba(99,102,241,.35)}',
+    'h1{margin:14px 0 4px;font-size:22px;font-weight:700;letter-spacing:.04em}',
+    '.sub{margin:0;font-size:13px;color:#8b93a8}',
+    '.field{position:relative}',
+    '.field+.field{margin-top:12px}',
+    '.field>svg{position:absolute;left:15px;top:50%;width:18px;height:18px;transform:translateY(-50%);color:#7d879e;pointer-events:none}',
+    '.field input{width:100%;height:50px;padding:0 46px 0 44px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#eef2ff;font-family:inherit;font-size:16px;outline:none;transition:border-color .18s,background .18s,box-shadow .18s}',
+    '.field input::placeholder{color:#6f7890}',
+    '.field input:focus{border-color:#22d3ee;background:rgba(34,211,238,.06);box-shadow:0 0 0 3px rgba(34,211,238,.16)}',
+    '.field input:-webkit-autofill{-webkit-text-fill-color:#eef2ff;-webkit-box-shadow:0 0 0 1000px #12172a inset}',
+    '.eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:42px;height:42px;display:grid;place-items:center;padding:0;border:0;border-radius:10px;background:none;color:#7d879e;cursor:pointer}',
+    '.eye:active{background:rgba(255,255,255,.06)}',
+    '.eye svg{width:19px;height:19px}',
+    '.rm-row{display:flex;align-items:center;justify-content:space-between;margin:6px 2px 0;min-height:44px}',
+    '.rm{display:inline-flex;align-items:center;font-size:13px;color:#a7b0c4;cursor:pointer;user-select:none;-webkit-user-select:none}',
+    '.rm input{width:17px;height:17px;margin:0 8px 0 0;accent-color:#22d3ee;cursor:pointer}',
+    '.rm-hint{font-size:11.5px;color:#5c657b}',
+    '.err{margin:0 0 14px;padding:10px 12px;border-radius:12px;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.28);color:#fca5a5;font-size:13px;line-height:1.5}',
+    '.go{width:100%;height:50px;margin-top:16px;border:0;border-radius:14px;background:linear-gradient(120deg,#22d3ee,#6366f1);color:#04070d;font-family:inherit;font-size:16px;font-weight:700;letter-spacing:.08em;cursor:pointer;box-shadow:0 10px 24px rgba(34,211,238,.22),0 4px 12px rgba(99,102,241,.25);transition:transform .12s,opacity .18s}',
+    '.go:active{transform:scale(.985)}',
+    '.go:disabled{opacity:.65;cursor:default;transform:none}',
+    '.foot{margin:20px 0 0;text-align:center;font-size:11.5px;letter-spacing:.18em;color:#5c657b}',
+    '@media (max-width:420px){.card{padding:0 2px;background:none;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}.brand{margin-bottom:30px}.logo{width:68px;height:68px;border-radius:18px}h1{font-size:24px}}',
+    '@supports(padding:max(0px)){body{padding:max(24px,env(safe-area-inset-top)) 20px max(24px,env(safe-area-inset-bottom))}}'
+  ].join('');
+  const ico = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  const fav = faviconUri();
+  const favImg = fav !== 'data:,' ? '<img class="logo" src="' + fav + '" alt="">' : '';
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">' +
+    '<meta name="theme-color" content="#060810">' +
+    '<link rel="icon" href="' + fav + '"><title>登录 · 星海 FM</title>' +
+    '<style>' + style + '</style></head><body>' +
+    '<main class="card">' +
+      '<div class="brand">' +
+        favImg +
+        '<h1>星海 FM</h1><p class="sub">登录后进入你的媒体库</p>' +
+      '</div>' +
+      '<form method="post" action="/__auth" id="f">' +
+        '<input type="hidden" name="next" value="' + escHtml(safeNext(next)) + '">' +
+        (err ? '<div class="err" role="alert">' + escHtml(err) + '</div>' : '') +
+        '<div class="field">' +
+          '<svg ' + ico + '><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>' +
+          '<input id="u" type="text" name="user" placeholder="用户名" value="' + escHtml(username || '') + '" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next" aria-label="用户名" required autofocus>' +
+        '</div>' +
+        '<div class="field">' +
+          '<svg ' + ico + '><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>' +
+          '<input id="p" type="password" name="pw" placeholder="密码" autocomplete="current-password" enterkeyhint="go" aria-label="密码" required>' +
+          '<button type="button" class="eye" id="eye" aria-label="显示密码" aria-pressed="false">' +
+            '<svg id="eyeOn" ' + ico + '><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>' +
+            '<svg id="eyeOff" ' + ico + ' hidden><path d="M3 3l18 18"/><path d="M10.6 6.1A10 10 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.1 3.9M6.4 7.3A17 17 0 0 0 2.5 12s3.5 6 9.5 6c1.5 0 2.9-.4 4.1-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="rm-row"><label class="rm"><input type="checkbox" id="rm">记住密码</label><span class="rm-hint">仅保存在本机</span></div>' +
+        '<button class="go" type="submit" id="go">登录</button>' +
+      '</form>' +
+      '<p class="foot">星海 FM · 本地有声书</p>' +
+    '</main>' +
+    '<script>' + LOGIN_SCRIPT + '</script></body></html>';
 }
 
 /* ── 扫描结果缓存 ──
@@ -1532,16 +1615,16 @@ async function handleRequest(req, res) {
       const username = form.get('user') || '';
       const pw = form.get('pw') || '';
       const next = safeNext(form.get('next'));
-      if (!writeAllowed(ip, 3, 'login')) return send(res, 429, loginPage('尝试过多，请稍后再试', next), { 'content-type': 'text/html; charset=utf-8' });
+      if (!writeAllowed(ip, 3, 'login')) return sendLogin(res, 429, '尝试过多，请稍后再试', next, username);
       const key = failKey(username);
       const lock = lockedFor(key);
-      if (lock) return send(res, 429, loginPage('尝试过多，请 ' + lock + ' 秒后再试', next), { 'content-type': 'text/html; charset=utf-8' });
+      if (lock) return sendLogin(res, 429, '尝试过多，请 ' + lock + ' 秒后再试', next, username);
       const user = DB.findUser(db, username);
       if (!(await loginPasswordOk(user, pw))) {
         noteFail(key);
-        return send(res, 401, loginPage('用户名或密码不正确', next), { 'content-type': 'text/html; charset=utf-8' });
+        return sendLogin(res, 401, '用户名或密码不正确', next, username);
       }
-      if (user.disabled) return send(res, 403, loginPage('账号已被禁用', next), { 'content-type': 'text/html; charset=utf-8' });
+      if (user.disabled) return sendLogin(res, 403, '账号已被禁用', next, username);
       fails.delete(key);
       upgradeHash(user, pw);
       DB.touchLogin(db, user.id);
@@ -1552,11 +1635,11 @@ async function handleRequest(req, res) {
       });
       return res.end();
     }
-    return send(res, 200, loginPage('', u.searchParams.get('next')), { 'content-type': 'text/html; charset=utf-8' });
+    return sendLogin(res, 200, '', u.searchParams.get('next'), '');
   }
   /* 退出登录：清 cookie 后回登录页；--no-auth 时没有登录页，直接回首页 */
   if (p === '/__auth/logout') {
-    res.writeHead(302, { 'set-cookie': [SESSION_COOKIE + '=; Path=/; Max-Age=0', 'fm_uid=; Path=/; Max-Age=0'], 'location': NO_AUTH ? '/' : '/__auth' });
+    res.writeHead(302, { 'set-cookie': [SESSION_COOKIE + '=; Path=/; Max-Age=0', 'fm_uid=; Path=/; Max-Age=0'], 'location': NO_AUTH ? '/' : '/__auth?out=1' });
     return res.end();
   }
 
