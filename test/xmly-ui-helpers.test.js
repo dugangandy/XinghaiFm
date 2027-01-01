@@ -1010,7 +1010,7 @@ test('updatesFiltered / updItemHtml / updatesListHtml：搜索过滤、封面 56
   U.S.me.histQ = '';
   const list = U.updatesListHtml();
   assert.ok(list.indexOf('xa-upday">今天<') >= 0 && list.indexOf('xa-upday">') >= 0);
-  assert.ok(/xa-upday">\d+月\d+日</.test(list), '更早的条目按日期分组');
+  assert.ok(/xa-upday">(?:\d{4}年)?\d+月\d+日</.test(list), '更早的条目按日期分组');
   U.S.me.updates = []; U.S.me.loaded = true; U.S.me.loading = false; U.S.me.updatesLoading = false;
   U.S.me.updatesErr = '';
   assert.ok(U.updatesListHtml().indexOf('暂时没有更新') >= 0);
