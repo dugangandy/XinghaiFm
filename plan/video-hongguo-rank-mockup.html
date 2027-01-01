@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星海 FM · 红果「榜单」页重构效果图（MyDouyin 风格）</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════
+   星海 FM · 红果「榜单」(rank) 页重构效果图（单文件、无外链）
+   参考 MyDouyin 安卓端截图与源码（commit d5ca70f7）：
+   · ui/phone/PhoneBrowseScreen.kt（Hongguo rank 标签页）
+     · 分区：feed hero/shelves 为空 + 首屏 10 条 ≤ 10 → 不出 Top 10 横滑、不出继续观看
+       仅「完整榜单」Grid（标题 rank → 完整榜单；非 rank/track → 全部剧场）
+     · 筛选条 FilterChipBar：折叠=「筛选」+ 第一组（内容）；展开=「收起」+ 两组各一行
+       （内容：全部/系列剧/漫剧/真人剧/AI剧；榜单：推荐榜/热播榜/臻果榜/预约榜/新剧榜/热搜榜…）
+     · 视图切换 HongguoViewToggle：海报视图 / 列表视图（PhoneChip 32dp ×2）
+     · 滚到底自动翻页 LoadMoreNearEnd（末行「正在加载更多…」）+ 首屏不足 6 条自动再取一页
+   · ui/phone/PhoneMediaCards.kt：
+     · DramaPosterCard：3:4、3 列、圆角 14、列距 10、行距 14；右上热力/评分角标；
+       右下「全N集」；标题固定 2 行高；meta「TOP n · 全N集」；顶 3 名可强调
+     · HongguoCompactRow（列表视图）：行卡（圆角 14 + 卡片底）；60×80 封面；
+       2 行标题；热度 + 评分；集数角标；chevron 右箭头
+     · HongguoViewToggle / FilterChipBar 见上
+   · ui/designsystem/MyDouyinTokens.kt：BlackHoleDark / PorcelainLight
+   数据面（已实测 sidecar v0.3.45，feed hongguo rank）：
+   · items[].badge = 「TOP n」、score = 「N万推荐」、subtitle = 「全N集」、
+     extra.rating 可选（缺则只显示热力角标）、extra.contentTypeLabel 可能缺省
+   · filters[0].key = content（5 项）、filters[1].key = board（9 项）
+   · 首屏 10 条 + nextCursor + hasMore=true；续页带 cursor + 同一份 filter
+   · 选筛选 = 重新取 feed（filter 传 JSON：{"content":"all","board":"ranklist_hot_sc"}），
+     清空列表回到顶部并重置 cursor；游标不前进 / hasMore=false 即停
+   · 海报/列表偏好沿用 FM.store 的 vd.hgList（跨红果频道共用，内存缓存即时生效）
+   画板：无参数 = 总览；?shot= 逐屏导出 PNG：
+     rank-poster-dark | rank-filter-dark | rank-list-dark
+     rank-poster-light | rank-list-light
+     desktop-rank-poster-dark | desktop-rank-list-light
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 1. 主题令牌（对齐 MyDouyinTokens.kt） ── */
+.th-d{
+  --canvas:#000000; --surface:#15161C; --surface-2:#1F2028; --popover:#1B1C23;
+  --well:#181920;
+  --text:rgba(255,255,255,.94); --text-2:rgba(255,255,255,.68); --text-3:rgba(255,255,255,.56);
+  --hair:rgba(255,255,255,.10); --hair-2:rgba(255,255,255,.20);
+  --gold:#FBBF24; --danger:#FF453A;
+  --chip:rgba(255,255,255,.09); --chip-line:transparent;
+  --dock:rgba(34,36,44,.80); --dock-line:rgba(255,255,255,.17); --dock-hi:rgba(255,255,255,.13); --dock-spec:rgba(255,255,255,.22);
+  --bili:#FB7299; --hongguo:#FF4D3D; --live-accent:#10B981;
+  --shadow-dock:0 10px 26px rgba(0,0,0,.55);
+  --card-shadow:none;
+}
+.th-l{
+  --canvas:#F5F7FB; --surface:#FFFFFF; --surface-2:#EDF1F7; --popover:#FFFFFF;
+  --well:#E4E7EE;
+  --text:rgba(17,20,30,.94); --text-2:rgba(17,20,30,.70); --text-3:rgba(17,20,30,.58);
+  --hair:rgba(15,23,42,.08); --hair-2:rgba(15,23,42,.16);
+  --gold:#D97706; --danger:#DC2626;
+  --chip:#FFFFFF; --chip-line:rgba(15,23,42,.10);
+  --dock:rgba(255,255,255,.92); --dock-line:rgba(15,23,42,.12); --dock-hi:rgba(15,23,42,.08); --dock-spec:rgba(255,255,255,.70);
+  --bili:#D64371; --hongguo:#E23D2D; --live-accent:#059669;
+  --shadow-dock:0 10px 24px rgba(15,23,42,.14);
+  --card-shadow:0 6px 16px rgba(15,23,42,.08);
+}
+
+/* ── 2. 画板与截图模式 ── */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;background:#E7E7EF;color:#17171F}
+b,em,i,span,h1,h2,h3,p{margin:0;padding:0;font-style:normal;font-weight:inherit}
+.tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.board{display:flex;flex-wrap:wrap;gap:44px;align-items:flex-start;padding:44px;width:max-content}
+.frame{position:relative;overflow:hidden;color:var(--text);background:var(--canvas)}
+.phone{width:390px;height:844px}
+.board .frame{border-radius:34px;box-shadow:0 30px 70px -30px rgba(20,20,50,.4)}
+.desktop{width:1440px;height:900px}
+.flabel{position:absolute;left:0;top:-30px;font-size:13px;font-weight:600;color:#55557A;letter-spacing:.02em;white-space:nowrap;z-index:20}
+body[data-shot] .flabel{display:none}
+body[data-shot]{background:#101014}
+body[data-shot] .board{display:block;width:auto;padding:0}
+body[data-shot] .frame{display:none;border-radius:0;box-shadow:none;margin:0 auto}
+body[data-shot="rank-poster-dark"] #fPosterD,
+body[data-shot="rank-filter-dark"] #fFilterD,
+body[data-shot="rank-list-dark"] #fListD,
+body[data-shot="rank-poster-light"] #fPosterL,
+body[data-shot="rank-list-light"] #fListL,
+body[data-shot="desktop-rank-poster-dark"] #fDeskPD,
+body[data-shot="desktop-rank-list-light"] #fDeskLL{display:block}
+body[data-shot="rank-poster-dark"],body[data-shot="rank-filter-dark"],body[data-shot="rank-list-dark"],
+body[data-shot="rank-poster-light"],body[data-shot="rank-list-light"]{width:390px;height:844px;overflow:hidden}
+body[data-shot="desktop-rank-poster-dark"],body[data-shot="desktop-rank-list-light"]{width:1440px;height:900px;overflow:hidden}
+body[data-shot="desktop-rank-poster-dark"]{background:#000000}
+body[data-shot="desktop-rank-list-light"]{background:#F5F7FB}
+
+/* ── 3. 图标 / 应用图标 ── */
+.ic{width:20px;height:20px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+.appic{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;font-size:20px;font-weight:800;letter-spacing:-.02em;flex:none;box-shadow:0 2px 6px rgba(0,0,0,.28)}
+.appic.sm{width:28px;height:28px;border-radius:9px;font-size:14px;box-shadow:none}
+.appic.hg{background:#F3F1E9;color:#E23D2D}
+
+/* ── 4. 封面占位（纯 CSS 渐变 + 大字符水印，无外链） ── */
+.cv{position:absolute;inset:0;display:block;overflow:hidden}
+.cv::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 65% at 18% 0%,rgba(255,255,255,.25),transparent 55%),linear-gradient(180deg,transparent 42%,rgba(0,0,0,.46) 100%)}
+.cv::after{content:"";position:absolute;right:-26%;top:-8%;width:82%;aspect-ratio:1;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.24),rgba(255,255,255,0) 72%)}
+.cv b{position:absolute;left:8px;bottom:6px;font-size:32px;line-height:1;font-weight:900;letter-spacing:-.04em;color:rgba(255,255,255,.94);text-shadow:0 3px 12px rgba(0,0,0,.45)}
+.a1{background:linear-gradient(155deg,#10151d 0%,#26303c 46%,#7c2d2a 100%)}
+.a2{background:linear-gradient(150deg,#2a160f 0%,#a94d2a 52%,#f0b35e 100%)}
+.a3{background:linear-gradient(150deg,#060f20 0%,#1c3a8a 52%,#5ea0f2 100%)}
+.a4{background:linear-gradient(150deg,#f2e6d2 0%,#d9b789 46%,#a63b2d 100%)}
+.a5{background:linear-gradient(150deg,#0a241f 0%,#1f6f5c 52%,#a7e0c3 100%)}
+.a6{background:linear-gradient(150deg,#07131f 0%,#1b4965 55%,#a8dadc 100%)}
+.a7{background:linear-gradient(150deg,#0e1620 0%,#2b4759 55%,#8fb8ce 100%)}
+.a8{background:linear-gradient(150deg,#171c26 0%,#3a5068 55%,#93a9bd 100%)}
+.a9{background:linear-gradient(150deg,#1a1035 0%,#5b2e91 52%,#f0abfc 100%)}
+.a10{background:linear-gradient(150deg,#2b1a06 0%,#8a5a12 52%,#f5c66b 100%)}
+
+/* ── 5. 星海 FM 底部胶囊 tabbar（与既有 mockup 一致） ── */
+.dockzone{position:absolute;left:0;right:0;bottom:0;z-index:8}
+.dockzone::before{content:"";position:absolute;left:0;right:0;bottom:0;height:92px;
+  background:linear-gradient(180deg,rgba(0,0,0,0) 0%,var(--canvas) 94%);pointer-events:none}
+.th-l .dockzone::before{background:linear-gradient(180deg,rgba(245,247,251,0) 0%,var(--canvas) 94%)}
+.dock{position:relative;margin:0 14px 8px;height:62px;border-radius:31px;background:var(--dock);border:1px solid var(--dock-line);
+  box-shadow:var(--shadow-dock),inset 0 1px 0 var(--dock-spec);display:flex;align-items:stretch;padding:5px 6px;
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.dtab{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:26px}
+.dtab .ic{width:20px;height:20px;color:var(--text-2)}
+.dtab span{font-size:10.5px;line-height:12px;font-weight:500;color:var(--text-2)}
+.dtab.on .ic,.dtab.on span{color:var(--accent,var(--bili))}
+.dtab.on::before{content:"";position:absolute;inset:4px 6px;border-radius:22px;background:var(--dock-hi)}
+.dtab.on .ic,.dtab.on span{position:relative}
+
+/* ── 6. 红果频道固定顶栏 ── */
+.hhead{position:absolute;left:0;right:0;top:0;z-index:6;height:88px;padding:40px 14px 0 12px;
+  display:flex;align-items:center;gap:8px;background:var(--canvas)}
+.brandpill{display:flex;align-items:center;gap:5px;height:34px;padding:0 7px 0 4px;border-radius:17px;flex:none;
+  background:var(--surface-2);border:1px solid var(--hair)}
+.brandpill .ic{width:13px;height:13px;color:var(--text-2)}
+.ctabs{display:flex;align-items:center;justify-content:space-between;gap:2px;flex:1;min-width:0;overflow:hidden;padding:0 2px 0 6px}
+.ctab{position:relative;flex:none;padding:10px 4px;font-size:16px;line-height:20px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.ctab.on{color:var(--text);font-weight:700}
+.ctab.on::after{content:"";position:absolute;left:50%;transform:translateX(-50%);bottom:2px;width:20px;height:3px;border-radius:2px;background:var(--accent,var(--hongguo))}
+.th-d .ctab.on::after{background:var(--hongguo)}
+
+/* ── 7. 榜单页滚动区 ── */
+.hgscroll{position:absolute;left:0;right:0;top:88px;bottom:0;overflow:hidden;background:var(--canvas);padding-top:12px}
+
+/* 7.1 筛选条（FilterChipBar：折叠=筛选+内容组；展开=收起+内容组/榜单组 两行） */
+.filters{display:flex;flex-direction:column;gap:8px}
+.frow{display:flex;align-items:center;gap:5px;padding:0 14px;overflow:hidden;white-space:nowrap}
+.fchip{height:33px;padding:0 9px;border-radius:17px;display:inline-flex;align-items:center;gap:4px;flex:none;
+  background:var(--chip);border:1px solid var(--chip-line);color:var(--text);font-size:13px;font-weight:600;line-height:1;white-space:nowrap}
+.ftoggle .ic{width:13px;height:13px;stroke-width:2;color:currentColor}
+.fchip.on{background:var(--accent,var(--hongguo));border-color:transparent;color:#fff;font-weight:700}
+.th-l .fchip:not(.on){color:var(--text-2)}
+
+/* 7.2 完整榜单 + 海报/列表切换（HongguoViewToggle：32dp 胶囊 chip） */
+.sechead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:16px 16px 12px}
+.sechead h2{font-size:18px;line-height:24px;font-weight:700;color:var(--text);white-space:nowrap}
+.vtoggle{display:flex;align-items:center;gap:6px}
+.vchip{height:32px;padding:0 12px;border-radius:16px;display:inline-flex;align-items:center;gap:5px;
+  background:var(--surface);border:1px solid var(--hair);color:var(--text-2);font-size:12.5px;font-weight:500;white-space:nowrap}
+.vchip .ic{width:14px;height:14px}
+.vchip.on{border-color:transparent;background:var(--accent,var(--hongguo));color:#fff;font-weight:600}
+
+/* 7.3 海报视图（DramaPosterCard：3:4、3 列、圆角 14、右上热力/评分角标、右下全N集、2 行标题 + TOP meta） */
+.pgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px;padding:0 16px}
+.pcard{display:flex;flex-direction:column;min-width:0}
+.pcover{position:relative;display:block;width:100%;aspect-ratio:3/4;border-radius:14px;overflow:hidden;background:var(--surface-2);box-shadow:var(--card-shadow)}
+.pcover .cv b{font-size:34px}
+.metrics{position:absolute;right:6px;top:6px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:calc(100% - 12px)}
+.mtd{height:20px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(22,15,8,.78);color:#fff;font-size:10px;font-weight:700;line-height:1;white-space:nowrap;letter-spacing:0}
+.pbd{position:absolute;right:6px;bottom:6px;height:19px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(0,0,0,.72);color:#fff;font-size:10.5px;font-weight:600;line-height:1;white-space:nowrap}
+.pcard h3{margin-top:6px;font-size:14px;line-height:20px;font-weight:600;color:var(--text);min-height:40px;max-height:40px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.pcard .pmeta{margin-top:1px;font-size:12px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 7.4 列表视图（榜单行卡：TOP 名次 + 60×80 封面 + 2 行标题 + 推荐/评分 + chevron） */
+.plist{display:flex;flex-direction:column;gap:10px;padding:0 16px}
+.lcard{display:flex;align-items:center;gap:10px;padding:8px;border-radius:14px;background:var(--surface);border:1px solid var(--hair);box-shadow:var(--card-shadow)}
+.lrank{width:34px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:var(--text-3)}
+.lrank i{font-size:8.5px;line-height:10px;font-weight:700;letter-spacing:.06em}
+.lrank b{font-size:23px;line-height:24px;font-weight:800;letter-spacing:-.03em}
+.lrank.top1{color:#FF6B57}
+.lrank.top2{color:#FF9F43}
+.lrank.top3{color:#FBBF24}
+.th-l .lrank.top1{color:#E23D2D}
+.th-l .lrank.top2{color:#EA580C}
+.th-l .lrank.top3{color:#D97706}
+.lrank.top1 b,.lrank.top2 b,.lrank.top3 b{font-weight:900}
+.lcover{position:relative;width:60px;height:80px;border-radius:10px;overflow:hidden;flex:none}
+.lcover .cv b{font-size:25px;left:5px;bottom:4px}
+.lbd{position:absolute;right:4px;bottom:4px;height:17px;padding:0 5px;border-radius:5px;display:inline-flex;align-items:center;
+  background:rgba(0,0,0,.72);color:#fff;font-size:9.5px;font-weight:600;line-height:1;white-space:nowrap}
+.lmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.lmain h3{font-size:14px;line-height:19px;font-weight:600;color:var(--text);overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.lrow{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+.lheat{font-size:12px;line-height:16px;color:var(--text-2);white-space:nowrap}
+.lstar{font-size:12px;line-height:16px;font-weight:600;color:var(--gold);white-space:nowrap}
+.lchev{flex:none;color:var(--text-3);display:grid;place-items:center}
+.lchev .ic{width:16px;height:16px}
+
+/* 7.5 滚动到底自动加载（末行「正在加载更多…」） */
+.more-hint{display:flex;align-items:center;justify-content:center;gap:6px;padding:16px 0 6px;font-size:11.5px;color:var(--text-3)}
+.more-hint i{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.35;display:block}
+.more-hint i:nth-child(2){opacity:.6}
+.more-hint i:nth-child(3){opacity:.9}
+
+/* ── 8. 桌面端（沿用既有 mockup 的 216px 侧栏壳层） ── */
+.desk{position:absolute;inset:0;display:grid;grid-template-columns:216px 1fr;background:var(--canvas);color:var(--text)}
+.dside{border-right:1px solid var(--hair);background:var(--surface);padding:18px 12px;display:flex;flex-direction:column;gap:4px}
+.dlogo{display:flex;align-items:center;gap:9px;padding:4px 8px 16px}
+.dlogo .bp{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,#38BDF8 0%,#0EA5E9 100%);color:#fff}
+.dlogo .bp svg{width:17px;height:17px}
+.dlogo b{font-size:16px;font-weight:800;letter-spacing:-.02em}
+.dnav{display:flex;align-items:center;gap:10px;height:38px;padding:0 10px;border-radius:11px;font-size:14px;font-weight:500;color:var(--text-2)}
+.dnav .ic{width:17px;height:17px}
+.dnav.on{background:var(--surface-2);color:var(--text);font-weight:600}
+.dnav.on .ic{color:var(--accent,var(--hongguo))}
+.dgroup{margin:14px 8px 4px;font-size:11px;font-weight:600;color:var(--text-3);letter-spacing:.03em}
+.dsrc{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:10px;font-size:13.5px;color:var(--text-2)}
+.dsrc .dot{width:6px;height:6px;border-radius:50%;background:var(--text-3)}
+.dsrc.on{background:color-mix(in srgb,var(--accent,var(--hongguo)) 12%,transparent);color:var(--text);font-weight:600}
+.dsrc.on .dot{background:var(--accent,var(--hongguo))}
+.dmain{display:flex;flex-direction:column;min-width:0;min-height:0}
+.dtop{height:56px;flex:none;display:flex;align-items:center;gap:14px;padding:0 24px;border-bottom:1px solid var(--hair);background:var(--surface)}
+.dsearch{width:360px;height:34px;border-radius:17px;background:var(--surface-2);display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--text-3);font-size:13px}
+.dsearch .ic{width:15px;height:15px}
+.dtop .sp{flex:1}
+.duser{width:30px;height:30px;border-radius:50%;background:var(--surface-2);display:grid;place-items:center;color:var(--text-2)}
+.dsub{height:54px;flex:none;display:flex;align-items:center;gap:14px;padding:0 28px;border-bottom:1px solid var(--hair);background:var(--canvas)}
+.dsub .ctabs{flex:none;justify-content:flex-start;gap:6px;padding:0;overflow:visible}
+.dsub .ctab{padding:10px 8px;font-size:15px}
+.dsub .ctab.on::after{width:18px}
+.dsub .vsource{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-3)}
+.dscroll{flex:1;min-height:0;overflow:hidden;padding:18px 28px 0}
+.dscroll .frow{padding:0}
+.dscroll .filters{gap:8px}
+.dsechead{display:flex;align-items:center;justify-content:space-between;margin:16px 0 12px}
+.dsechead h2{font-size:18px;line-height:24px;font-weight:700}
+.dpgrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px 14px}
+.dplist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
+.dscroll .pcard h3{font-size:13.5px;min-height:38px;max-height:38px;line-height:19px}
+.dscroll .more-hint{padding:14px 0 0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 13a8 8 0 0 1 16 0M4 13v4a2 2 0 0 0 2 2h1v-6H4zm16 0v4a2 2 0 0 1-2 2h-1v-6h3z"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.7 7.7a6 6 0 0 0 0 8.6M16.3 7.7a6 6 0 0 1 0 8.6M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2.6"/><circle cx="17" cy="16" r="2.6"/><path d="M9.6 18V6.5L21 4v10"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2.5"/><path d="M16 10l5-3v10l-5-3z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c.6-3.5 3-5.5 6-5.5s5.4 2 6 5.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16 14.6c2.6.3 4.4 2 5 5.4"/></symbol>
+</svg>
+<div class="board">
+  <div class="frame phone th-d" id="fPosterD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 榜单 · 海报视图（深色）：筛选折叠(内容组) + 完整榜单 3 列 + 右上热力/评分角标 + 右下全N集 + TOP meta</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+    </header>
+    <div class="hgscroll">
+      <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+      <div class="sechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+      <div class="pgrid"><div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>衣</b></span><span class="metrics"><em class="mtd tnum">995万推荐</em></span><em class="pbd tnum">全76集</em></span>
+  <h3>一身旧衣，三份真心</h3>
+  <div class="pmeta tnum">TOP 1 · 全76集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a3"><b>婚</b></span><span class="metrics"><em class="mtd tnum">987万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全84集</em></span>
+  <h3>闪婚老公动了心</h3>
+  <div class="pmeta tnum">TOP 2 · 全84集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a4"><b>省</b></span><span class="metrics"><em class="mtd tnum">975万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全80集</em></span>
+  <h3>后妈养出来的省状元</h3>
+  <div class="pmeta tnum">TOP 3 · 全80集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>再</b></span><span class="metrics"><em class="mtd tnum">966万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全69集</em></span>
+  <h3>再婚关系</h3>
+  <div class="pmeta tnum">TOP 4 · 全69集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a5"><b>画</b></span><span class="metrics"><em class="mtd tnum">959万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全18集</em></span>
+  <h3>画江湖之不良人 第一季</h3>
+  <div class="pmeta tnum">TOP 5 · 全18集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a6"><b>君</b></span><span class="metrics"><em class="mtd tnum">949万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全79集</em></span>
+  <h3>与君朝朝赴明月</h3>
+  <div class="pmeta tnum">TOP 6 · 全79集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a9"><b>诡</b></span><span class="metrics"><em class="mtd tnum">940万推荐</em></span><em class="pbd tnum">全58集</em></span>
+  <h3>诡异降临：BOSS都是我熟人</h3>
+  <div class="pmeta tnum">TOP 7 · 全58集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a1"><b>仙</b></span><span class="metrics"><em class="mtd tnum">935万推荐</em><em class="mtd tnum">★ 9.3 分</em></span><em class="pbd tnum">全195集</em></span>
+  <h3>谁让这个文盲修仙的第九季</h3>
+  <div class="pmeta tnum">TOP 8 · 全195集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a10"><b>N</b></span><span class="metrics"><em class="mtd tnum">927万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全72集</em></span>
+  <h3>NOVA：新星</h3>
+  <div class="pmeta tnum">TOP 9 · 全72集</div>
+</div></div>
+    </div>
+    <div class="dockzone">
+  <div class="dock" style="--accent:var(--bili)">
+    <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span><span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span><span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span><span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span><span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span><span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+  </div>
+</div>
+  </div>
+
+  <div class="frame phone th-d" id="fFilterD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 榜单 · 筛选展开（深色）：收起 + 内容组（全部/系列剧/漫剧/真人剧/AI剧）+ 榜单组（推荐榜/热播榜/臻果榜/预约榜/新剧榜/热搜榜…横滑）</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+    </header>
+    <div class="hgscroll">
+      <div class="filters">
+  <div class="frow"><span class="fchip ftoggle on">收起<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  <div class="frow"><span class="fchip on">推荐榜</span><span class="fchip">热播榜</span><span class="fchip">臻果榜</span><span class="fchip">预约榜</span><span class="fchip">新剧榜</span><span class="fchip">热搜榜</span><span class="fchip">追更榜</span><span class="fchip">必看榜</span><span class="fchip">收藏榜</span></div>
+</div>
+      <div class="sechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+      <div class="pgrid"><div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>衣</b></span><span class="metrics"><em class="mtd tnum">995万推荐</em></span><em class="pbd tnum">全76集</em></span>
+  <h3>一身旧衣，三份真心</h3>
+  <div class="pmeta tnum">TOP 1 · 全76集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a3"><b>婚</b></span><span class="metrics"><em class="mtd tnum">987万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全84集</em></span>
+  <h3>闪婚老公动了心</h3>
+  <div class="pmeta tnum">TOP 2 · 全84集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a4"><b>省</b></span><span class="metrics"><em class="mtd tnum">975万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全80集</em></span>
+  <h3>后妈养出来的省状元</h3>
+  <div class="pmeta tnum">TOP 3 · 全80集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>再</b></span><span class="metrics"><em class="mtd tnum">966万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全69集</em></span>
+  <h3>再婚关系</h3>
+  <div class="pmeta tnum">TOP 4 · 全69集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a5"><b>画</b></span><span class="metrics"><em class="mtd tnum">959万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全18集</em></span>
+  <h3>画江湖之不良人 第一季</h3>
+  <div class="pmeta tnum">TOP 5 · 全18集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a6"><b>君</b></span><span class="metrics"><em class="mtd tnum">949万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全79集</em></span>
+  <h3>与君朝朝赴明月</h3>
+  <div class="pmeta tnum">TOP 6 · 全79集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a9"><b>诡</b></span><span class="metrics"><em class="mtd tnum">940万推荐</em></span><em class="pbd tnum">全58集</em></span>
+  <h3>诡异降临：BOSS都是我熟人</h3>
+  <div class="pmeta tnum">TOP 7 · 全58集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a1"><b>仙</b></span><span class="metrics"><em class="mtd tnum">935万推荐</em><em class="mtd tnum">★ 9.3 分</em></span><em class="pbd tnum">全195集</em></span>
+  <h3>谁让这个文盲修仙的第九季</h3>
+  <div class="pmeta tnum">TOP 8 · 全195集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a10"><b>N</b></span><span class="metrics"><em class="mtd tnum">927万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全72集</em></span>
+  <h3>NOVA：新星</h3>
+  <div class="pmeta tnum">TOP 9 · 全72集</div>
+</div></div>
+    </div>
+    <div class="dockzone">
+  <div class="dock" style="--accent:var(--bili)">
+    <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span><span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span><span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span><span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span><span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span><span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+  </div>
+</div>
+  </div>
+
+  <div class="frame phone th-d" id="fListD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 榜单 · 列表视图（深色）：TOP 名次 + 60×80 封面 + 2 行标题 + 推荐/评分 + 全N集角标；底部滚动加载更多</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+    </header>
+    <div class="hgscroll">
+      <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+      <div class="sechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+      <div class="plist"><div class="lcard">
+  <span class="lrank top1 tnum"><i>TOP</i><b>1</b></span>
+  <span class="lcover"><span class="cv a2"><b>衣</b></span><em class="lbd tnum">全76集</em></span>
+  <div class="lmain">
+    <h3>一身旧衣，三份真心</h3>
+    <div class="lrow"><span class="lheat tnum">995万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top2 tnum"><i>TOP</i><b>2</b></span>
+  <span class="lcover"><span class="cv a3"><b>婚</b></span><em class="lbd tnum">全84集</em></span>
+  <div class="lmain">
+    <h3>闪婚老公动了心</h3>
+    <div class="lrow"><span class="lheat tnum">987万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top3 tnum"><i>TOP</i><b>3</b></span>
+  <span class="lcover"><span class="cv a4"><b>省</b></span><em class="lbd tnum">全80集</em></span>
+  <div class="lmain">
+    <h3>后妈养出来的省状元</h3>
+    <div class="lrow"><span class="lheat tnum">975万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>4</b></span>
+  <span class="lcover"><span class="cv a2"><b>再</b></span><em class="lbd tnum">全69集</em></span>
+  <div class="lmain">
+    <h3>再婚关系</h3>
+    <div class="lrow"><span class="lheat tnum">966万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>5</b></span>
+  <span class="lcover"><span class="cv a5"><b>画</b></span><em class="lbd tnum">全18集</em></span>
+  <div class="lmain">
+    <h3>画江湖之不良人 第一季</h3>
+    <div class="lrow"><span class="lheat tnum">959万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>6</b></span>
+  <span class="lcover"><span class="cv a6"><b>君</b></span><em class="lbd tnum">全79集</em></span>
+  <div class="lmain">
+    <h3>与君朝朝赴明月</h3>
+    <div class="lrow"><span class="lheat tnum">949万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>7</b></span>
+  <span class="lcover"><span class="cv a9"><b>诡</b></span><em class="lbd tnum">全58集</em></span>
+  <div class="lmain">
+    <h3>诡异降临：BOSS都是我熟人</h3>
+    <div class="lrow"><span class="lheat tnum">940万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>8</b></span>
+  <span class="lcover"><span class="cv a1"><b>仙</b></span><em class="lbd tnum">全195集</em></span>
+  <div class="lmain">
+    <h3>谁让这个文盲修仙的第九季</h3>
+    <div class="lrow"><span class="lheat tnum">935万推荐</span><span class="lstar tnum">★ 9.3 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div></div><div class="more-hint"><i></i><i></i><i></i>正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+  <div class="dock" style="--accent:var(--bili)">
+    <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span><span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span><span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span><span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span><span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span><span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+  </div>
+</div>
+  </div>
+
+  <div class="frame phone th-l" id="fPosterL" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 榜单 · 海报视图（浅色 PorcelainLight）：视图与筛选偏好跨红果频道共用</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+    </header>
+    <div class="hgscroll">
+      <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+      <div class="sechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+      <div class="pgrid"><div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>衣</b></span><span class="metrics"><em class="mtd tnum">995万推荐</em></span><em class="pbd tnum">全76集</em></span>
+  <h3>一身旧衣，三份真心</h3>
+  <div class="pmeta tnum">TOP 1 · 全76集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a3"><b>婚</b></span><span class="metrics"><em class="mtd tnum">987万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全84集</em></span>
+  <h3>闪婚老公动了心</h3>
+  <div class="pmeta tnum">TOP 2 · 全84集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a4"><b>省</b></span><span class="metrics"><em class="mtd tnum">975万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全80集</em></span>
+  <h3>后妈养出来的省状元</h3>
+  <div class="pmeta tnum">TOP 3 · 全80集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>再</b></span><span class="metrics"><em class="mtd tnum">966万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全69集</em></span>
+  <h3>再婚关系</h3>
+  <div class="pmeta tnum">TOP 4 · 全69集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a5"><b>画</b></span><span class="metrics"><em class="mtd tnum">959万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全18集</em></span>
+  <h3>画江湖之不良人 第一季</h3>
+  <div class="pmeta tnum">TOP 5 · 全18集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a6"><b>君</b></span><span class="metrics"><em class="mtd tnum">949万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全79集</em></span>
+  <h3>与君朝朝赴明月</h3>
+  <div class="pmeta tnum">TOP 6 · 全79集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a9"><b>诡</b></span><span class="metrics"><em class="mtd tnum">940万推荐</em></span><em class="pbd tnum">全58集</em></span>
+  <h3>诡异降临：BOSS都是我熟人</h3>
+  <div class="pmeta tnum">TOP 7 · 全58集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a1"><b>仙</b></span><span class="metrics"><em class="mtd tnum">935万推荐</em><em class="mtd tnum">★ 9.3 分</em></span><em class="pbd tnum">全195集</em></span>
+  <h3>谁让这个文盲修仙的第九季</h3>
+  <div class="pmeta tnum">TOP 8 · 全195集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a10"><b>N</b></span><span class="metrics"><em class="mtd tnum">927万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全72集</em></span>
+  <h3>NOVA：新星</h3>
+  <div class="pmeta tnum">TOP 9 · 全72集</div>
+</div></div>
+    </div>
+    <div class="dockzone">
+  <div class="dock" style="--accent:var(--bili)">
+    <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span><span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span><span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span><span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span><span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span><span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+  </div>
+</div>
+  </div>
+
+  <div class="frame phone th-l" id="fListL" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 榜单 · 列表视图（浅色）：卡片底 + 10 色封面色块仍为封面原样，角标保持深底白字</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+    </header>
+    <div class="hgscroll">
+      <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+      <div class="sechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+      <div class="plist"><div class="lcard">
+  <span class="lrank top1 tnum"><i>TOP</i><b>1</b></span>
+  <span class="lcover"><span class="cv a2"><b>衣</b></span><em class="lbd tnum">全76集</em></span>
+  <div class="lmain">
+    <h3>一身旧衣，三份真心</h3>
+    <div class="lrow"><span class="lheat tnum">995万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top2 tnum"><i>TOP</i><b>2</b></span>
+  <span class="lcover"><span class="cv a3"><b>婚</b></span><em class="lbd tnum">全84集</em></span>
+  <div class="lmain">
+    <h3>闪婚老公动了心</h3>
+    <div class="lrow"><span class="lheat tnum">987万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top3 tnum"><i>TOP</i><b>3</b></span>
+  <span class="lcover"><span class="cv a4"><b>省</b></span><em class="lbd tnum">全80集</em></span>
+  <div class="lmain">
+    <h3>后妈养出来的省状元</h3>
+    <div class="lrow"><span class="lheat tnum">975万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>4</b></span>
+  <span class="lcover"><span class="cv a2"><b>再</b></span><em class="lbd tnum">全69集</em></span>
+  <div class="lmain">
+    <h3>再婚关系</h3>
+    <div class="lrow"><span class="lheat tnum">966万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>5</b></span>
+  <span class="lcover"><span class="cv a5"><b>画</b></span><em class="lbd tnum">全18集</em></span>
+  <div class="lmain">
+    <h3>画江湖之不良人 第一季</h3>
+    <div class="lrow"><span class="lheat tnum">959万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>6</b></span>
+  <span class="lcover"><span class="cv a6"><b>君</b></span><em class="lbd tnum">全79集</em></span>
+  <div class="lmain">
+    <h3>与君朝朝赴明月</h3>
+    <div class="lrow"><span class="lheat tnum">949万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>7</b></span>
+  <span class="lcover"><span class="cv a9"><b>诡</b></span><em class="lbd tnum">全58集</em></span>
+  <div class="lmain">
+    <h3>诡异降临：BOSS都是我熟人</h3>
+    <div class="lrow"><span class="lheat tnum">940万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>8</b></span>
+  <span class="lcover"><span class="cv a1"><b>仙</b></span><em class="lbd tnum">全195集</em></span>
+  <div class="lmain">
+    <h3>谁让这个文盲修仙的第九季</h3>
+    <div class="lrow"><span class="lheat tnum">935万推荐</span><span class="lstar tnum">★ 9.3 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div></div><div class="more-hint"><i></i><i></i><i></i>正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+  <div class="dock" style="--accent:var(--bili)">
+    <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span><span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span><span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span><span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span><span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span><span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+  </div>
+</div>
+  </div>
+
+  <div class="frame desktop th-d" id="fDeskPD" style="--accent:var(--hongguo)">
+    <b class="flabel">桌面端 1440 · 榜单 海报视图（深色）：筛选条 + 6 列海报 + 底部加载更多</b>
+    <div class="desk">
+      <div class="dside">
+        <div class="dlogo"><span class="bp"><svg class="ic fill"><use href="#i-play"/></svg></span><b>星海 FM</b></div>
+        <span class="dnav"><svg class="ic"><use href="#i-home"/></svg>首页</span>
+        <span class="dnav"><svg class="ic"><use href="#i-head"/></svg>有声书</span>
+        <span class="dnav"><svg class="ic"><use href="#i-radio"/></svg>广播</span>
+        <span class="dnav"><svg class="ic"><use href="#i-music"/></svg>音乐</span>
+        <span class="dnav on"><svg class="ic fill"><use href="#i-video"/></svg>影视</span>
+        <span class="dnav"><svg class="ic"><use href="#i-users"/></svg>我的</span>
+        <b class="dgroup">在线平台</b>
+        <span class="dsrc"><span class="dot"></span>B 站</span>
+        <span class="dsrc on"><span class="dot"></span>红果短剧</span>
+        <span class="dsrc"><span class="dot"></span>聚合直播</span>
+        <b class="dgroup">网盘</b>
+        <span class="dsrc"><span class="dot"></span>本地电影库</span>
+      </div>
+      <div class="dmain">
+        <div class="dtop">
+          <div class="dsearch"><svg class="ic"><use href="#i-search"/></svg>搜索影片、UP 主、房间号</div>
+          <span class="sp"></span>
+          <span class="duser"><svg class="ic"><use href="#i-users"/></svg></span>
+        </div>
+        <div class="dsub">
+          <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+          <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+          <span class="vsource">红果短剧 · 榜单</span>
+        </div>
+        <div class="dscroll">
+          <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+          <div class="dsechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+          <div class="dpgrid"><div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>衣</b></span><span class="metrics"><em class="mtd tnum">995万推荐</em></span><em class="pbd tnum">全76集</em></span>
+  <h3>一身旧衣，三份真心</h3>
+  <div class="pmeta tnum">TOP 1 · 全76集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a3"><b>婚</b></span><span class="metrics"><em class="mtd tnum">987万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全84集</em></span>
+  <h3>闪婚老公动了心</h3>
+  <div class="pmeta tnum">TOP 2 · 全84集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a4"><b>省</b></span><span class="metrics"><em class="mtd tnum">975万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全80集</em></span>
+  <h3>后妈养出来的省状元</h3>
+  <div class="pmeta tnum">TOP 3 · 全80集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a2"><b>再</b></span><span class="metrics"><em class="mtd tnum">966万推荐</em><em class="mtd tnum">★ 9.0 分</em></span><em class="pbd tnum">全69集</em></span>
+  <h3>再婚关系</h3>
+  <div class="pmeta tnum">TOP 4 · 全69集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a5"><b>画</b></span><span class="metrics"><em class="mtd tnum">959万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全18集</em></span>
+  <h3>画江湖之不良人 第一季</h3>
+  <div class="pmeta tnum">TOP 5 · 全18集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a6"><b>君</b></span><span class="metrics"><em class="mtd tnum">949万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全79集</em></span>
+  <h3>与君朝朝赴明月</h3>
+  <div class="pmeta tnum">TOP 6 · 全79集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a9"><b>诡</b></span><span class="metrics"><em class="mtd tnum">940万推荐</em></span><em class="pbd tnum">全58集</em></span>
+  <h3>诡异降临：BOSS都是我熟人</h3>
+  <div class="pmeta tnum">TOP 7 · 全58集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a1"><b>仙</b></span><span class="metrics"><em class="mtd tnum">935万推荐</em><em class="mtd tnum">★ 9.3 分</em></span><em class="pbd tnum">全195集</em></span>
+  <h3>谁让这个文盲修仙的第九季</h3>
+  <div class="pmeta tnum">TOP 8 · 全195集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a10"><b>N</b></span><span class="metrics"><em class="mtd tnum">927万推荐</em><em class="mtd tnum">★ 9.4 分</em></span><em class="pbd tnum">全72集</em></span>
+  <h3>NOVA：新星</h3>
+  <div class="pmeta tnum">TOP 9 · 全72集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a7"><b>亮</b></span><span class="metrics"><em class="mtd tnum">918万推荐</em></span><em class="pbd tnum">全60集</em></span>
+  <h3>天亮了，我要向前走</h3>
+  <div class="pmeta tnum">TOP 10 · 全60集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a8"><b>梅</b></span><span class="metrics"><em class="mtd tnum">910万推荐</em></span><em class="pbd tnum">全74集</em></span>
+  <h3>嗅青梅</h3>
+  <div class="pmeta tnum">TOP 11 · 全74集</div>
+</div>
+<div class="pcard">
+  <span class="pcover"><span class="cv a5"><b>雨</b></span><span class="metrics"><em class="mtd tnum">902万推荐</em><em class="mtd tnum">★ 9.1 分</em></span><em class="pbd tnum">全71集</em></span>
+  <h3>风雨清北路</h3>
+  <div class="pmeta tnum">TOP 12 · 全71集</div>
+</div></div><div class="more-hint"><i></i><i></i><i></i>正在加载更多…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame desktop th-l" id="fDeskLL" style="--accent:var(--hongguo)">
+    <b class="flabel">桌面端 1440 · 榜单 列表视图（浅色）：两列行卡 + 底部加载更多</b>
+    <div class="desk">
+      <div class="dside">
+        <div class="dlogo"><span class="bp"><svg class="ic fill"><use href="#i-play"/></svg></span><b>星海 FM</b></div>
+        <span class="dnav"><svg class="ic"><use href="#i-home"/></svg>首页</span>
+        <span class="dnav"><svg class="ic"><use href="#i-head"/></svg>有声书</span>
+        <span class="dnav"><svg class="ic"><use href="#i-radio"/></svg>广播</span>
+        <span class="dnav"><svg class="ic"><use href="#i-music"/></svg>音乐</span>
+        <span class="dnav on"><svg class="ic fill"><use href="#i-video"/></svg>影视</span>
+        <span class="dnav"><svg class="ic"><use href="#i-users"/></svg>我的</span>
+        <b class="dgroup">在线平台</b>
+        <span class="dsrc"><span class="dot"></span>B 站</span>
+        <span class="dsrc on"><span class="dot"></span>红果短剧</span>
+        <span class="dsrc"><span class="dot"></span>聚合直播</span>
+        <b class="dgroup">网盘</b>
+        <span class="dsrc"><span class="dot"></span>本地电影库</span>
+      </div>
+      <div class="dmain">
+        <div class="dtop">
+          <div class="dsearch"><svg class="ic"><use href="#i-search"/></svg>搜索影片、UP 主、房间号</div>
+          <span class="sp"></span>
+          <span class="duser"><svg class="ic"><use href="#i-users"/></svg></span>
+        </div>
+        <div class="dsub">
+          <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+          <div class="ctabs"><b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab on">榜单</b></div>
+          <span class="vsource">红果短剧 · 榜单</span>
+        </div>
+        <div class="dscroll">
+          <div class="filters">
+  <div class="frow"><span class="fchip ftoggle">筛选<svg class="ic"><use href="#i-chev-d"/></svg></span><span class="fchip on">全部</span><span class="fchip">系列剧</span><span class="fchip">漫剧</span><span class="fchip">真人剧</span><span class="fchip">AI剧</span></div>
+  
+</div>
+          <div class="dsechead"><h2>完整榜单</h2><div class="vtoggle">
+  <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+  <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+</div></div>
+          <div class="dplist"><div class="lcard">
+  <span class="lrank top1 tnum"><i>TOP</i><b>1</b></span>
+  <span class="lcover"><span class="cv a2"><b>衣</b></span><em class="lbd tnum">全76集</em></span>
+  <div class="lmain">
+    <h3>一身旧衣，三份真心</h3>
+    <div class="lrow"><span class="lheat tnum">995万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top2 tnum"><i>TOP</i><b>2</b></span>
+  <span class="lcover"><span class="cv a3"><b>婚</b></span><em class="lbd tnum">全84集</em></span>
+  <div class="lmain">
+    <h3>闪婚老公动了心</h3>
+    <div class="lrow"><span class="lheat tnum">987万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank top3 tnum"><i>TOP</i><b>3</b></span>
+  <span class="lcover"><span class="cv a4"><b>省</b></span><em class="lbd tnum">全80集</em></span>
+  <div class="lmain">
+    <h3>后妈养出来的省状元</h3>
+    <div class="lrow"><span class="lheat tnum">975万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>4</b></span>
+  <span class="lcover"><span class="cv a2"><b>再</b></span><em class="lbd tnum">全69集</em></span>
+  <div class="lmain">
+    <h3>再婚关系</h3>
+    <div class="lrow"><span class="lheat tnum">966万推荐</span><span class="lstar tnum">★ 9.0 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>5</b></span>
+  <span class="lcover"><span class="cv a5"><b>画</b></span><em class="lbd tnum">全18集</em></span>
+  <div class="lmain">
+    <h3>画江湖之不良人 第一季</h3>
+    <div class="lrow"><span class="lheat tnum">959万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>6</b></span>
+  <span class="lcover"><span class="cv a6"><b>君</b></span><em class="lbd tnum">全79集</em></span>
+  <div class="lmain">
+    <h3>与君朝朝赴明月</h3>
+    <div class="lrow"><span class="lheat tnum">949万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>7</b></span>
+  <span class="lcover"><span class="cv a9"><b>诡</b></span><em class="lbd tnum">全58集</em></span>
+  <div class="lmain">
+    <h3>诡异降临：BOSS都是我熟人</h3>
+    <div class="lrow"><span class="lheat tnum">940万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>8</b></span>
+  <span class="lcover"><span class="cv a1"><b>仙</b></span><em class="lbd tnum">全195集</em></span>
+  <div class="lmain">
+    <h3>谁让这个文盲修仙的第九季</h3>
+    <div class="lrow"><span class="lheat tnum">935万推荐</span><span class="lstar tnum">★ 9.3 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>9</b></span>
+  <span class="lcover"><span class="cv a10"><b>N</b></span><em class="lbd tnum">全72集</em></span>
+  <div class="lmain">
+    <h3>NOVA：新星</h3>
+    <div class="lrow"><span class="lheat tnum">927万推荐</span><span class="lstar tnum">★ 9.4 分</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div>
+<div class="lcard">
+  <span class="lrank tnum"><i>TOP</i><b>10</b></span>
+  <span class="lcover"><span class="cv a7"><b>亮</b></span><em class="lbd tnum">全60集</em></span>
+  <div class="lmain">
+    <h3>天亮了，我要向前走</h3>
+    <div class="lrow"><span class="lheat tnum">918万推荐</span></div>
+  </div>
+  <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+</div></div><div class="more-hint"><i></i><i></i><i></i>正在加载更多…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+/* ?shot=<名> → body[data-shot]（与仓库其他 mockup 相同的导出开关） */
+(function(){
+  var shot = new URLSearchParams(location.search).get('shot');
+  var known = ['rank-poster-dark', 'rank-filter-dark', 'rank-list-dark',
+    'rank-poster-light', 'rank-list-light', 'desktop-rank-poster-dark', 'desktop-rank-list-light'];
+  if (shot && known.indexOf(shot) >= 0) document.body.dataset.shot = shot;
+})();
+</script>
+</body>
+</html>

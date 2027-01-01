@@ -519,3 +519,61 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 @media (min-width: 1100px) {
   .vd-rec-pgrid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+/* ── 红果「榜单」(rank) 页（效果图 plan/video-hongguo-rank-mockup.html）──
+ * 筛选（内容 / 榜单组，展开后每组一行）+ 完整榜单（海报/列表切换）+ 滚动续页。
+ * 海报 3 列 3:4（桌面走 .vd-rec-pgrid 6 列）；列表单列（桌面两列）。 */
+.vd-hgstage.vd-rank { padding-top: calc(var(--sat, 0px) + var(--vd-immhead-h, 54px) + 12px); }
+.vd-rank-filters { display: flex; flex-direction: column; gap: 8px; }
+.vd-rank-frow { display: flex; align-items: center; gap: 5px; padding: 0 16px; overflow-x: auto; overflow-y: hidden; white-space: nowrap;
+  scrollbar-width: none; -ms-overflow-style: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+.vd-rank-frow::-webkit-scrollbar { display: none; }
+.vd-rank-fchip { appearance: none; flex: none; height: 33px; padding: 0 9px; border-radius: 17px; display: inline-flex; align-items: center; gap: 4px;
+  background: var(--panel-3); border: 1px solid transparent; color: var(--txt); font: inherit; font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; }
+.vd-rank-fchip:hover { background: var(--panel-2); }
+.vd-rank-fchip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.vd-rank-fchip svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vd-rank-fchip.on { background: var(--vd-accent, #FF4D3D); border-color: transparent; color: #fff; font-weight: 700; }
+.fm-light .vd-rank-fchip:not(.on) { background: var(--panel); border-color: var(--line); color: var(--txt-2); }
+.fm-light .vd-rank-fchip.on { background: #E23D2D; color: #fff; }
+
+/* 海报：右上热力/评分叠角标 + 右下全N集 + 标题固定两行 + TOP meta */
+.vd-rank-pcard .vd-rec-ptitle { margin-top: 6px; font-size: 14px; line-height: 20px; height: 40px; font-weight: 600; }
+.vd-rank-pcard .vd-rec-pmeta { margin-top: 1px; font-variant-numeric: tabular-nums; }
+.vd-rank-metrics { position: absolute; right: 6px; top: 6px; max-width: calc(100% - 12px); display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
+.vd-rank-mtd { height: 20px; padding: 0 7px; border-radius: 6px; display: inline-flex; align-items: center;
+  background: rgba(22, 15, 8, .78); color: #fff; font-style: normal; font-size: 10px; font-weight: 700; line-height: 1; white-space: nowrap; }
+
+/* 列表：TOP 名次 + 60×80 封面（右下集数）+ 两行标题 + 热度/评分 + 箭头 */
+.vd-rank-plist { display: flex; flex-direction: column; gap: 10px; padding: 0 16px; }
+.vd-rank-lcard { appearance: none; width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px;
+  border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font: inherit; text-align: left; cursor: pointer; }
+.vd-rank-lcard:hover { border-color: var(--line-2); }
+.vd-rank-lcard:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.vd-rank-lrank { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--dim); }
+.vd-rank-lrank i { font-style: normal; font-size: 8.5px; line-height: 10px; font-weight: 700; letter-spacing: .06em; }
+.vd-rank-lrank b { font-size: 23px; line-height: 24px; font-weight: 800; letter-spacing: -.03em; }
+.vd-rank-lrank.top1 { color: #FF6B57; }
+.vd-rank-lrank.top2 { color: #FF9F43; }
+.vd-rank-lrank.top3 { color: #FBBF24; }
+.fm-light .vd-rank-lrank.top1 { color: #E23D2D; }
+.fm-light .vd-rank-lrank.top2 { color: #EA580C; }
+.fm-light .vd-rank-lrank.top3 { color: #D97706; }
+.vd-rank-lrank.top1 b, .vd-rank-lrank.top2 b, .vd-rank-lrank.top3 b { font-weight: 900; }
+.vd-rank-lcard .vd-rec-ltitle { font-size: 14px; line-height: 19px; font-weight: 600; }
+.vd-rank-lbd { position: absolute; right: 4px; bottom: 4px; height: 17px; padding: 0 5px; border-radius: 5px; display: inline-flex; align-items: center;
+  background: rgba(0, 0, 0, .72); color: #fff; font-style: normal; font-size: 9.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.vd-rank-lrow { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
+.vd-rank-lheat { font-size: 12px; line-height: 16px; color: var(--txt-2); white-space: nowrap; }
+.vd-rank-lstar { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--warn-ink, #FBBF24); white-space: nowrap; }
+
+.vd-rank-status { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 44px 16px; font-size: 13px; color: var(--txt-2); text-align: center; }
+.vd-rank-status em { font-style: normal; }
+.vd-rank-status .vd-hgspin { width: 22px; height: 22px; }
+.vd-rank .vd-rec-more { padding: 16px 0 6px; }
+
+@media (min-width: 760px) {
+  .vd-rank-frow { padding: 0; }
+  .vd-rank-plist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding: 0; }
+  .vd-rank-pcard .vd-rec-ptitle { font-size: 13.5px; line-height: 19px; height: 38px; }
+}

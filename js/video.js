@@ -73,7 +73,11 @@
     }
   }
   function channels(mode) { return call('channels', { mode: mode }); }
-  function feed(mode, channel, cursor) { return call('feed', { mode: mode, channel: channel || '', cursor: cursor || '' }); }
+  function feed(mode, channel, cursor, filter) {
+    const p = { mode: mode, channel: channel || '', cursor: cursor || '' };
+    if (filter) p.filter = typeof filter === 'string' ? filter : JSON.stringify(filter);
+    return call('feed', p);
+  }
   function detail(mode, id) { return call('detail', { mode: mode, id: id }); }
   async function play(req) {
     const s = await call('play', req || {});

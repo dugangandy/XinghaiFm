@@ -593,6 +593,294 @@
     if (rec.cursor && rec.items.length < 6) loadRecMore(hg, rec, token, seq);
   }
 
+  /* ── 红果「榜单」(rank) 频道：筛选（内容 + 榜单组）+ 完整榜单（海报/列表）+ 滚动到底自动续页 ──
+     效果图 plan/video-hongguo-rank-mockup.html（对照 MyDouyin FilterChipBar / HongguoViewToggle）。
+     sidecar feed 实测：filters = content(全部/系列剧/漫剧/真人剧/AI剧)
+     + board(推荐榜/热播榜/臻果榜/预约榜/新剧榜/热搜榜/追更榜/必看榜/收藏榜)，首屏 10 条 +
+     nextCursor/hasMore；条目 badge=TOP n、score=N万推荐、subtitle=全N集、extra.rating 可选。
+     选筛选 = 带完整 filter JSON 重取首屏（清游标与 seen、回顶部），翻页沿用同一份 filter；
+     游标不前进 / hasMore=false 即停。筛选展开态为页内临时状态，不落盘。 */
+  function rankNormFilters(raw) {
+    const out = [];
+    (raw || []).forEach(function (g) {
+      if (!g || !g.key || !Array.isArray(g.options)) return;
+      const opts = [];
+      g.options.forEach(function (o) {
+        if (!o || o.value == null) return;
+        opts.push({ value: String(o.value), label: String(o.label != null ? o.label : o.value) });
+      });
+      if (opts.length) out.push({ key: String(g.key), label: String(g.label || g.key), options: opts });
+    });
+    return out;
+  }
+  function rankDefaultSel(filters) {
+    const sel = {};
+    (filters || []).forEach(function (g) { sel[g.key] = g.options[0].value; });
+    return sel;
+  }
+  function rankFilterBody(rk) {
+    const out = {};
+    ((rk && rk.filters) || []).forEach(function (g) {
+      const v = rk.sel[g.key];
+      if (v != null && v !== '') out[g.key] = v;
+    });
+    return Object.keys(out).length ? JSON.stringify(out) : '';
+  }
+  function rankFilterActive(rk) {
+    let n = 0;
+    ((rk && rk.filters) || []).forEach(function (g) {
+      const def = g.options[0] ? g.options[0].value : '';
+      const cur = rk.sel[g.key] != null ? rk.sel[g.key] : def;
+      if (cur !== def) n++;
+    });
+    return n;
+  }
+  function rankFiltersHtml(rk) {
+    const groups = rk.filters || [];
+    if (!groups.length) return '';
+    const shown = rk.expanded ? groups : groups.slice(0, 1);
+    return shown.map(function (g, gi) {
+      let chips = '';
+      if (gi === 0 && groups.length > 1) {
+        const active = rankFilterActive(rk);
+        const label = rk.expanded ? '收起' : (active > 0 ? '筛选 · ' + active : '筛选');
+        chips += '<button type="button" class="vd-rank-fchip vd-rank-ftoggle' + (rk.expanded ? ' on' : '') +
+          '" data-vd-act="rankFilterToggle" aria-expanded="' + (rk.expanded ? 'true' : 'false') + '">' + esc(label) +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>';
+      }
+      g.options.forEach(function (o) {
+        const on = rk.sel[g.key] === o.value;
+        chips += '<button type="button" class="vd-rank-fchip' + (on ? ' on' : '') + '" data-vd-act="rankFilter" data-vd-group="' +
+          esc(g.key) + '" data-vd-val="' + esc(o.value) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o.label) + '</button>';
+      });
+      return '<div class="vd-rank-frow" role="group" aria-label="' + esc(g.label) + '">' + chips + '</div>';
+    }).join('');
+  }
+  function paintRankFilters(rk) {
+    const el = rk && rk.filterEl;
+    if (!el) return;
+    const scrolls = [];
+    const rows = el.querySelectorAll('.vd-rank-frow');
+    for (let i = 0; i < rows.length; i++) scrolls.push(rows[i].scrollLeft);
+    el.innerHTML = rankFiltersHtml(rk);
+    const next = el.querySelectorAll('.vd-rank-frow');
+    for (let i = 0; i < next.length; i++) {
+      if (scrolls[i]) next[i].scrollLeft = scrolls[i];
+    }
+  }
+  /* 筛选条重绘后把焦点还给新节点（键盘操作时不丢位置） */
+  function focusRankFchip(rk, act, group, val) {
+    const el = rk && rk.filterEl;
+    if (!el) return;
+    let target = null;
+    if (act === 'rankFilterToggle') target = el.querySelector('[data-vd-act="rankFilterToggle"]');
+    else {
+      const btns = el.querySelectorAll('[data-vd-act="rankFilter"]');
+      for (let i = 0; i < btns.length; i++) {
+        if (btns[i].getAttribute('data-vd-group') === group && btns[i].getAttribute('data-vd-val') === val) { target = btns[i]; break; }
+      }
+    }
+    if (!target) return;
+    try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) {} }
+  }
+  function rankScoreParts(it) {
+    const raw = String((it && it.score) || '').trim();
+    const e = (it && it.extra) || {};
+    let heat = '';
+    let rating = String(e.rating || '').trim();
+    if (raw) {
+      const n = Number(raw.replace(/分$/, ''));
+      if (isFinite(n) && n > 0 && n <= 10) { if (!rating) rating = raw.replace(/分$/, ''); }
+      else heat = raw;
+    }
+    return { heat: heat, rating: rating };
+  }
+  function hgRankNo(it, fallback) {
+    const m = /^TOP\s*(\d+)/i.exec(String((it && it.badge) || ''));
+    if (m) return Number(m[1]);
+    return Math.max(1, Number(fallback) || 1);
+  }
+  function rankPosterCardHtml(mode, it, no) {
+    const id = String((it && it.id) || '');
+    const title = hgTitleOf(it);
+    const cover = FM.video.imageUrl(it.cover);
+    const ep = hgEpText(it);
+    const sp = rankScoreParts(it);
+    const badges = (sp.heat ? '<em class="vd-rank-mtd tnum">' + esc(sp.heat) + '</em>' : '') +
+      (sp.rating ? '<em class="vd-rank-mtd tnum">★ ' + esc(sp.rating) + ' 分</em>' : '');
+    const meta = 'TOP ' + no + (ep ? ' · ' + ep : '');
+    return '<button type="button" class="vd-rec-pcard vd-rank-pcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+      '<span class="vd-rec-pcover">' +
+        (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
+        (badges ? '<span class="vd-rank-metrics">' + badges + '</span>' : '') +
+        (ep ? '<em class="vd-rec-pbd tnum">' + esc(ep) + '</em>' : '') +
+      '</span>' +
+      '<span class="vd-rec-ptitle">' + esc(title) + '</span>' +
+      '<span class="vd-rec-pmeta tnum">' + esc(meta) + '</span>' +
+    '</button>';
+  }
+  function rankRowCardHtml(mode, it, no) {
+    const id = String((it && it.id) || '');
+    const title = hgTitleOf(it);
+    const cover = FM.video.imageUrl(it.cover);
+    const ep = hgEpText(it);
+    const sp = rankScoreParts(it);
+    const metrics = (sp.heat ? '<span class="vd-rank-lheat tnum">' + esc(sp.heat) + '</span>' : '') +
+      (sp.rating ? '<span class="vd-rank-lstar tnum">★ ' + esc(sp.rating) + ' 分</span>' : '');
+    const rankCls = no <= 3 ? ' top' + no : '';
+    return '<button type="button" class="vd-rank-lcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+      '<span class="vd-rank-lrank' + rankCls + ' tnum"><i>TOP</i><b>' + no + '</b></span>' +
+      '<span class="vd-rec-lcover">' +
+        (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
+        (ep ? '<em class="vd-rank-lbd tnum">' + esc(ep) + '</em>' : '') +
+      '</span>' +
+      '<span class="vd-rec-lmain">' +
+        '<span class="vd-rec-ltitle">' + esc(title) + '</span>' +
+        (metrics ? '<span class="vd-rank-lrow">' + metrics + '</span>' : '') +
+      '</span>' +
+      '<span class="vd-rec-lchev">' + IC.chevR + '</span>' +
+    '</button>';
+  }
+  function rankCardsHtml(mode, items, listOn, base) {
+    if (!items.length) return '';
+    const start = Number(base) || 0;
+    return items.map(function (it, i) {
+      const no = hgRankNo(it, start + i + 1);
+      return listOn ? rankRowCardHtml(mode, it, no) : rankPosterCardHtml(mode, it, no);
+    }).join('');
+  }
+  function buildRankStage(hg, items, cursor, filters, fd) {
+    const listOn = hgViewListPref();
+    const norm = rankNormFilters(filters);
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec vd-rank';
+    const rk = {
+      stage: st, items: (items || []).slice(), seen: new Set(), cursor: '', loading: false, reloading: false,
+      listOn: listOn, filters: norm, sel: rankDefaultSel(norm), expanded: false, reqSeq: 0, emptyPages: 0,
+      filterEl: null, cardsEl: null, statusEl: null, moreEl: null
+    };
+    rk.items.forEach(function (x) { const id = String((x && x.id) || ''); if (id) rk.seen.add(id); });
+    rk.cursor = fd && fd.hasMore === false ? '' : (cursor || '');
+    st.innerHTML =
+      (norm.length ? '<div class="vd-rank-filters" data-vd-rank-filters>' + rankFiltersHtml(rk) + '</div>' : '') +
+      '<div class="vd-rec-sechead"><h2>完整榜单</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards ' + (listOn ? 'vd-rank-plist' : 'vd-rec-pgrid') + '" data-vd-rank-cards>' + rankCardsHtml(hg.mode, rk.items, listOn, 0) + '</div>' +
+      '<div class="vd-rank-status" data-vd-rank-status' + (rk.items.length ? ' hidden' : '') + '>' +
+        (rk.items.length ? '' : '<em>这个榜单暂时没有内容</em>') + '</div>' +
+      '<div class="vd-rec-more" data-vd-rank-more hidden>正在加载更多…</div>';
+    rk.filterEl = st.querySelector('[data-vd-rank-filters]');
+    rk.cardsEl = st.querySelector('[data-vd-rank-cards]');
+    rk.statusEl = st.querySelector('[data-vd-rank-status]');
+    rk.moreEl = st.querySelector('[data-vd-rank-more]');
+    return { st: st, rk: rk };
+  }
+  function loadRankMore(hg, rk, token, seq) {
+    if (!rk || rk.loading || rk.reloading || !rk.cursor) return;
+    const req = rk.reqSeq;
+    const cur = rk.cursor;
+    rk.loading = true;
+    if (rk.moreEl) rk.moreEl.hidden = false;
+    FM.video.feed(hg.mode, hg.channel, cur, rankFilterBody(rk)).then(function (fd) {
+      if (ST.hg !== hg || hg.rank !== rk || hg.seq !== seq || token !== ST.token || rk.reqSeq !== req) return;
+      rk.loading = false;
+      if (rk.moreEl) rk.moreEl.hidden = true;
+      const more = (fd && fd.items) || [];
+      const nextCursor = feedCursor(fd);
+      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
+      rk.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
+      if (!more.length) { rk.cursor = ''; return; }
+      const base = rk.items.length;
+      const fresh = [];
+      more.forEach(function (it) {
+        const id = String((it && it.id) || '');
+        if (!id || rk.seen.has(id)) return;
+        rk.seen.add(id);
+        fresh.push(it);
+      });
+      if (!fresh.length) {
+        /* 榜单实时变动时相邻页可能整页重叠：游标已前进就再取一页，最多连跳 2 页，避免停在重复页 */
+        rk.emptyPages = (rk.emptyPages || 0) + 1;
+        if (rk.cursor && rk.emptyPages < 3) loadRankMore(hg, rk, token, seq);
+        return;
+      }
+      rk.emptyPages = 0;
+      rk.items = rk.items.concat(fresh);
+      if (rk.cardsEl) rk.cardsEl.insertAdjacentHTML('beforeend', rankCardsHtml(hg.mode, fresh, rk.listOn, base));
+      rankFill(hg, rk, token, seq);
+    }).catch(function () {
+      if (ST.hg === hg && hg.rank === rk && hg.seq === seq && token === ST.token && rk.reqSeq === req) {
+        rk.loading = false;
+        if (rk.moreEl) rk.moreEl.hidden = true;
+      }
+    });
+  }
+  /* 首屏不足 6 条或内容撑不满一屏（桌面 6 列）时主动续页，否则 scroll 永远不会触发 */
+  function rankFill(hg, rk, token, seq) {
+    if (ST.hg !== hg || hg.rank !== rk || hg.seq !== seq || token !== ST.token) return;
+    if (rk.loading || rk.reloading || !rk.cursor) return;
+    if (rk.items.length < 6 || !rk.stage || rk.stage.scrollHeight <= rk.stage.clientHeight + 1) loadRankMore(hg, rk, token, seq);
+  }
+  function wireRank(hg, stage, rk, token, seq) {
+    hg.rank = rk;
+    stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg.rank !== rk || hg.seq !== seq || token !== ST.token) return;
+      if (rk.loading || rk.reloading || !rk.cursor) return;
+      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadRankMore(hg, rk, token, seq);
+    }, { passive: true });
+    rankFill(hg, rk, token, seq);
+  }
+  /* 选筛选 / 重试：保留 stage 与筛选条，只换榜单内容；reqSeq 作废旧筛选/旧翻页的在途回调 */
+  function reloadRank(hg, rk, token) {
+    if (!rk || !rk.stage || !rk.stage.isConnected) return;
+    const seq = hg.seq;
+    const req = ++rk.reqSeq;
+    rk.loading = true;
+    rk.reloading = true;
+    rk.cursor = '';
+    if (rk.moreEl) rk.moreEl.hidden = true;
+    if (rk.cardsEl) rk.cardsEl.innerHTML = '';
+    if (rk.statusEl) {
+      rk.statusEl.hidden = false;
+      rk.statusEl.innerHTML = '<span class="vd-hgspin" role="status" aria-label="加载中"></span><em>加载中…</em>';
+    }
+    rk.stage.scrollTop = 0;
+    FM.video.feed(hg.mode, hg.channel, '', rankFilterBody(rk)).then(function (fd) {
+      if (ST.hg !== hg || hg.rank !== rk || hg.seq !== seq || rk.reqSeq !== req || token !== ST.token) return;
+      rk.loading = false;
+      rk.reloading = false;
+      const items = (fd && fd.items) || [];
+      rk.items = items.slice();
+      rk.seen = new Set();
+      items.forEach(function (x) { const id = String((x && x.id) || ''); if (id) rk.seen.add(id); });
+      const nextCursor = feedCursor(fd);
+      rk.cursor = nextCursor && !(fd && fd.hasMore === false) ? nextCursor : '';
+      rk.emptyPages = 0;
+      if (rk.cardsEl) {
+        rk.cardsEl.className = 'vd-rec-cards ' + (rk.listOn ? 'vd-rank-plist' : 'vd-rec-pgrid');
+        rk.cardsEl.innerHTML = rankCardsHtml(hg.mode, rk.items, rk.listOn, 0);
+      }
+      if (rk.statusEl) {
+        if (rk.items.length) rk.statusEl.hidden = true;
+        else {
+          rk.statusEl.hidden = false;
+          rk.statusEl.innerHTML = '<em>这个榜单暂时没有内容</em>';
+        }
+      }
+      rk.stage.scrollTop = 0;
+      rankFill(hg, rk, token, seq);
+    }).catch(function (e) {
+      if (ST.hg !== hg || hg.rank !== rk || hg.seq !== seq || rk.reqSeq !== req || token !== ST.token) return;
+      rk.loading = false;
+      rk.reloading = false;
+      rk.cursor = '';
+      if (rk.statusEl) {
+        rk.statusEl.hidden = false;
+        rk.statusEl.innerHTML = '<em>加载失败：' + esc((e && e.message) || '频道流读取失败') + '</em>' +
+          '<button type="button" class="vd-btn" data-vd-act="rankRetry">重试</button>';
+      }
+    });
+  }
+
   /* ── 三个子页 ── */
   async function renderHome(box, token) {
     box.innerHTML = shell(msgBox('正在加载…', '读取可用来源'));
@@ -1027,8 +1315,9 @@
     const token = ST.token;
     const seq = ++hg.seq;
     hg.channel = channel;
-    /* 切频道/重试即作废旧推荐页的滚动翻页与历史回填回调 */
+    /* 切频道/重试即作废旧推荐页/榜单页的滚动翻页与历史回填回调 */
     hg.rec = null;
+    hg.rank = null;
     try {
       const known = hg.channels.find(function (c) { return c.id === channel; }) || {};
       paintHgTabs(hg, channel);
@@ -1056,6 +1345,7 @@
       const cursor = feedCursor(fd);
       const immMode = known.kind === 'short_feed' && items.length > 0;
       const recMode = !immMode && hg.mode === 'hongguo' && channel === 'discover' && items.length > 0;
+      const rankMode = !immMode && hg.mode === 'hongguo' && channel === 'rank';
       hg.root.classList.toggle('is-imm', immMode);
       retireStage(loading, 0);
       if (recMode) {
@@ -1064,6 +1354,12 @@
         stage.classList.add(hgStageClass(dir));
         hg.body.appendChild(stage);
         wireRecommend(hg, stage, sec, items, cursor, token, seq);
+      } else if (rankMode) {
+        const sec = buildRankStage(hg, items, cursor, (fd && fd.filters) || [], fd);
+        const stage = sec.st;
+        stage.classList.add(hgStageClass(dir));
+        hg.body.appendChild(stage);
+        wireRank(hg, stage, sec.rk, token, seq);
       } else {
         const stage = immMode ? buildImmersiveStage(hg, items) : buildGridStage(hg.mode, items);
         stage.classList.add(hgStageClass(dir));
@@ -1490,14 +1786,21 @@
       } else if (act === 'hgView') {
         const hg = ST.hg;
         const rec = hg && hg.rec;
-        if (!rec) return;
+        const box = rec || (hg && hg.rank);
+        if (!box) return;
+        const isRank = box === (hg && hg.rank);
         const listOn = el.getAttribute('data-vd-view') === 'list';
-        if (rec.listOn === listOn) return;
-        rec.listOn = listOn;
+        if (box.listOn === listOn) return;
+        box.listOn = listOn;
         hgSetViewList(listOn);
-        if (rec.cardsEl) {
-          rec.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
-          rec.cardsEl.innerHTML = recCardsHtml(hg.mode, rec.items, listOn);
+        if (box.cardsEl && !(isRank && box.reloading)) {
+          if (isRank) {
+            box.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rank-plist' : 'vd-rec-pgrid');
+            box.cardsEl.innerHTML = rankCardsHtml(hg.mode, box.items, listOn, 0);
+          } else {
+            box.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
+            box.cardsEl.innerHTML = recCardsHtml(hg.mode, box.items, listOn);
+          }
         }
         const tg = el.closest('.vd-rec-toggle');
         if (tg) {
@@ -1508,6 +1811,26 @@
             chips[i].setAttribute('aria-pressed', on ? 'true' : 'false');
           }
         }
+      } else if (act === 'rankFilterToggle') {
+        const hg = ST.hg, rk = hg && hg.rank;
+        if (!rk || !el.closest('.vd-rank')) return;
+        rk.expanded = !rk.expanded;
+        paintRankFilters(rk);
+        focusRankFchip(rk, 'rankFilterToggle');
+      } else if (act === 'rankFilter') {
+        const hg = ST.hg, rk = hg && hg.rank;
+        if (!rk || !el.closest('.vd-rank')) return;
+        const group = el.getAttribute('data-vd-group');
+        const val = el.getAttribute('data-vd-val');
+        if (!group || val == null || rk.sel[group] === val) return;
+        rk.sel[group] = val;
+        paintRankFilters(rk);
+        focusRankFchip(rk, 'rankFilter', group, val);
+        reloadRank(hg, rk, ST.token);
+      } else if (act === 'rankRetry') {
+        const hg = ST.hg, rk = hg && hg.rank;
+        if (!rk) return;
+        reloadRank(hg, rk, ST.token);
       } else if (act === 'hgFav') {
         const fav = String(el.getAttribute('data-vd-fav') || '');
         const cut = fav.indexOf(':');
