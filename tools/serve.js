@@ -45,13 +45,14 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const os = require('node:os');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const covers = require('../cover-fetch');
 /* 和桌面端主进程共用同一套转码逻辑：flv → mp4（ape/wv/wma 直接提示不支持） */
 const TC = require('../transcode');
 /* 登录页的转义与站内跳转校验：单独成模块，方便单测 */
-const { escHtml, safeNext, isStaticRel, cacheControlFor } = require('./safe');
+const { escHtml, safeNext, isStaticRel, cacheControlFor, wxVerifyName } = require('./safe');
 /* 目录自动监听：和桌面主进程共用同一份实现 */
 const { createWatcher } = require('../watch');
 /* Alist/OpenList 网盘对接：只做元数据与直链解析，不代理媒体字节 */
@@ -85,6 +86,9 @@ const COVER_DIR = '.fm-covers';
 const POSTER_EXT = new Set(['jpg', 'jpeg', 'png', 'webp']);
 /* 口令文件可重定向（测试/多实例用），默认项目根目录 */
 const AUTH_FILE = process.env.FM_AUTH_FILE ? path.resolve(process.env.FM_AUTH_FILE) : path.join(APP_ROOT, '.auth.json');
+/* 微信小程序「业务域名」校验文件目录：小程序后台下载的 MP_verify_xxx.txt 放这里，
+   由下面的根路径路由免登录暴露（测试可用 FM_WX_VERIFY_DIR 重定向） */
+const WX_VERIFY_DIR = process.env.FM_WX_VERIFY_DIR ? path.resolve(process.env.FM_WX_VERIFY_DIR) : path.join(APP_ROOT, 'wx-verify');
 const MEDIA_EXT = new Set([
   'm4a', 'm4b', 'mp3', 'aac', 'flac', 'wav', 'ogg', 'opus', 'wma', 'ape', 'wv',
   'mp4', 'm4v', 'mov', 'webm', 'ogv', 'flv'
@@ -1641,6 +1645,17 @@ async function handleRequest(req, res) {
   if (p === '/__auth/logout') {
     res.writeHead(302, { 'set-cookie': [SESSION_COOKIE + '=; Path=/; Max-Age=0', 'fm_uid=; Path=/; Max-Age=0'], 'location': NO_AUTH ? '/' : '/__auth?out=1' });
     return res.end();
+  }
+
+  /* 微信小程序「业务域名」校验文件：https://<域名>/<name>.txt 必须免登录拿得到（GET 200 纯文本），
+     放行在会话校验之前，文件来自 <root>/wx-verify/。只认单层字母数字文件名，不会读到别处 */
+  const wxName = wxVerifyName(p);
+  if (wxName) {
+    if (req.method !== 'GET') return send(res, 405, 'method not allowed');
+    let buf = null;
+    try { buf = await fsp.readFile(path.join(WX_VERIFY_DIR, wxName)); } catch (e) {}
+    if (!buf) return send(res, 404, 'not found');
+    return send(res, 200, buf, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' });
   }
 
   /* 会话来源：浏览器 cookie，或桌面端的 Authorization: Bearer；媒体/封面在没有会话时才用 ?t= 票据 */
@@ -3562,11 +3577,29 @@ server.listen(port, host, function () {
   if (watchTick.unref) watchTick.unref();
   const users = DB.listUsers(db);
   console.log('星海 FM · http://' + host + ':' + port + '/');
+  /* 监听全部网卡时，把局域网地址打出来：没有域名时小程序 / 手机浏览器要填的就是它 */
+  if (host === '0.0.0.0' || host === '::') {
+    try {
+      const lan = [];
+      const nets = os.networkInterfaces();
+      Object.keys(nets).forEach(function (name) {
+        (nets[name] || []).forEach(function (ni) {
+          if (ni && ni.family === 'IPv4' && !ni.internal) lan.push(ni.address);
+        });
+      });
+      lan.forEach(function (ip) { console.log('  局域网 · http://' + ip + ':' + port + '/'); });
+    } catch (e) {}
+  }
   console.log('数据库 · ' + dataFilePath() + '（用户 ' + users.length + ' 个' + (NO_AUTH ? '，--no-auth 免密' : '') + '）');
   users.forEach(function (u) {
     const libs = DB.listLibs(db, u.id);
     console.log('  ' + (u.role === 'admin' ? '*' : ' ') + ' ' + u.username + '  资源库 ' + libs.length + ' 个');
   });
+  /* 微信业务域名校验文件：放了就把可访问地址打出来，配小程序后台时直接抄 */
+  try {
+    fs.readdirSync(WX_VERIFY_DIR).filter(function (n) { return /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.txt$/i.test(n); })
+      .forEach(function (n) { console.log('微信业务域名校验 · /' + n + '（文件 ' + path.join(WX_VERIFY_DIR, n) + '）'); });
+  } catch (e) {}
   if (DEBUG_REQ) console.log('调试日志已开（FM_DEBUG=1）：/api/media、/api/progress 等逐个记一行');
   const ff = TC.findFfmpeg();
   if (ff) console.log('ffmpeg · ' + ff);

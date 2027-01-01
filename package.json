@@ -1,12 +1,15 @@
 {
   "name": "xinghai-fm",
   "productName": "星海FM",
-  "version": "1.0.55",
+  "version": "1.0.56",
   "description": "本地有声书播放器 · 分类管理、倍速播放",
   "main": "main.js",
   "author": "local",
   "license": "MIT",
-  "mydouyin": { "version": "0.3.45", "commit": "d5ca70f7f231e050e65ae8f9860cbfa009e99d1f" },
+  "mydouyin": {
+    "version": "0.3.45",
+    "commit": "d5ca70f7f231e050e65ae8f9860cbfa009e99d1f"
+  },
   "private": true,
   "scripts": {
     "start": "electron .",

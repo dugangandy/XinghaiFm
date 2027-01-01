@@ -40,4 +40,12 @@ function cacheControlFor(rel) {
     : 'no-cache';
 }
 
-module.exports = { escHtml, safeNext, isStaticRel, cacheControlFor };
+/* 微信小程序「业务域名」校验文件：域名根路径下的单层 /xxxx.txt，必须免登录可读，
+   否则小程序后台保存业务域名时校验失败。只认一层文件名，挡掉路径穿越与隐藏文件。 */
+function wxVerifyName(p) {
+  const m = /^\/([A-Za-z0-9_-][A-Za-z0-9_.-]*\.txt)$/.exec(String(p == null ? '' : p));
+  if (!m) return '';
+  return m[1].indexOf('..') >= 0 ? '' : m[1];
+}
+
+module.exports = { escHtml, safeNext, isStaticRel, cacheControlFor, wxVerifyName };

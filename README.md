@@ -175,6 +175,8 @@ fm/
 ├─ js/                 util · store · media · fs · covers · library · viz · player · ui · app
 ├─ cover-fetch.js      抓封面（扫描到新专辑时自动跑，也可命令行单跑）
 ├─ tools/              serve.js · tunnel.js · bump-version.js（fetch-covers.js 是兼容入口）
+├─ miniprogram/        微信小程序（web-view 套壳，打开电脑上的网页版，见 miniprogram/README.md）
+├─ wx-verify/          微信小程序「业务域名」校验文件（放这里，serve.js 免登录暴露）
 ├─ supervisor/         supervisord.conf + launch.js + ctl.sh + agent.sh + README.md（后台常驻跑 tunnel.js）
 ├─ main.js             Electron 主进程（选目录、扫描、读文件、自定义协议）
 ├─ preload.js          暴露给页面的原生能力
@@ -323,6 +325,21 @@ npm run dist:mac       # macOS：dmg + zip（arm64 / x64），需在 Mac 上跑
 - 界面为手机重排过（首页顶栏 = 品牌 + 搜索，设置统一收进「我的」页，分类做成单行横向 tab，原侧栏的继续收听 / 最近播放 / 我的收藏 / 下载管理改成首页快捷入口；另有底部五栏导航、底部播放条、全屏播放页、安全区、触控尺寸、特效降级），桌面端布局不受影响
 - **明文 http 只建议局域网或 SSH 隧道**，走公网请套 https 反代；`usesCleartextTraffic` 开着是为了局域网直连
 - 自己构建见 [`android/README.md`](android/README.md)
+
+## 微信小程序（可选，web-view 套壳）
+
+家人想在微信里直接听书时的最轻做法：小程序里只有一个 `<web-view>`，加载电脑上 `tools/serve.js` 的网页版。
+界面、播放器、扫描、转码全在电脑那端，**换 UI 不用重新发版**。
+
+- **前置门槛**：个人主体小程序不支持 `web-view` 与业务域名，需个体工商户 / 企业主体（个体户微信认证约 30 元/次）；
+  业务域名必须是 **已 ICP 备案的 https 域名**，不能用 IP，SSH 隧道那个 `http://IP:8889` 不行
+- **只需三步**：① 域名 + HTTPS 反代到 `127.0.0.1:8080`；② 小程序后台「业务域名」新增该域名，
+  把下载的 `MP_verify_xxx.txt` 放进 `wx-verify/` 并重启 serve.js；③ `miniprogram/project.config.json` 填 AppID，
+  开发者工具打开 `miniprogram/` 目录 → 上传 → 设为体验版 → 家人加进体验成员
+- **家人自用不需要提审**：未备案小程序也能用开发版 / 体验版，也不用选文娱类目；体验成员上限约 15 人
+- **已知限制**：`web-view` 里的 H5 音频切后台 / 锁屏会被暂停（要后台播放得走原生小程序方案）；
+  实时频谱等依赖完整浏览器能力的特效可能降级
+- 想让家人开箱即用：改 `miniprogram/utils/server.js` 的 `DEFAULT_SERVER` 预置地址；完整步骤见 [`miniprogram/README.md`](miniprogram/README.md)
 
 ## 配置参考
 
