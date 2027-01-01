@@ -368,7 +368,8 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 .vd-hg:not(.is-imm) .vd-ppill.ondark { border: 1px solid var(--line); background: var(--panel-3); color: var(--txt-2); }
 .vd-hg:not(.is-imm) .vd-immtab { padding: 8px 7px; font-size: 15.5px; color: var(--txt-2); text-shadow: none; }
 .vd-hg:not(.is-imm) .vd-immtab.on { color: var(--txt); }
-.vd-hg:not(.is-imm) .vd-immtab.on::after { background: currentColor; }
+.vd-hg:not(.is-imm) .vd-immtab.on::after { background: var(--vd-accent, #FF4D3D); }
+.fm-light .vd-hg:not(.is-imm) .vd-immtab.on::after { background: #E23D2D; }
 .vd-hg:not(.is-imm) .vd-hgload { color: var(--txt-2); }
 .vd-hg:not(.is-imm) .vd-hgspin { border-color: var(--line-2); border-top-color: var(--vd-accent, #FF4D3D); }
 
@@ -473,7 +474,7 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 .vd-rec-lcover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vd-rec-lcover .vd-rec-fall { font-size: 24px; }
 .vd-rec-lmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.vd-rec-ltitle { font-size: 13.5px; line-height: 19px; font-weight: 500; color: var(--txt); height: 38px; overflow: hidden;
+.vd-rec-ltitle { font-size: 13.5px; line-height: 19px; font-weight: 500; color: var(--txt); overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
 .vd-rec-lrow { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .vd-rec-kind { --k: #FF5A4E; flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: 999px;
@@ -489,6 +490,7 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 .vd-rec-lchev svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; padding: 0; }
 
 .vd-rec-more { padding: 14px 0 0; text-align: center; font-size: 11.5px; color: var(--dim); }
+.vd-rec-more::before { content: "•••"; margin-right: 7px; letter-spacing: 2px; opacity: .5; }
 .vd-rec-empty { padding: 24px 16px; text-align: center; font-size: 13px; color: var(--txt-2); }
 
 /* 桌面端：横幅 Hero + 多列海报 / 两列列表 */

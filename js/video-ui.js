@@ -41,6 +41,9 @@
   let hgListCache = null;
   let favCache = null;
   const HERO_LIMIT = 4;
+  /* 红果「真人剧 / 漫剧」频道（sidecar 频道 id）：无 Hero/继续观看，直接「全部剧场」海报/列表 + 滚动续页；
+     条目无 contentTypeLabel 时按频道兜底剧种，避免漫剧被误显示为真人剧 */
+  const HG_THEATERS = { live_action: '真人剧', comic: '漫剧' };
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
   const IC = {
     back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -346,14 +349,20 @@
     return on;
   }
   function hgTitleOf(it) { return String((it && (it.title || it.subtitle)) || ''); }
-  function hgIsComic(it) {
+  function hgContentType(it) {
     const e = (it && it.extra) || {};
-    return String(e.contentTypeLabel || '').indexOf('漫') >= 0 || String((it && it.badge) || '').indexOf('漫剧') >= 0;
+    return String(e.contentTypeLabel || '').trim();
   }
-  function hgKindOf(it) {
-    const e = (it && it.extra) || {};
-    const lab = String(e.contentTypeLabel || '').trim();
+  function hgIsComic(it, fallback) {
+    const lab = hgContentType(it);
+    if (lab) return lab.indexOf('漫') >= 0;
+    if (fallback) return String(fallback).indexOf('漫') >= 0;
+    return String((it && it.badge) || '').indexOf('漫剧') >= 0;
+  }
+  function hgKindOf(it, fallback) {
+    const lab = hgContentType(it);
     if (lab) return lab;
+    if (fallback) return fallback;
     return hgIsComic(it) ? '漫剧' : '真人剧';
   }
   function hgEpText(it) {
@@ -372,8 +381,7 @@
     return s;
   }
   function hgPmeta(it) {
-    const e = (it && it.extra) || {};
-    return [String(e.contentTypeLabel || '').trim(), String((it && it.subtitle) || '').trim()].filter(Boolean).join(' · ');
+    return [hgContentType(it), String((it && it.subtitle) || '').trim()].filter(Boolean).join(' · ');
   }
   function recHeroSlideHtml(mode, it, idx) {
     const id = String(it.id || '');
@@ -459,11 +467,11 @@
       (meta ? '<span class="vd-rec-pmeta">' + esc(meta) + '</span>' : '') +
     '</button>';
   }
-  function recRowCardHtml(mode, it) {
+  function recRowCardHtml(mode, it, kindFallback) {
     const id = String(it.id || '');
     const title = hgTitleOf(it);
     const cover = FM.video.imageUrl(it.cover);
-    const kind = hgKindOf(it);
+    const kind = hgKindOf(it, kindFallback);
     const ep = hgEpText(it);
     const metric = hgMetricText(it);
     const sub = String(it.subtitle || '');
@@ -472,7 +480,7 @@
       '<span class="vd-rec-lmain">' +
         '<span class="vd-rec-ltitle">' + esc(title) + '</span>' +
         '<span class="vd-rec-lrow">' +
-          '<em class="vd-rec-kind' + (hgIsComic(it) ? ' comic' : '') + '"><i></i>' + esc(kind) + '</em>' +
+          '<em class="vd-rec-kind' + (hgIsComic(it, kindFallback) ? ' comic' : '') + '"><i></i>' + esc(kind) + '</em>' +
           (ep ? '<span class="vd-rec-lep tnum">' + esc(ep) + '</span>' : '') +
           (metric ? '<span class="vd-rec-lscore tnum">' + esc(metric) + '</span>' : '') +
         '</span>' +
@@ -481,10 +489,10 @@
       '<span class="vd-rec-lchev">' + IC.chevR + '</span>' +
     '</button>';
   }
-  function recCardsHtml(mode, items, listOn) {
+  function recCardsHtml(mode, items, listOn, kindFallback) {
     if (!items.length) return '';
     const fn = listOn ? recRowCardHtml : recPosterCardHtml;
-    return items.map(function (it) { return fn(mode, it); }).join('');
+    return items.map(function (it) { return fn(mode, it, kindFallback); }).join('');
   }
   function recToggleHtml(listOn) {
     return '<div class="vd-rec-toggle" role="group" aria-label="视图切换">' +
@@ -536,37 +544,59 @@
       slot.innerHTML = recResumeHtml(card);
     }, function () {});
   }
-  function loadRecMore(hg, rec, token, seq) {
-    if (!rec || rec.loading || !rec.cursor) return;
-    rec.loading = true;
-    if (rec.moreEl) rec.moreEl.hidden = false;
-    const cur = rec.cursor;
+  /* 红果卡片流逝页续取（推荐 / 真人剧 / 漫剧共用）：状态挂在 hg[key] 上，
+     含 stage/cardsEl/moreEl/items/seen/cursor/loading/listOn；推荐另带 all（含 Hero）供收藏查找。 */
+  function hgLoadMore(hg, key, token, seq) {
+    const st = hg && hg[key];
+    if (!st || st.loading || !st.cursor) return;
+    st.loading = true;
+    if (st.moreEl) st.moreEl.hidden = false;
+    const cur = st.cursor;
     FM.video.feed(hg.mode, hg.channel, cur).then(function (fd) {
-      if (ST.hg !== hg || hg.rec !== rec || hg.seq !== seq || token !== ST.token) return;
-      rec.loading = false;
-      if (rec.moreEl) rec.moreEl.hidden = true;
+      if (ST.hg !== hg || hg[key] !== st || hg.seq !== seq || token !== ST.token) return;
+      st.loading = false;
+      if (st.moreEl) st.moreEl.hidden = true;
       const more = (fd && fd.items) || [];
       const nextCursor = feedCursor(fd);
-      /* 游标不前进就停，避免反复追加同一页 */
-      rec.cursor = nextCursor && nextCursor !== cur ? nextCursor : '';
-      if (!more.length) return;
+      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
+      st.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
+      if (!more.length) { st.cursor = ''; return; }
       const fresh = [];
       more.forEach(function (it) {
         const id = String((it && it.id) || '');
-        if (!id || rec.seen.has(id)) return;
-        rec.seen.add(id);
+        if (!id || st.seen.has(id)) return;
+        st.seen.add(id);
         fresh.push(it);
       });
       if (!fresh.length) return;
-      rec.items = rec.items.concat(fresh);
-      rec.all = rec.all.concat(fresh);
-      if (rec.cardsEl) rec.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(hg.mode, fresh, rec.listOn));
+      st.items = st.items.concat(fresh);
+      if (st.all) st.all = st.all.concat(fresh);
+      if (st.cardsEl) st.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(hg.mode, fresh, st.listOn, st.kind));
+      hgFillMore(hg, key, token, seq);
     }).catch(function () {
-      if (ST.hg === hg && hg.rec === rec) {
-        rec.loading = false;
-        if (rec.moreEl) rec.moreEl.hidden = true;
+      if (ST.hg === hg && hg[key] === st) {
+        st.loading = false;
+        if (st.moreEl) st.moreEl.hidden = true;
       }
     });
+  }
+  /* 内容撑不满一屏时 scroll 永远不触发，主动续页；首屏不足 6 条同 MyDouyin 规则 */
+  function hgFillMore(hg, key, token, seq) {
+    const st = hg && hg[key];
+    if (!st || ST.hg !== hg || hg[key] !== st || hg.seq !== seq || token !== ST.token) return;
+    if (st.loading || !st.cursor) return;
+    if (st.items.length < 6 || (st.stage && st.stage.scrollHeight <= st.stage.clientHeight + 1)) hgLoadMore(hg, key, token, seq);
+  }
+  /* 滚到接近底部（含手机触摸惯性）再取下一页；挂载后先检查首屏是否需要补页 */
+  function hgBindScroll(hg, key, token, seq) {
+    const st = hg && hg[key];
+    if (!st || !st.stage) return;
+    st.stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg[key] !== st || hg.seq !== seq || token !== ST.token) return;
+      if (st.loading || !st.cursor) return;
+      if (st.stage.scrollHeight - st.stage.scrollTop - st.stage.clientHeight < 320) hgLoadMore(hg, key, token, seq);
+    }, { passive: true });
+    hgFillMore(hg, key, token, seq);
   }
   function wireRecommend(hg, stage, sec, items, cursor, token, seq) {
     const rec = hg.rec = {
@@ -583,16 +613,39 @@
     };
     wireRecHero(stage, rec);
     loadRecHistory(hg, stage, rec, token, seq);
-    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
-    stage.addEventListener('scroll', function () {
-      if (ST.hg !== hg || hg.rec !== rec || hg.seq !== seq || token !== ST.token) return;
-      if (rec.loading || !rec.cursor) return;
-      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadRecMore(hg, rec, token, seq);
-    }, { passive: true });
-    /* 首屏移除 4 条 Hero 后「全部剧场」可能不足 6 张：主动补一页，避免首屏只剩 4 张卡 */
-    if (rec.cursor && rec.items.length < 6) loadRecMore(hg, rec, token, seq);
+    /* 首屏移除 4 条 Hero 后「全部剧场」可能不足 6 张，或 Hero+卡片撑不满一屏时自动补页 */
+    hgBindScroll(hg, 'rec', token, seq);
   }
 
+
+  /* ── 红果「真人剧 / 漫剧」频道：全部剧场（海报/列表切换）+ 滚动到底自动续页 ──
+     sidecar feed 实测：首屏 9 条、续页 6 条，nextCursor 翻页，hero/shelves 为空。
+     与推荐页共用 vd.hgList 偏好；列表剧种按频道兜底（真人剧珊瑚 / 漫剧靛蓝）。 */
+  function buildTheaterStage(hg, items, cursor, kindLabel) {
+    const listOn = hgViewListPref();
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec vd-theater';
+    st.innerHTML =
+      '<div class="vd-rec-sechead"><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid') + '" data-vd-rec-cards>' + recCardsHtml(hg.mode, items, listOn, kindLabel) + '</div>' +
+      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
+    return { st: st, items: items.slice(), cursor: cursor || '', listOn: listOn, kind: kindLabel || '' };
+  }
+  function wireTheater(hg, sec, items, cursor, token, seq) {
+    hg.theater = {
+      stage: sec.st,
+      items: items.slice(),
+      seen: new Set(items.map(function (x) { return String(x.id || ''); })),
+      cursor: cursor || '',
+      loading: false,
+      listOn: !!sec.listOn,
+      kind: sec.kind || '',
+      cardsEl: sec.st.querySelector('[data-vd-rec-cards]'),
+      moreEl: sec.st.querySelector('[data-vd-rec-more]')
+    };
+    /* 滚到底自动续页；首屏不足 6 条或桌面 6 列撑不满一屏时主动补页 */
+    hgBindScroll(hg, 'theater', token, seq);
+  }
   /* ── 红果「榜单」(rank) 频道：筛选（内容 + 榜单组）+ 完整榜单（海报/列表）+ 滚动到底自动续页 ──
      效果图 plan/video-hongguo-rank-mockup.html（对照 MyDouyin FilterChipBar / HongguoViewToggle）。
      sidecar feed 实测：filters = content(全部/系列剧/漫剧/真人剧/AI剧)
@@ -1315,9 +1368,10 @@
     const token = ST.token;
     const seq = ++hg.seq;
     hg.channel = channel;
-    /* 切频道/重试即作废旧推荐页/榜单页的滚动翻页与历史回填回调 */
+    /* 切频道/重试即作废旧推荐页/榜单页/剧场页的滚动翻页与历史回填回调 */
     hg.rec = null;
     hg.rank = null;
+    hg.theater = null;
     try {
       const known = hg.channels.find(function (c) { return c.id === channel; }) || {};
       paintHgTabs(hg, channel);
@@ -1346,6 +1400,8 @@
       const immMode = known.kind === 'short_feed' && items.length > 0;
       const recMode = !immMode && hg.mode === 'hongguo' && channel === 'discover' && items.length > 0;
       const rankMode = !immMode && hg.mode === 'hongguo' && channel === 'rank';
+      const theaterKind = hg.mode === 'hongguo' ? (HG_THEATERS[channel] || '') : '';
+      const theaterMode = !immMode && !recMode && !rankMode && !!theaterKind && items.length > 0;
       hg.root.classList.toggle('is-imm', immMode);
       retireStage(loading, 0);
       if (recMode) {
@@ -1360,6 +1416,12 @@
         stage.classList.add(hgStageClass(dir));
         hg.body.appendChild(stage);
         wireRank(hg, stage, sec.rk, token, seq);
+      } else if (theaterMode) {
+        const sec = buildTheaterStage(hg, items, cursor, theaterKind);
+        const stage = sec.st;
+        stage.classList.add(hgStageClass(dir));
+        hg.body.appendChild(stage);
+        wireTheater(hg, sec, items, cursor, token, seq);
       } else {
         const stage = immMode ? buildImmersiveStage(hg, items) : buildGridStage(hg.mode, items);
         stage.classList.add(hgStageClass(dir));
@@ -1786,7 +1848,7 @@
       } else if (act === 'hgView') {
         const hg = ST.hg;
         const rec = hg && hg.rec;
-        const box = rec || (hg && hg.rank);
+        const box = rec || (hg && hg.rank) || (hg && hg.theater);
         if (!box) return;
         const isRank = box === (hg && hg.rank);
         const listOn = el.getAttribute('data-vd-view') === 'list';
@@ -1799,7 +1861,7 @@
             box.cardsEl.innerHTML = rankCardsHtml(hg.mode, box.items, listOn, 0);
           } else {
             box.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
-            box.cardsEl.innerHTML = recCardsHtml(hg.mode, box.items, listOn);
+            box.cardsEl.innerHTML = recCardsHtml(hg.mode, box.items, listOn, box.kind);
           }
         }
         const tg = el.closest('.vd-rec-toggle');
