@@ -1665,8 +1665,10 @@
   const POSTER_EXT = { jpg: 1, jpeg: 1, png: 1, webp: 1 };
   const POSTER_RANK = { poster: 1, folder: 2, cover: 3, movie: 4, thumb: 5 };
   const VIDEO_LIKE = /^(mp4|m4v|mov|webm|ogv|flv|mkv|avi|ts|m2ts|wmv|rmvb)$/i;
+  /* 与 cover-fetch.js 的 pickPosters 同口径：返回目录海报 + 视频同名海报（键是视频相对路径） */
   function pickPosters(imgs, media) {
     const stemsByDir = new Map();
+    const videosByDir = new Map();
     (media || []).forEach(function (m) {
       const rel = String((m && m.rel) || '');
       const cut = rel.lastIndexOf('/');
@@ -1680,8 +1682,14 @@
       let set = stemsByDir.get(dir);
       if (!set) { set = new Set(); stemsByDir.set(dir, set); }
       set.add(stem);
+      let vmap = videosByDir.get(dir);
+      if (!vmap) { vmap = new Map(); videosByDir.set(dir, vmap); }
+      let arr = vmap.get(stem);
+      if (!arr) { arr = []; vmap.set(stem, arr); }
+      arr.push(rel);
     });
     const best = new Map();
+    const trackBest = new Map();
     (imgs || []).forEach(function (it) {
       const rel = String((it && it.rel) || '');
       const cut = rel.lastIndexOf('/');
@@ -1693,6 +1701,13 @@
       const ext = (dot < 0 ? '' : name.slice(dot + 1)).toLowerCase();
       if (!POSTER_EXT[ext]) return;
       const base = (dot > 0 ? name.slice(0, dot) : name).trim().toLowerCase();
+      const sameVideos = videosByDir.get(dir) && videosByDir.get(dir).get(base);
+      if (sameVideos) {
+        sameVideos.forEach(function (vrel) {
+          const curT = trackBest.get(vrel);
+          if (!curT || rel < curT) trackBest.set(vrel, rel);
+        });
+      }
       let rank = POSTER_RANK[base] || 0;
       if (!rank && stemsByDir.get(dir).has(base)) rank = 6;
       if (!rank) return;
@@ -1701,6 +1716,7 @@
     });
     const out = {};
     best.forEach(function (v, d) { out[d] = v.rel; });
+    trackBest.forEach(function (rel, vrel) { out[vrel] = rel; });
     return out;
   }
 

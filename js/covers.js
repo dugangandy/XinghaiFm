@@ -274,8 +274,11 @@
     try {
       const snap = (FM.lib && typeof FM.lib.view === 'function') ? FM.lib.view(id) : null;
       const albumsS = (snap && typeof snap.albums === 'function') ? snap.albums() : [];
+      const tracksS = (snap && typeof snap.tracks === 'function') ? snap.tracks() : [];
       const rels = [];
       albumsS.forEach(function (a) { if (a && a.localPoster && rels.indexOf(a.localPoster) < 0) rels.push(a.localPoster); });
+      /* 散装影片库每部影片同名的本地海报（library.js 挂在 track.poster 上） */
+      tracksS.forEach(function (t) { if (t && t.poster && rels.indexOf(t.poster) < 0) rels.push(t.poster); });
       for (const rel of rels) {
         const key = id + '\n' + rel;
         if (localUrls.has(key)) { if (localUrls.get(key)) localCount++; continue; }
@@ -320,6 +323,12 @@
     const st = ext.get(id);
     if (!st) return null;
     return pick(st.urlOf, st.index, st.cache, album) || localUrlOf(album, id);
+  }
+
+  /* 影片同名的本地海报（散装影片卡片用）：rel 来自 scan.posters / track.poster */
+  function localPosterUrl(rel, libId) {
+    if (!rel) return null;
+    return localUrlOf({ localPoster: String(rel) }, libId);
   }
 
   function apply() {
@@ -551,7 +560,7 @@
   FM.covers = {
     load, apply, of, search, save, remove, reload, saveOne, saveMany, beginBatch, endBatch,
     /* 跨库搜索：别的库的专辑封面按需加载（见 ext） */
-    ensureLib, forAlbum,
+    ensureLib, forAlbum, localPosterUrl,
     get ready() { return loaded; },
     get count() { return index.length; },
     get searchError() { return lastError; },

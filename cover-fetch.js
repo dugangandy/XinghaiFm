@@ -31,6 +31,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const net = require('node:net');
 const dns = require('node:dns').promises;
+const MOVIE_TITLE = require('./js/movie-title');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const HEADERS = {
@@ -571,50 +572,13 @@ async function doubanFor(name) {
  *   · 图床带 Referer 校验：不带任何 Referer 会 418，下载必须带 https://movie.douban.com/
  * 片名 + 年份：目录名常带年份/清晰度尾巴（流浪地球2.2023.BluRay.2160p），
  * 先剥掉再比标题；目录里写了年份而候选年份差 1 年以上就压到阈值以下，宁可不自动选。 */
-const MOVIE_YEAR_RE = /(?:^|[^\d])(19\d{2}|20[0-2]\d)(?:[^\d]|$)/;
-const MOVIE_NOISE = {
-  bluray: 1, 'blu-ray': 1, bdrip: 1, 'web-dl': 1, webdl: 1, webrip: 1, hdtv: 1, hdrip: 1,
-  remux: 1, hdr: 1, hdr10: 1, dv: 1, atmos: 1, truehd: 1, dts: 1, x264: 1, x265: 1, h264: 1, h265: 1,
-  hevc: 1, avc: 1, aac: 1, ac3: 1, hd: 1, bd: 1, '1080p': 1, '2160p': 1, '720p': 1, '480p': 1, '4k': 1, '8k': 1,
-  'h264': 1, 'h265': 1, mp4: 1, mkv: 1, chs: 1, cht: 1, gb: 1, big5: 1, sub: 1, subs: 1,
-  '国语': 1, '粤语': 1, '中字': 1, '双字': 1, '中英': 1, '中英双字': 1, '字幕': 1, '高清': 1, '超清': 1,
-  '蓝光': 1, '蓝光原盘': 1, '原盘': 1, '加长版': 1, '未删减': 1, '完整版': 1, '导演剪辑版': 1, '国语版': 1, '粤语版': 1
-};
 const MOVIE_VIDEO_EXT = { mp4: 1, m4v: 1, mov: 1, webm: 1, ogv: 1, flv: 1, mkv: 1, avi: 1, ts: 1, m2ts: 1, wmv: 1, rmvb: 1 };
 const MOVIE_AUDIO_EXT = { mp3: 1, flac: 1, m4a: 1, m4b: 1, wav: 1, ogg: 1, opus: 1, aac: 1, wma: 1, ape: 1, wv: 1 };
 
-function yearOf(name) {
-  const s = String(name || '');
-  /* 先看括号里的年份（「1917 (2019)」这种片名本身是数字的不能用第一个四位数当成年份），
-     其次取最后出现的四位数年份（「流浪地球2.2023.2160p」中间夹着分辨率词） */
-  const br = s.match(/[（(\[【]\s*(19\d{2}|20[0-2]\d)\s*[）)\]】]/);
-  if (br) return br[1];
-  const all = s.match(new RegExp(MOVIE_YEAR_RE.source, 'g')) || [];
-  if (!all.length) return '';
-  const m = all[all.length - 1].match(/(19\d{2}|20[0-2]\d)/);
-  return m ? m[1] : '';
-}
-/* 电影目录名 → 干净片名：去括号标签、把 . 和 _ 换空格、遇到年份/清晰度词就截断 */
+/* 片名与年份解析统一走 js/movie-title.js（本地电影库卡片与封面刮削同一套口径） */
+const yearOf = MOVIE_TITLE.yearOf;
 function movieTitleOf(dirName) {
-  let s = String(dirName || '').trim();
-  if (!s) return '';
-  const book = s.match(/^《([^》]+)》/);
-  if (book) s = book[1] + s.slice(book[0].length);
-  let prev;
-  do { prev = s; s = s.replace(/[（(\[【][^）)\]】]*[）)\]】]/g, ' '); } while (s !== prev);
-  s = s.replace(/[._]+/g, ' ');
-  /* 紧贴片名的四位年份（《控方证人》1957、流浪地球2-2023）先剥掉再分词 */
-  const wn = yearOf(s);
-  if (wn) s = s.replace(new RegExp('(19\\d{2}|20[0-2]\\d)'), ' ');
-  const out = [];
-  let stop = false;
-  String(s).split(/[\s丨|｜]+/).filter(Boolean).forEach(function (tk) {
-    if (stop) return;
-    if (/^(19\d{2}|20[0-2]\d)$/.test(tk) || MOVIE_NOISE[String(tk).toLowerCase()]) { stop = true; return; }
-    out.push(tk);
-  });
-  const t = out.join(' ').trim();
-  return t || titleOf(dirName);
+  return MOVIE_TITLE.movieTitleOf(dirName, titleOf(dirName));
 }
 
 function movieScore(name, title, wantYear, candYear) {
@@ -1501,9 +1465,13 @@ function posterStem(name) {
   return (dot > 0 ? s.slice(0, dot) : s).trim().toLowerCase();
 }
 /* imgs: [{ rel, name?, ext? }]；media: [{ rel, ext? }]（同一次扫描的媒体文件）
-   只在「目录里真的有视频」时才出海报，根目录（无目录层级）不参与（散落影片归「更多」，不共用海报） */
+   只在「目录里真的有视频」时才出海报，根目录（无目录层级）不参与（散落影片归「更多」，不共用海报）。
+   返回对象同时含两种键：
+     · 目录相对路径 → 该目录的专辑海报（优先级 poster > folder > cover > movie > thumb > 与视频同名）
+     · 视频相对路径 → 与该视频同名的图片（散装影片库里每部影片用自己的海报，见 library.js track.poster） */
 function pickPosters(imgs, media) {
   const stemsByDir = new Map();
+  const videosByDir = new Map();   // dir -> Map(stem -> [videoRel...])
   (media || []).forEach(function (m) {
     const rel = String((m && m.rel) || '');
     const cut = rel.lastIndexOf('/');
@@ -1512,11 +1480,18 @@ function pickPosters(imgs, media) {
     const name = rel.slice(cut + 1);
     const ext = String((m && m.ext) || posterExtOf(name)).toLowerCase();
     if (!VIDEO_LIKE_EXT.test(ext)) return;
+    const stem = posterStem(name);
     let set = stemsByDir.get(dir);
     if (!set) { set = new Set(); stemsByDir.set(dir, set); }
-    set.add(posterStem(name));
+    set.add(stem);
+    let vmap = videosByDir.get(dir);
+    if (!vmap) { vmap = new Map(); videosByDir.set(dir, vmap); }
+    let arr = vmap.get(stem);
+    if (!arr) { arr = []; vmap.set(stem, arr); }
+    arr.push(rel);
   });
   const best = new Map();
+  const trackBest = new Map();       // 视频 rel -> 同名图片 rel（多张同名图取字典序最小，和目录海报同规则）
   (imgs || []).forEach(function (it) {
     const rel = String((it && it.rel) || '');
     const cut = rel.lastIndexOf('/');
@@ -1527,6 +1502,13 @@ function pickPosters(imgs, media) {
     const ext = String((it && it.ext) || posterExtOf(name)).toLowerCase();
     if (!POSTER_EXT[ext]) return;
     const base = posterStem(name);
+    const sameVideos = videosByDir.get(dir) && videosByDir.get(dir).get(base);
+    if (sameVideos) {
+      sameVideos.forEach(function (vrel) {
+        const curT = trackBest.get(vrel);
+        if (!curT || rel < curT) trackBest.set(vrel, rel);
+      });
+    }
     let rank = POSTER_RANK[base] || 0;
     if (!rank && stemsByDir.get(dir).has(base)) rank = 6;   /* 与视频同名 */
     if (!rank) return;
@@ -1535,6 +1517,7 @@ function pickPosters(imgs, media) {
   });
   const out = {};
   best.forEach(function (v, dir) { out[dir] = v.rel; });
+  trackBest.forEach(function (rel, vrel) { out[vrel] = rel; });
   return out;
 }
 

@@ -10825,13 +10825,12 @@
     return { tabs: tabs, sel: sel };
   }
   /* 把专辑里的视频轨摊平成「影片」条目：单视频专辑用专辑名（支持改名）；连续剧/合集用每集文件名 */
+  const VL_EP_MARK = /(S\d{1,2}\s*E\d{1,3})|(^|[^\dA-Za-z])(?:EP|E)\d{1,3}(?![\dA-Za-z])|第\s*\d+\s*[集话期回]|(^|[^0-9])\d{1,3}\s*[集话](?![0-9])/i;
   /* 剧集/合集判定：专辑里多条视频轨且文件名大多是剧集编号（S01E01 / E01 / EP01 / 第N集…）。
      影视页据此区分「剧集专辑」（点卡片进详情选集）和「散装影片库」（点卡片直接播这一部），
      避免「10 MP4」这种一个目录 98 个互不相关 MV 的库里，每张卡片点进去都是 98 首的大专辑。 */
-  const VL_EP_MARK = /(S\d{1,2}\s*E\d{1,3})|(^|[^\dA-Za-z])(?:EP|E)\d{1,3}(?![\dA-Za-z])|第\s*\d+\s*[集话期回]|(^|[^0-9])\d{1,3}\s*[集话](?![0-9])/i;
-  function vlSeriesAlbum(a) {
-    if (!a) return false;
-    const vids = (L.albumTracks(a.id) || []).filter(function (t) { return t && t.kind === 'video'; });
+  function vlSeriesVideos(tracks) {
+    const vids = (tracks || []).filter(function (t) { return t && t.kind === 'video'; });
     if (vids.length < 2) return false;
     let marked = 0;
     vids.forEach(function (t) {
@@ -10839,14 +10838,38 @@
     });
     return marked >= 2 && marked >= vids.length * 0.6;
   }
-  function vlMovieOf(album, track) {
+  function vlSeriesAlbum(a) {
+    if (!a) return false;
+    return vlSeriesVideos(L.albumTracks(a.id));
+  }
+  /* 散装影片库（多视频且非剧集专辑）：这里的「专辑」其实是一级分类/目录，封面属于整个目录，
+     片名也还是带年份与英文名的原始文件名；卡片展示要按每部影片单独处理。
+     片名清洗与封面刮削共用 js/movie-title.js，避免两端口径漂移。 */
+  function vlCleanMovieTitle(name) {
+    const s = String(name || '');
+    if (FM.movieTitle && FM.movieTitle.movieTitleOf) return FM.movieTitle.movieTitleOf(s);
+    return s;
+  }
+  function vlMovieOf(album, track, loose) {
     const one = (album.videoCount || 0) === 1;
+    let title;
+    if (one) {
+      const base = album.title || track.title || album.dirName || '';
+      /* 手工改过名的专辑保留用户标题；只有目录名自动解析出来的才清洗 */
+      const manual = !!(album.title && album.origTitle && album.title !== album.origTitle);
+      title = manual ? base : (vlCleanMovieTitle(base) || base);
+    } else if (loose) {
+      title = vlCleanMovieTitle(track.title || track.name || '') || track.title || '';
+    } else {
+      title = track.title || album.title || '';
+    }
     return {
       aid: album.id,
       tid: track.id,
       album: album,
       track: track,
-      title: one ? (album.title || track.title || album.dirName || '') : (track.title || album.title || ''),
+      loose: !!loose,
+      title: title,
       dur: Number(track.duration) || 0,
       size: Number(track.size) || 0
     };
@@ -10854,8 +10877,10 @@
   function vlMoviesOfAlbums(M, albums) {
     const out = [];
     (albums || []).forEach(function (a) {
-      (M.albumTracks(a.id) || []).forEach(function (t) {
-        if (t && t.kind === 'video') out.push(vlMovieOf(a, t));
+      const tracks = M.albumTracks(a.id) || [];
+      const loose = (a.videoCount || 0) > 1 && !vlSeriesVideos(tracks);
+      tracks.forEach(function (t) {
+        if (t && t.kind === 'video') out.push(vlMovieOf(a, t, loose));
       });
     });
     return out;
@@ -10940,6 +10965,15 @@
   function vlCoverOf(a, B, coverLib) {
     return a.cover || ((B.foreign || coverLib) && FM.covers ? FM.covers.forAlbum(a, coverLib) : null);
   }
+  /* 卡片/继续观看取图：散装影片库的专辑封面只是目录级配图，多部影片不能共用同一张；
+     优先用该影片同目录同名的本地海报（track.poster），没有再用片名首字 + 文件路径取色兜底 */
+  function vlPosterOf(m, B, coverLib) {
+    if (!m.loose) return vlCoverOf(m.album, B, coverLib);
+    const rel = m.track && m.track.poster;
+    if (!rel || !FM.covers || !FM.covers.localPosterUrl) return null;
+    const libId = coverLib || (FM.fs.activeId || '');
+    return FM.covers.localPosterUrl(rel, libId);
+  }
   /* 合集/剧集（一张专辑多部影片）没有单独封面时，兜底用每部片名首字 + 按文件路径取色，
      避免同一张专辑下所有电影都显示同一个字、同一个渐变 */
   function vlInitialOf(text) {
@@ -10963,7 +10997,7 @@
     if (!it) return '';
     const m = it.m, a = m.album, t = m.track, p = it.p || {};
     const coverLib = B.foreign ? B.libId : '';
-    const cover = vlCoverOf(a, B, coverLib);
+    const cover = vlPosterOf(m, B, coverLib);
     const fb = vlFallbackOf(m);
     const initial = fb.initial;
     const here = !!(P.current && P.current.id === t.id && P.media && P.media.src);
@@ -11013,7 +11047,7 @@
   function vlCardHtml(m, B, pm) {
     const a = m.album, t = m.track;
     const coverLib = B.foreign ? B.libId : '';
-    const cover = vlCoverOf(a, B, coverLib);
+    const cover = vlPosterOf(m, B, coverLib);
     const fb = vlFallbackOf(m);
     const initial = fb.initial;
     const p = pm ? pm[t.id] : null;
@@ -21655,14 +21689,18 @@
      gap 是两次机会性检查之间的最小间隔：切库 / 启动用默认 30 秒，回前台用 5 分钟
      （回前台那几百毫秒是 WebView 重新出图的窗口，别在那儿做下载 + 解析 + 重绘的重活）。 */
   let stampCheckedAt = 0;
+  let stampCheckedLib = '';
   async function syncScanIfNewer(gap) {
     if (!FM.fs.server || !FM.fs.activeId) return false;
     /* 手动扫描在跑的时候别插一脚 */
     if (navLocked()) return false;
+    const id = FM.fs.activeId;
+    /* 刚切到另一个库：节流按库各算各的，不能被上一个库刚做过的检查挡住，
+       否则切过去会先显示旧缓存，要等下一轮定时检查才更新 */
+    if (stampCheckedLib !== id) { stampCheckedLib = id; stampCheckedAt = 0; }
     const now = Date.now();
     if (now - stampCheckedAt < (Number(gap) || 30000)) return false;
     stampCheckedAt = now;
-    const id = FM.fs.activeId;
     /* 口径变了（别的设备改了「目录结构」）就立刻按新口径重算一遍，不必等服务端重扫 */
     const cached = FM.db.index(id);
     const cachedMode = cached ? (cached.dirMode === undefined ? (cached.dirGroup ? 'cat' : 'flat') : cached.dirMode) : 'flat';

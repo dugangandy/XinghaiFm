@@ -475,7 +475,8 @@
     const autoFor = function (text) { return autoCats(text).filter(function (id) { return catIds.has(id); }); };
     const favs = FM.fs.favIds || new Set();
     const trackFavs = FM.fs.favTrackIds || new Set();
-    /* 扫描阶段从影片同目录挑出的本地海报：目录相对路径 → 图片相对路径（见 cover-fetch.pickPosters） */
+    /* 扫描阶段从影片同目录挑出的本地海报：目录相对路径 → 图片相对路径（专辑封面），
+       以及视频相对路径 → 同名图片相对路径（散装影片每部片自己的海报） */
     const posters = (scan && scan.posters) || {};
     const nextAlbums = [];
     const nextTracks = [];
@@ -516,6 +517,7 @@
           fav: trackFavs.has(tid),
           name: f.name,
           title: U.stripExt(f.name),
+          poster: posters[f.rel] || '',
           ext: f.ext,
           kind: FM.media.kindOf(f.ext),
           size: f.size,
@@ -677,10 +679,12 @@
       const i = pos.has(t.albumId) ? pos.get(t.albumId) : -1;
       const d = i >= 0 ? dirs[i] : '';
       const rel = String(t.rel || '');
-      return [
+      const row = [
         t.id, i, d ? rel.slice(d.length) : rel,
         t.size || 0, Math.round((t.mtime || 0) / 1000), t.order || 0, Math.round(t.duration || 0)
       ];
+      if (t.poster) row.push(String(t.poster));
+      return row;
     });
     const idx = {
       v: INDEX_VER,
@@ -1049,9 +1053,10 @@
   }
 
   /* 索引两种形状，读的时候统一成一个曲目对象：
-       v2 [id, albumIdx, relSuffix, size, mtimeSec, order, duration]
+       v2 [id, albumIdx, relSuffix, size, mtimeSec, order, duration, poster?]
        v1 [id, albumId, rel, name, ext, size, mtime, order, duration]
-     v2 省掉 name / ext / 目录前缀（都能从 rel 还原），行数上万时才是配额的关键。
+     v2 省掉 name / ext / 目录前缀（都能从 rel 还原），行数上万时才是配额的关键；
+     poster（同目录同名海报）只在有值时追加在尾部，老缓存不受影响。
      老缓存可能缺字段，这里全部兜底，别让一行脏数据把整个搜索打挂 */
   function rowTrack(row, cached) {
     if (cached && cached.v === INDEX_VER) {
@@ -1066,6 +1071,7 @@
         id: row[0], albumId: album ? album[0] : '', rel: rel, name: name, ext: ext,
         kind: FM.media.kindOf(ext), size: row[3], mtime: (row[4] || 0) * 1000,
         order: row[5] || 0, duration: row[6] || 0, fav: false,
+        poster: row[7] ? String(row[7]) : '',
         title: U.stripExt(name)
       };
     }
@@ -1074,7 +1080,7 @@
     return {
       id: row[0], albumId: row[1], rel: String(row[2] || ''), name: name, ext: ext,
       kind: FM.media.kindOf(ext), size: row[5], mtime: row[6],
-      order: row[7] || 0, duration: row[8] || 0, fav: false,
+      order: row[7] || 0, duration: row[8] || 0, fav: false, poster: '',
       title: U.stripExt(name)
     };
   }

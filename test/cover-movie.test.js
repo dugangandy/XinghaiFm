@@ -37,6 +37,28 @@ test('pickPosters：poster > folder > cover > movie > thumb > 与视频同名，
   assert.equal(got['动作/战狼2 (2017)'], undefined, '非海报名、又不与视频同名的图片不认');
   assert.equal(got[''], undefined, '根目录图片不算任何专辑的海报');
   assert.equal(got['空目录'], undefined);
+  /* 与视频同名的海报同时按影片相对路径挂一份，供散装影片库每部片各用各的 */
+  assert.equal(got['科幻/沙丘 (2021)/沙丘.mkv'], '科幻/沙丘 (2021)/沙丘.jpg');
+  assert.equal(got['动画/千与千寻 (2001)/千与千寻.mp4'], '动画/千与千寻 (2001)/千与千寻.png');
+  assert.equal(got['科幻/流浪地球2 (2023)/流浪地球2.mp4'], undefined, 'poster.webp 不是该视频同名，只作专辑封面');
+});
+
+test('pickPosters：同目录多部散装影片各自命中自己的同名海报', () => {
+  const media = [
+    { rel: '动画片/疯狂动物城.Zootopia.2016.mp4', ext: 'mp4' },
+    { rel: '动画片/里约大冒险2.Rio.2.2014.mp4', ext: 'mp4' },
+    { rel: '动画片/小王子.The.Little.Prince.2015.mp4', ext: 'mp4' }
+  ];
+  const imgs = [
+    { rel: '动画片/疯狂动物城.Zootopia.2016.jpg', name: '疯狂动物城.Zootopia.2016.jpg' },
+    { rel: '动画片/小王子.The.Little.Prince.2015.png', name: '小王子.The.Little.Prince.2015.png' },
+    { rel: '动画片/poster.jpg', name: 'poster.jpg' }
+  ];
+  const got = C.pickPosters(imgs, media);
+  assert.equal(got['动画片/疯狂动物城.Zootopia.2016.mp4'], '动画片/疯狂动物城.Zootopia.2016.jpg');
+  assert.equal(got['动画片/小王子.The.Little.Prince.2015.mp4'], '动画片/小王子.The.Little.Prince.2015.png');
+  assert.equal(got['动画片/里约大冒险2.Rio.2.2014.mp4'], undefined, '没有同名海报的影片走首字渐变兜底');
+  assert.equal(got['动画片'], '动画片/poster.jpg', '目录级海报优先级仍为 poster 最高');
 });
 
 test('movieTitleOf / yearOf：剥离年份、清晰度与字幕尾巴', () => {
