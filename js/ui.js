@@ -1920,9 +1920,9 @@
     const sub = isPhone() && isSubPage();
     refs.tbBack.hidden = !sub;
     if (refs.tbBrand) refs.tbBrand.hidden = sub;
-    /* 手机端设置全部收进「我的」tab：顶栏齿轮隐藏；桌面端保留齿轮，
-       两边共用 settingsGroups()，权限与显隐口径一致 */
-    if (refs.btnSettings) refs.btnSettings.hidden = isPhone() || meMode;
+    /* 手机端设置全部收进「我的」tab：顶栏齿轮隐藏（手机端仅「我的」免显示）；
+       桌面端保留齿轮，两边共用 settingsGroups()，权限与显隐口径一致 */
+    if (refs.btnSettings) refs.btnSettings.hidden = isPhone();
     /* 搜索态下一律按常规顶栏走：搜索框必须还在 */
     const cfg = (isPhone() && !state.q)
       ? (radioStation ? { title: RP ? RP.titleFor(state.radioId) : '电台', search: false, settings: false }
@@ -3410,8 +3410,8 @@
       { key: 'history', label: '历史' },
       { key: 'follows', label: '关注' }
     ];
-    if (canDownload()) tabs.push({ key: 'downloads', label: '下载' });
     tabs.push({ key: 'fav', label: '收藏' });
+    if (canDownload()) tabs.push({ key: 'downloads', label: '下载' });
     if (!tabs.some(function (t) { return t.key === meTab; })) meTab = 'history';
 
     wrap.innerHTML =
@@ -3419,7 +3419,6 @@
         '<aside class="mp-side">' +
           '<header class="mp-header">' +
             '<div class="mp-appbar">' +
-              '<h1 class="mp-title">我的</h1>' +
               '<button type="button" class="mp-icon-btn" data-me="settings" aria-label="设置" title="设置">' + icon('settings') + '</button>' +
             '</div>' +
             '<button type="button" class="mp-profile" data-me="stats" title="收听统计">' +

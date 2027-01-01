@@ -45,6 +45,8 @@
   body.me-route .toast-root{
     bottom:calc(var(--pb-h) + var(--tabbar-h,0px) + var(--sab,0px) + 18px);
   }
+  /* 手机端用户信息行不显示资源库徽章（桌面保留） */
+  .mp-role{display:none}
 }
 
 /* 共用表面：用 panel 叠在 bg-2 上，浅色得到近白分组，深色得到深灰分组 */
@@ -521,6 +523,8 @@ html.fm-light .modal.mx-modal.me-settings-modal{
 /* ── 桌面（≥980px 应用外壳带左侧栏）：单列居中版式渲染在右侧内容区 ── */
 @media (min-width:980px){
   .mp-page{background:transparent;min-height:0}
+  /* 桌面不显示页内标题栏：设置入口走应用顶栏右上角（设置齿轮 + 退出） */
+  .mp-appbar{display:none}
   .mp-content{margin-top:18px}
   .mp-layout{
     display:flex;flex-direction:column;width:100%;
