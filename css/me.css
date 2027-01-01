@@ -1,46 +1,50 @@
 /* ── 星海 FM · 「我的」独立页 ─────────────────────────
- * 仅在 #/me（body.me-route）生效：接管主区，隐藏原侧栏 / 顶栏；
- * 底部沿用全局迷你播放条 + 全局底部五栏（和广播等顶层视图一致）。
+ * 手机 / 窄屏抽屉模式（≤980px）整页接管 #/me（body.me-route）：隐藏侧栏 / 顶栏，
+ * 底部沿用全局迷你播放条 + 全局底部五栏。
+ * 桌面（≥980px）不做接管：与应用外壳一致，左侧栏保留，页面渲染在右侧内容区
+ * （与首页 / 音乐等顶层频道相同的版式：内容居中限宽）。
  * 结构见 js/ui.js 的 viewMe()，所有类名以 mp- 开头。
  * 视觉参考云听 / 央视频设置页：浅灰页面底、白色分组、灰色分组标题带、
  * 无装饰图标块；颜色全部取主题变量，浅色自动变白、深色保持深灰。
  */
-body.me-route{
-  background:var(--bg);
-  color:var(--txt);
-}
-body.me-route .bg,
-body.me-route .sidebar,
-body.me-route .drawer-mask,
-body.me-route .topbar,
-body.me-route .locate-fab{display:none !important}
-body.me-route .app{
-  grid-template-columns:minmax(0,1fr);
-  background:transparent;
-}
-body.me-route .main{background:transparent}
-body.me-route .view{
-  padding:0 0 calc(var(--pb-h) + var(--sab,0px) + 18px);
-  background:var(--bg);
-  scroll-behavior:auto;
-  overflow-y:auto;
-  scrollbar-width:thin;
-  scrollbar-color:rgba(120,132,150,.32) transparent;
-}
-/* 有全局底栏时再让出五栏高度（播放条已叠在五栏上方） */
-body.me-route.has-tabbar .view{
-  padding-bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 18px);
-}
-body.me-route .view > *{animation:none}
-body.me-route .view::-webkit-scrollbar{width:6px;height:6px}
-body.me-route .view::-webkit-scrollbar-thumb{
-  background:rgba(120,132,150,.3);
-  border:0;
-  border-radius:99px;
-}
-/* 全局轻提示避开底部播放条 / 五栏 */
-body.me-route .toast-root{
-  bottom:calc(var(--pb-h) + var(--tabbar-h,0px) + var(--sab,0px) + 18px);
+@media (max-width:979.98px){
+  body.me-route{
+    background:var(--bg);
+    color:var(--txt);
+  }
+  body.me-route .bg,
+  body.me-route .sidebar,
+  body.me-route .drawer-mask,
+  body.me-route .topbar,
+  body.me-route .locate-fab{display:none !important}
+  body.me-route .app{
+    grid-template-columns:minmax(0,1fr);
+    background:transparent;
+  }
+  body.me-route .main{background:transparent}
+  body.me-route .view{
+    padding:0 0 calc(var(--pb-h) + var(--sab,0px) + 18px);
+    background:var(--bg);
+    scroll-behavior:auto;
+    overflow-y:auto;
+    scrollbar-width:thin;
+    scrollbar-color:rgba(120,132,150,.32) transparent;
+  }
+  /* 有全局底栏时再让出五栏高度（播放条已叠在五栏上方） */
+  body.me-route.has-tabbar .view{
+    padding-bottom:calc(var(--pb-h) + var(--tabbar-h) + var(--sab) + 18px);
+  }
+  body.me-route .view > *{animation:none}
+  body.me-route .view::-webkit-scrollbar{width:6px;height:6px}
+  body.me-route .view::-webkit-scrollbar-thumb{
+    background:rgba(120,132,150,.3);
+    border:0;
+    border-radius:99px;
+  }
+  /* 全局轻提示避开底部播放条 / 五栏 */
+  body.me-route .toast-root{
+    bottom:calc(var(--pb-h) + var(--tabbar-h,0px) + var(--sab,0px) + 18px);
+  }
 }
 
 /* 共用表面：用 panel 叠在 bg-2 上，浅色得到近白分组，深色得到深灰分组 */
@@ -170,6 +174,13 @@ html.fm-light .modal.mx-modal.me-settings-modal{
 .fm-light body.me-route .mp-tab{color:#8d8f96}
 .fm-light body.me-route .mp-tab.is-active{color:#1a1a1a}
 .fm-light body.me-route .mp-tab.is-active::after{width:28px;height:3px;background:var(--cat-accent,#d81e2a)}
+/* 桌面胶囊页签：浅色主题选中态用红色浅底（短下划线已隐藏） */
+@media (min-width:1024px){
+  .fm-light body.me-route .mp-tab.is-active{
+    background:color-mix(in srgb,var(--cat-accent,#d81e2a) 12%,transparent);
+    color:var(--cat-accent,#d81e2a);
+  }
+}
 
 /* ── 内容区 ── */
 .mp-content{margin-top:0}
@@ -507,19 +518,55 @@ html.fm-light .modal.mx-modal.me-settings-modal{
   .mp-page .mp-radio-name{font-size:14px}
 }
 
-/* ── 桌面：左账户 / 右内容两列，左列吸顶 ── */
-@media (min-width:1024px){
+/* ── 桌面（≥980px 应用外壳带左侧栏）：单列居中版式渲染在右侧内容区 ── */
+@media (min-width:980px){
+  .mp-page{background:transparent;min-height:0}
+  .mp-content{margin-top:18px}
   .mp-layout{
-    display:grid;grid-template-columns:280px minmax(0,1fr);
-    gap:24px;align-items:start;
-    max-width:1040px;padding:24px 24px 0;
+    display:flex;flex-direction:column;width:100%;
+    max-width:880px;margin:0 auto;padding:24px 4px 0;
   }
-  .mp-side{position:sticky;top:16px;display:flex;flex-direction:column;gap:16px}
+}
+@media (min-width:1024px){
+  .mp-side{display:flex;flex-direction:column;gap:16px}
   .mp-header{gap:14px}
   .mp-appbar{height:40px}
-  .mp-content{margin-top:0}
+  .mp-title{font-size:22px}
+  .mp-icon-btn{width:38px;height:38px}
+  .mp-profile{padding:16px;border-radius:14px}
+  .mp-avatar{width:52px;height:52px}
   .mp-body{padding:0;gap:12px}
-  .mp-panel-head{min-height:0;padding:2px 4px 8px;background:transparent}
+  .mp-panel-head{min-height:0;padding:2px 4px 10px;background:transparent}
+  /* 页签：左对齐紧凑胶囊组，不再通栏拉伸；滚动时吸顶 */
+  .mp-tabs{
+    position:sticky;top:12px;z-index:20;
+    display:inline-flex;align-self:flex-start;gap:2px;
+    width:auto;max-width:100%;height:auto;padding:4px;
+    border:1px solid var(--mp-line);border-radius:999px;
+    background:var(--mp-surface);
+    overflow-x:auto;overscroll-behavior-x:contain;
+  }
+  .mp-tab{
+    flex:0 0 auto;line-height:1;padding:9px 20px;border-radius:999px;
+    font-size:14px;font-weight:500;
+  }
+  .mp-tab.is-active{
+    background:color-mix(in srgb,var(--mp-accent) 14%,transparent);
+    color:var(--mp-accent);font-weight:600;
+  }
+  .mp-tab.is-active::after{display:none}
+  /* 行悬停带圆角，通栏行的直角悬停在大屏上太生硬 */
+  .mh-row{border-radius:12px}
+  .mp-page .track,
+  .mp-page .dl-item,
+  .mp-page .fav-row,
+  .mp-page .mp-radio{border-radius:12px}
+  /* 特大屏：版心略放宽，历史组内两列排布，行不至于拉太长 */
+  .mh-group{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:8px}
+  .mh-group .mh-date{grid-column:1/-1}
+}
+@media (min-width:1240px){
+  .mp-layout{max-width:960px}
 }
 
 /* ── 手机：设置页铺满全屏，其它保持通栏 ── */
@@ -569,7 +616,9 @@ html.fm-light .modal.mx-modal.me-settings-modal{
   --mh-sub:#8e8e93;
   --mh-del:#6b6c70;
 }
-.fm-light body.me-route .mp-panel[data-panel="history"]{flex:1 0 auto;background:#fff}
+@media (max-width:979.98px){
+  .fm-light body.me-route .mp-panel[data-panel="history"]{flex:1 0 auto;background:#fff}
+}
 .mh-head{
   display:flex;align-items:center;gap:8px;
   min-height:0;padding:14px 16px 6px;
