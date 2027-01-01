@@ -631,7 +631,6 @@
     hgBindScroll(hg, 'rec', token, seq);
   }
 
-
   /* ── 红果「真人剧 / 漫剧」频道：全部剧场（海报/列表切换）+ 滚动到底自动续页 ──
      sidecar feed 实测：首屏 9 条、续页 6 条，nextCursor 翻页，hero/shelves 为空。
      与推荐页共用 vd.hgList 偏好；列表剧种按频道兜底（真人剧珊瑚 / 漫剧靛蓝）。 */
@@ -660,6 +659,468 @@
     /* 滚到底自动续页；首屏不足 6 条或桌面 6 列撑不满一屏时主动补页 */
     hgBindScroll(hg, 'theater', token, seq);
   }
+
+
+  /* ── 红果「分类」(category)：筛选胶囊条 + 全部剧场（海报/列表）+ 滚动到底自动续页 ──
+     sidecar feed 实测：首屏 18 条 + nextCursor/hasMore；filters 9 组（体裁/主题/设定/背景/推荐/类型/状态/受众/时间）。
+     filter 传参为整体字符串「key=value&key2=value2」，空值/各组默认首项不发；切筛选重置列表/游标/去重集并带同一 filter 续页。
+     category 条目无 contentTypeLabel：列表视图剧种胶囊按所选体裁兜底，未选体裁时隐藏胶囊。
+     实测仅选主题（未选体裁）上游可能返回 0 条 → 空结果态显示已选条件 + 清除筛选 / 单项移除。 */
+  function catFirstValue(g) {
+    const o = g && g.options && g.options[0];
+    return o && o.value != null ? String(o.value) : '';
+  }
+  function catGroupValue(cat, g) {
+    const v = cat.sel[g.key];
+    return v == null ? catFirstValue(g) : String(v);
+  }
+  function catActiveCount(cat) {
+    let n = 0;
+    (cat.filters || []).forEach(function (g) {
+      if (!g) return;
+      const v = catGroupValue(cat, g);
+      if (v && v !== catFirstValue(g)) n++;
+    });
+    return n;
+  }
+  function catFilterQuery(cat) {
+    const parts = [];
+    (cat.filters || []).forEach(function (g) {
+      if (!g) return;
+      const v = catGroupValue(cat, g);
+      if (v && v !== catFirstValue(g)) parts.push(encodeURIComponent(String(g.key)) + '=' + encodeURIComponent(v));
+    });
+    return parts.join('&');
+  }
+  function catKindFallback(cat) {
+    const g = (cat.filters || []).find(function (x) { return x && x.key === 'genre'; });
+    if (!g) return '';
+    return HG_GENRE_KIND[catGroupValue(cat, g)] || '';
+  }
+  function catActiveTags(cat) {
+    const tags = [];
+    (cat.filters || []).forEach(function (g, gi) {
+      if (!g) return;
+      const cur = catGroupValue(cat, g);
+      if (!cur || cur === catFirstValue(g)) return;
+      const opt = (g.options || []).find(function (o) { return String(o && o.value != null ? o.value : '') === cur; });
+      tags.push({ gi: gi, k: String(g.label || ''), v: String(opt ? opt.label : cur) });
+    });
+    return tags;
+  }
+  function catChipHtml(attrs, on, html) {
+    return '<button type="button" class="vd-cat-chip' + (on ? ' on' : '') + '" ' + attrs + '>' + html + '</button>';
+  }
+  function catBarHtml(cat) {
+    const groups = cat.filters || [];
+    if (!groups.length) return '';
+    const open = !!cat.open;
+    const active = catActiveCount(cat);
+    const collapsible = groups.length > 1;
+    const count = open || !collapsible ? groups.length : 1;
+    let html = '';
+    for (let i = 0; i < count; i++) {
+      const g = groups[i];
+      if (!g) continue;
+      let row = '';
+      if (i === 0 && collapsible) {
+        const label = open ? '收起' : (active > 0 ? '筛选 · ' + active : '筛选');
+        row += catChipHtml('data-vd-act="hgCatToggle" aria-expanded="' + (open ? 'true' : 'false') + '"', open || active > 0,
+          IC.chevD + '<span>' + esc(label) + '</span>');
+      }
+      (g.options || []).forEach(function (o, oi) {
+        const val = o && o.value != null ? String(o.value) : '';
+        const on = catGroupValue(cat, g) === val;
+        row += catChipHtml('data-vd-act="hgCatOpt" data-vd-fg="' + i + '" data-vd-fo="' + oi + '" aria-pressed="' + (on ? 'true' : 'false') + '"', on,
+          esc(o && o.label != null ? o.label : val));
+      });
+      html += '<div class="vd-cat-frow" role="group" aria-label="' + esc(String(g.label || '')) + '">' + row + '</div>';
+    }
+    return html;
+  }
+  function catEmptyHtml(cat) {
+    if (cat.error) {
+      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+        '<h3>加载失败</h3><p>' + esc(cat.error) + '</p>' +
+        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
+    }
+    const tags = catActiveTags(cat);
+    if (!tags.length) {
+      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+        '<h3>这里没有内容</h3><p>稍后再试，或刷新页面重新加载</p>' +
+        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
+    }
+    return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+      '<h3>没有找到符合条件的短剧</h3>' +
+      '<p>当前筛选范围太窄，试试放宽条件，或清除后重新选择</p>' +
+      '<div class="vd-cat-etags">' + tags.map(function (t) {
+        return '<button type="button" class="vd-cat-etag" data-vd-act="hgCatTag" data-vd-fg="' + t.gi + '" aria-label="移除筛选 ' + esc(t.k + ' ' + t.v) + '"><b>' + esc(t.k) + '</b>· ' + esc(t.v) + IC.close + '</button>';
+      }).join('') + '</div>' +
+      '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatReset">清除筛选</button>';
+  }
+  function buildCategoryStage(hg, items, cursor, filters) {
+    const listOn = hgViewListPref();
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec vd-theater vd-cat';
+    st.innerHTML =
+      '<div class="vd-cat-bar" data-vd-cat-bar></div>' +
+      '<div class="vd-cat-loading" data-vd-cat-loading hidden><span class="vd-hgspin"></span><em>加载中…</em></div>' +
+      '<div class="vd-rec-sechead" data-vd-cat-head hidden><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards" data-vd-rec-cards hidden></div>' +
+      '<div class="vd-cat-empty" data-vd-cat-empty hidden></div>' +
+      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
+    return { st: st, items: (items || []).slice(), cursor: cursor || '', listOn: listOn, filters: Array.isArray(filters) ? filters.slice() : [] };
+  }
+  function paintCategoryBar(cat) {
+    if (!cat || !cat.barEl) return;
+    const prevRows = cat.barEl.querySelectorAll('.vd-cat-frow');
+    const scrollLefts = [];
+    for (let i = 0; i < prevRows.length; i++) scrollLefts.push(prevRows[i].scrollLeft);
+    let focused = null;
+    try {
+      const a = document.activeElement;
+      if (a && cat.barEl.contains(a)) {
+        focused = { act: a.getAttribute('data-vd-act') || '', fg: a.getAttribute('data-vd-fg') || '', fo: a.getAttribute('data-vd-fo') || '' };
+      }
+    } catch (e) {}
+    cat.barEl.innerHTML = catBarHtml(cat);
+    const rows = cat.barEl.querySelectorAll('.vd-cat-frow');
+    for (let i = 0; i < rows.length && i < scrollLefts.length; i++) {
+      if (scrollLefts[i]) rows[i].scrollLeft = scrollLefts[i];
+    }
+    /* 重绘后把焦点还给刚操作过的胶囊，键盘操作不跳回页面顶部 */
+    if (focused && focused.act) {
+      let sel = '[data-vd-act="' + focused.act + '"]';
+      if (focused.fg) sel += '[data-vd-fg="' + focused.fg + '"]';
+      if (focused.fo) sel += '[data-vd-fo="' + focused.fo + '"]';
+      try {
+        const next = cat.barEl.querySelector(sel);
+        if (next) next.focus({ preventScroll: true });
+      } catch (e) {}
+    }
+  }
+  function paintCategory(cat, paintBar) {
+    if (!cat) return;
+    if (paintBar) paintCategoryBar(cat);
+    const empty = !cat.fetching && (!!cat.error || !cat.items.length);
+    if (cat.headEl) cat.headEl.hidden = cat.fetching || !cat.items.length;
+    if (cat.loadEl) cat.loadEl.hidden = !cat.fetching;
+    if (cat.cardsEl) {
+      cat.cardsEl.hidden = empty || cat.fetching || !cat.items.length;
+      if (cat.cardsEl.hidden) {
+        cat.cardsEl.innerHTML = '';
+      } else {
+        cat.cardsEl.className = 'vd-rec-cards ' + (cat.listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
+        cat.cardsEl.innerHTML = recCardsHtml(cat.mode, cat.items, cat.listOn, catKindFallback(cat));
+      }
+    }
+    if (cat.emptyEl) {
+      cat.emptyEl.hidden = !empty;
+      cat.emptyEl.innerHTML = empty ? catEmptyHtml(cat) : '';
+    }
+    if (cat.moreEl) cat.moreEl.hidden = !cat.loading;
+  }
+  function catDedupe(list, seen) {
+    const out = [];
+    (list || []).forEach(function (it) {
+      const id = String((it && it.id) || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(it);
+    });
+    return out;
+  }
+  function loadCategoryMore(hg, cat, token, seq) {
+    if (!cat || cat.fetching || cat.loading || !cat.cursor) return;
+    const gen = cat.gen;
+    cat.loading = true;
+    if (cat.moreEl) cat.moreEl.hidden = false;
+    const cur = cat.cursor;
+    FM.video.feed(hg.mode, cat.channel, cur, catFilterQuery(cat)).then(function (fd) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.loading = false;
+      if (cat.moreEl) cat.moreEl.hidden = true;
+      const more = (fd && fd.items) || [];
+      const nextCursor = feedCursor(fd);
+      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
+      cat.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
+      if (!more.length) { cat.cursor = ''; return; }
+      const fresh = catDedupe(more, cat.seen);
+      if (!fresh.length) return;
+      cat.items = cat.items.concat(fresh);
+      if (cat.cardsEl) cat.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(cat.mode, fresh, cat.listOn, catKindFallback(cat)));
+      catFill(hg, cat, token, seq);
+    }).catch(function () {
+      if (ST.hg === hg && hg.cat === cat && hg.seq === seq && token === ST.token && cat.gen === gen) {
+        cat.loading = false;
+        if (cat.moreEl) cat.moreEl.hidden = true;
+      }
+    });
+  }
+  /* 内容撑不满一屏（桌面 6 列 / 筛选后少量结果）时无法靠 scroll 触发续页，主动补页 */
+  function catFill(hg, cat, token, seq) {
+    if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
+    if (cat.fetching || cat.loading || !cat.cursor) return;
+    const st = cat.stage;
+    if (cat.items.length < 6 || !st || st.scrollHeight <= st.clientHeight + 1) loadCategoryMore(hg, cat, token, seq);
+  }
+  function reloadCategory(hg, cat, token, seq) {
+    if (!cat) return;
+    const gen = ++cat.gen;
+    cat.fetching = true;
+    cat.loading = false;
+    cat.error = '';
+    cat.cursor = '';
+    cat.items = [];
+    cat.seen = new Set();
+    if (cat.stage) { try { cat.stage.scrollTop = 0; } catch (e) {} }
+    paintCategory(cat, true);
+    const filter = catFilterQuery(cat);
+    FM.video.feed(hg.mode, cat.channel, '', filter).then(function (fd) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.fetching = false;
+      if (fd && Array.isArray(fd.filters) && fd.filters.length && !cat.filters.length) cat.filters = fd.filters.slice();
+      const list = (fd && fd.items) || [];
+      cat.seen = new Set();
+      cat.items = catDedupe(list, cat.seen);
+      const nextCursor = feedCursor(fd);
+      cat.cursor = nextCursor && !(fd && fd.hasMore === false) ? nextCursor : '';
+      paintCategory(cat, true);
+      catFill(hg, cat, token, seq);
+    }).catch(function (e) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.fetching = false;
+      cat.error = (e && e.message) || '分类内容加载失败';
+      paintCategory(cat, true);
+    });
+  }
+  function wireCategory(hg, sec, items, cursor, filters, token, seq) {
+    const stage = sec.st;
+    const cat = hg.cat = {
+      mode: hg.mode,
+      channel: hg.channel,
+      stage: stage,
+      filters: (filters || []).slice(),
+      sel: Object.create(null),
+      open: false,
+      items: items.slice(),
+      seen: new Set(),
+      cursor: cursor || '',
+      loading: false,
+      fetching: false,
+      error: '',
+      gen: 0,
+      listOn: !!sec.listOn,
+      barEl: stage.querySelector('[data-vd-cat-bar]'),
+      loadEl: stage.querySelector('[data-vd-cat-loading]'),
+      headEl: stage.querySelector('[data-vd-cat-head]'),
+      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
+      emptyEl: stage.querySelector('[data-vd-cat-empty]'),
+      moreEl: stage.querySelector('[data-vd-rec-more]')
+    };
+    cat.seen = new Set(cat.items.map(function (x) { return String(x.id || ''); }));
+    paintCategory(cat, true);
+    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
+    stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
+      if (cat.fetching || cat.loading || !cat.cursor) return;
+      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadCategoryMore(hg, cat, token, seq);
+    }, { passive: true });
+    /* 首屏不足 6 条或内容撑不满一屏时主动补一页（与推荐 / 剧场 / 上新同一口径） */
+    catFill(hg, cat, token, seq);
+  }
+
+  /* ── 红果「上新」(new_releases)：日期胶囊 + Top 10 热播榜 + 全部剧场（海报/列表）+ 滚动续页 ──
+     sidecar feed 实测：首屏 15 条（未来日期 24 条）+ filters[0].key=date（15 天，默认当天）
+     + nextCursor/hasMore；filter 形式 date=YYYYMMDD。
+     Top 10 取首屏前 10 条（仅首屏决定，后续翻页不重排、不追加），并从「全部剧场」移除；
+     首屏不足 11 条时不展示 Top 10，全部进「全部剧场」。 */
+  function hgTodayYmd() {
+    try { return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, ''); }
+    catch (e) { return ''; }
+  }
+  function hgDateOptions(fd) {
+    const fs = (fd && fd.filters) || [];
+    const g = fs.find(function (x) { return x && x.key === 'date'; }) ||
+      fs.find(function (x) { return x && Array.isArray(x.options) && x.options.length; });
+    return (g && g.options) || [];
+  }
+  function nrDatesHtml(options, activeDay) {
+    return options.map(function (o) {
+      const v = String((o && o.value) || '');
+      const on = v === activeDay;
+      return '<button type="button" class="vd-nr-day' + (on ? ' on' : '') + '" data-vd-act="nrDate" data-vd-day="' + esc(v) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        esc(String((o && o.label) || v)) + '</button>';
+    }).join('');
+  }
+  function nrScrollDay(nr, smooth) {
+    if (!nr || !nr.datesEl) return;
+    const el = nr.datesEl.querySelector('.vd-nr-day.on');
+    if (!el) return;
+    const want = Math.max(0, el.offsetLeft - 16);
+    if (Math.abs(nr.datesEl.scrollLeft - want) < 6) return;
+    try { nr.datesEl.scrollTo({ left: want, behavior: smooth ? 'smooth' : 'auto' }); }
+    catch (e) { nr.datesEl.scrollLeft = want; }
+  }
+  function recRankHtml(mode, top) {
+    if (!top || !top.length) return '';
+    return '<div class="vd-nr-rkhead"><h2>Top 10 热播榜</h2></div>' +
+      '<div class="vd-nr-rkrail" role="group" aria-label="Top 10 热播榜">' + top.map(function (it, i) {
+        const id = String((it && it.id) || '');
+        const title = hgTitleOf(it);
+        const cover = FM.video.imageUrl(it.cover);
+        const metric = hgMetricText(it);
+        const ten = i === 9 ? ' ten' : '';
+        return '<button type="button" class="vd-nr-rk' + ten + '" data-vd-card="' + esc(mode + '|detail|' + id) + '" aria-label="第 ' + (i + 1) + ' 名 ' + esc(title) + '">' +
+          '<b class="vd-nr-num tnum" aria-hidden="true">' + (i + 1) + '</b>' +
+          '<span class="vd-nr-rkp">' +
+            (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
+            (metric ? '<em class="vd-nr-heat tnum">' + esc(metric) + '</em>' : '') +
+          '</span>' +
+        '</button>';
+      }).join('') + '</div>';
+  }
+  function buildNewReleaseStage(hg, fd) {
+    const options = hgDateOptions(fd);
+    const today = hgTodayYmd();
+    let day = '';
+    if (options.length) {
+      const hit = options.find(function (o) { return String((o && o.value) || '') === today; });
+      day = String(((hit || options[0]) || {}).value || '');
+    }
+    const listOn = hgViewListPref();
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec vd-newrel';
+    st.innerHTML =
+      (options.length ? '<div class="vd-nr-dates" role="group" aria-label="日期筛选">' + nrDatesHtml(options, day) + '</div>' : '') +
+      '<div class="vd-nr-top" data-vd-nr-top></div>' +
+      '<div class="vd-rec-sechead"><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid') + '" data-vd-rec-cards></div>' +
+      '<div class="vd-rec-empty" data-vd-nr-empty hidden></div>' +
+      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
+    return { st: st, options: options, day: day, listOn: listOn };
+  }
+  function nrEmpty(nr, msg) {
+    if (nr.emptyEl) {
+      nr.emptyEl.textContent = msg || '';
+      nr.emptyEl.hidden = !msg;
+    }
+    if (nr.cardsEl) nr.cardsEl.hidden = !!msg;
+  }
+  function nrDedupe(list, seen) {
+    const out = [];
+    (list || []).forEach(function (it) {
+      const id = String((it && it.id) || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(it);
+    });
+    return out;
+  }
+  function paintNrFirst(hg, nr, fd) {
+    nr.seen = new Set();
+    const raw = nrDedupe((fd && fd.items) || [], nr.seen);
+    const cur = feedCursor(fd);
+    nr.cursor = !(fd && fd.hasMore === false) && cur ? cur : '';
+    nr.top = raw.length > 10 ? raw.slice(0, 10) : [];
+    nr.items = raw.length > 10 ? raw.slice(10) : raw.slice();
+    if (nr.topEl) nr.topEl.innerHTML = recRankHtml(hg.mode, nr.top);
+    if (nr.cardsEl) {
+      nr.cardsEl.className = 'vd-rec-cards ' + (nr.listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
+      nr.cardsEl.innerHTML = recCardsHtml(hg.mode, nr.items, nr.listOn);
+    }
+    nrEmpty(nr, nr.items.length ? '' : '这一天还没有上新');
+    if (nr.moreEl) nr.moreEl.hidden = true;
+    nr.loading = false;
+  }
+  function loadNewReleaseMore(hg, nr, token, seq) {
+    if (!nr || nr.loading || !nr.cursor) return;
+    nr.loading = true;
+    const gen = nr.gen;
+    const cur = nr.cursor;
+    if (nr.moreEl) nr.moreEl.hidden = false;
+    FM.video.feed(hg.mode, hg.channel, cur, nr.day ? 'date=' + nr.day : '').then(function (fd) {
+      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
+      nr.loading = false;
+      if (nr.moreEl) nr.moreEl.hidden = true;
+      const more = (fd && fd.items) || [];
+      const nextCursor = feedCursor(fd);
+      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
+      nr.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
+      if (!more.length) { nr.cursor = ''; return; }
+      const fresh = nrDedupe(more, nr.seen);
+      if (!fresh.length) return;
+      nr.items = nr.items.concat(fresh);
+      if (nr.cardsEl) {
+        nrEmpty(nr, '');
+        nr.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(hg.mode, fresh, nr.listOn));
+      }
+      /* 追加后仍撑不满一屏（桌面 6 列 / 少量结果）时继续续页，否则 scroll 永远不触发 */
+      nrFillCheck(hg, nr, token, seq);
+    }).catch(function () {
+      if (ST.hg === hg && hg.newrel === nr && hg.seq === seq && nr.gen === gen) {
+        nr.loading = false;
+        if (nr.moreEl) nr.moreEl.hidden = true;
+      }
+    });
+  }
+  /* 内容撑不满一屏时无法靠 scroll 触发翻页，需主动续页；首屏除去 Top 10 后不足 6 张同 MyDouyin 规则 */
+  function nrFillCheck(hg, nr, token, seq) {
+    if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token) return;
+    if (nr.loading || !nr.cursor) return;
+    const st = nr.stage;
+    if (nr.items.length < 6 || !st || st.scrollHeight <= st.clientHeight + 1) loadNewReleaseMore(hg, nr, token, seq);
+  }
+  function selectNrDay(hg, nr, day, token, seq) {
+    if (!nr || !day) return;
+    const gen = ++nr.gen;
+    nr.day = day;
+    nr.failed = false;
+    nr.loading = false;
+    nr.cursor = '';
+    nr.top = [];
+    nr.items = [];
+    nr.seen = new Set();
+    if (nr.topEl) nr.topEl.innerHTML = '';
+    if (nr.moreEl) nr.moreEl.hidden = true;
+    if (nr.cardsEl) { nr.cardsEl.innerHTML = ''; nr.cardsEl.hidden = true; }
+    nrEmpty(nr, '正在加载…');
+    nr.stage.scrollTop = 0;
+    FM.video.feed(hg.mode, hg.channel, '', 'date=' + day).then(function (fd) {
+      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
+      paintNrFirst(hg, nr, fd);
+      nrFillCheck(hg, nr, token, seq);
+    }).catch(function () {
+      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
+      nr.loading = false;
+      nr.failed = true;
+      nrEmpty(nr, '加载失败，请稍后重试');
+    });
+  }
+  function wireNewReleases(hg, stage, sec, fd, token, seq) {
+    const nr = hg.newrel = {
+      stage: stage,
+      datesEl: stage.querySelector('.vd-nr-dates'),
+      topEl: stage.querySelector('[data-vd-nr-top]'),
+      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
+      emptyEl: stage.querySelector('[data-vd-nr-empty]'),
+      moreEl: stage.querySelector('[data-vd-rec-more]'),
+      day: sec.day, listOn: !!sec.listOn,
+      top: [], items: [], seen: new Set(),
+      cursor: '', loading: false, failed: false, gen: 0
+    };
+    paintNrFirst(hg, nr, fd);
+    nrScrollDay(nr, false);
+    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
+    stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token) return;
+      if (nr.loading || !nr.cursor) return;
+      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadNewReleaseMore(hg, nr, token, seq);
+    }, { passive: true });
+    /* 首屏除去 Top 10 后不足 6 张或内容撑不满一屏（桌面 6 列）时主动补一页 */
+    nrFillCheck(hg, nr, token, seq);
+  }
+
   /* ── 红果「榜单」(rank) 频道：筛选（内容 + 榜单组）+ 完整榜单（海报/列表）+ 滚动到底自动续页 ──
      效果图 plan/video-hongguo-rank-mockup.html（对照 MyDouyin FilterChipBar / HongguoViewToggle）。
      sidecar feed 实测：filters = content(全部/系列剧/漫剧/真人剧/AI剧)
@@ -946,467 +1407,6 @@
           '<button type="button" class="vd-btn" data-vd-act="rankRetry">重试</button>';
       }
     });
-  }
-
-  /* ── 红果「分类」(category)：筛选胶囊条 + 全部剧场（海报/列表）+ 滚动到底自动续页 ──
-     sidecar feed 实测：首屏 18 条 + nextCursor/hasMore；filters 9 组（体裁/主题/设定/背景/推荐/类型/状态/受众/时间）。
-     filter 传参为整体字符串「key=value&key2=value2」，空值/各组默认首项不发；切筛选重置列表/游标/去重集并带同一 filter 续页。
-     category 条目无 contentTypeLabel：列表视图剧种胶囊按所选体裁兜底，未选体裁时隐藏胶囊。
-     实测仅选主题（未选体裁）上游可能返回 0 条 → 空结果态显示已选条件 + 清除筛选 / 单项移除。 */
-  function catFirstValue(g) {
-    const o = g && g.options && g.options[0];
-    return o && o.value != null ? String(o.value) : '';
-  }
-  function catGroupValue(cat, g) {
-    const v = cat.sel[g.key];
-    return v == null ? catFirstValue(g) : String(v);
-  }
-  function catActiveCount(cat) {
-    let n = 0;
-    (cat.filters || []).forEach(function (g) {
-      if (!g) return;
-      const v = catGroupValue(cat, g);
-      if (v && v !== catFirstValue(g)) n++;
-    });
-    return n;
-  }
-  function catFilterQuery(cat) {
-    const parts = [];
-    (cat.filters || []).forEach(function (g) {
-      if (!g) return;
-      const v = catGroupValue(cat, g);
-      if (v && v !== catFirstValue(g)) parts.push(encodeURIComponent(String(g.key)) + '=' + encodeURIComponent(v));
-    });
-    return parts.join('&');
-  }
-  function catKindFallback(cat) {
-    const g = (cat.filters || []).find(function (x) { return x && x.key === 'genre'; });
-    if (!g) return '';
-    return HG_GENRE_KIND[catGroupValue(cat, g)] || '';
-  }
-  function catActiveTags(cat) {
-    const tags = [];
-    (cat.filters || []).forEach(function (g, gi) {
-      if (!g) return;
-      const cur = catGroupValue(cat, g);
-      if (!cur || cur === catFirstValue(g)) return;
-      const opt = (g.options || []).find(function (o) { return String(o && o.value != null ? o.value : '') === cur; });
-      tags.push({ gi: gi, k: String(g.label || ''), v: String(opt ? opt.label : cur) });
-    });
-    return tags;
-  }
-  function catChipHtml(attrs, on, html) {
-    return '<button type="button" class="vd-cat-chip' + (on ? ' on' : '') + '" ' + attrs + '>' + html + '</button>';
-  }
-  function catBarHtml(cat) {
-    const groups = cat.filters || [];
-    if (!groups.length) return '';
-    const open = !!cat.open;
-    const active = catActiveCount(cat);
-    const collapsible = groups.length > 1;
-    const count = open || !collapsible ? groups.length : 1;
-    let html = '';
-    for (let i = 0; i < count; i++) {
-      const g = groups[i];
-      if (!g) continue;
-      let row = '';
-      if (i === 0 && collapsible) {
-        const label = open ? '收起' : (active > 0 ? '筛选 · ' + active : '筛选');
-        row += catChipHtml('data-vd-act="hgCatToggle" aria-expanded="' + (open ? 'true' : 'false') + '"', open || active > 0,
-          IC.chevD + '<span>' + esc(label) + '</span>');
-      }
-      (g.options || []).forEach(function (o, oi) {
-        const val = o && o.value != null ? String(o.value) : '';
-        const on = catGroupValue(cat, g) === val;
-        row += catChipHtml('data-vd-act="hgCatOpt" data-vd-fg="' + i + '" data-vd-fo="' + oi + '" aria-pressed="' + (on ? 'true' : 'false') + '"', on,
-          esc(o && o.label != null ? o.label : val));
-      });
-      html += '<div class="vd-cat-frow" role="group" aria-label="' + esc(String(g.label || '')) + '">' + row + '</div>';
-    }
-    return html;
-  }
-  function catEmptyHtml(cat) {
-    if (cat.error) {
-      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
-        '<h3>加载失败</h3><p>' + esc(cat.error) + '</p>' +
-        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
-    }
-    const tags = catActiveTags(cat);
-    if (!tags.length) {
-      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
-        '<h3>这里没有内容</h3><p>稍后再试，或刷新页面重新加载</p>' +
-        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
-    }
-    return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
-      '<h3>没有找到符合条件的短剧</h3>' +
-      '<p>当前筛选范围太窄，试试放宽条件，或清除后重新选择</p>' +
-      '<div class="vd-cat-etags">' + tags.map(function (t) {
-        return '<button type="button" class="vd-cat-etag" data-vd-act="hgCatTag" data-vd-fg="' + t.gi + '" aria-label="移除筛选 ' + esc(t.k + ' ' + t.v) + '"><b>' + esc(t.k) + '</b>· ' + esc(t.v) + IC.close + '</button>';
-      }).join('') + '</div>' +
-      '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatReset">清除筛选</button>';
-  }
-  function buildCategoryStage(hg, items, cursor, filters) {
-    const listOn = hgViewListPref();
-    const st = document.createElement('div');
-    st.className = 'vd-hgstage vd-rec vd-theater vd-cat';
-    st.innerHTML =
-      '<div class="vd-cat-bar" data-vd-cat-bar></div>' +
-      '<div class="vd-cat-loading" data-vd-cat-loading hidden><span class="vd-hgspin"></span><em>加载中…</em></div>' +
-      '<div class="vd-rec-sechead" data-vd-cat-head hidden><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
-      '<div class="vd-rec-cards" data-vd-rec-cards hidden></div>' +
-      '<div class="vd-cat-empty" data-vd-cat-empty hidden></div>' +
-      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
-    return { st: st, items: (items || []).slice(), cursor: cursor || '', listOn: listOn, filters: Array.isArray(filters) ? filters.slice() : [] };
-  }
-  function paintCategoryBar(cat) {
-    if (!cat || !cat.barEl) return;
-    const prevRows = cat.barEl.querySelectorAll('.vd-cat-frow');
-    const scrollLefts = [];
-    for (let i = 0; i < prevRows.length; i++) scrollLefts.push(prevRows[i].scrollLeft);
-    let focused = null;
-    try {
-      const a = document.activeElement;
-      if (a && cat.barEl.contains(a)) {
-        focused = { act: a.getAttribute('data-vd-act') || '', fg: a.getAttribute('data-vd-fg') || '', fo: a.getAttribute('data-vd-fo') || '' };
-      }
-    } catch (e) {}
-    cat.barEl.innerHTML = catBarHtml(cat);
-    const rows = cat.barEl.querySelectorAll('.vd-cat-frow');
-    for (let i = 0; i < rows.length && i < scrollLefts.length; i++) {
-      if (scrollLefts[i]) rows[i].scrollLeft = scrollLefts[i];
-    }
-    /* 重绘后把焦点还给刚操作过的胶囊，键盘操作不跳回页面顶部 */
-    if (focused && focused.act) {
-      let sel = '[data-vd-act="' + focused.act + '"]';
-      if (focused.fg) sel += '[data-vd-fg="' + focused.fg + '"]';
-      if (focused.fo) sel += '[data-vd-fo="' + focused.fo + '"]';
-      try {
-        const next = cat.barEl.querySelector(sel);
-        if (next) next.focus({ preventScroll: true });
-      } catch (e) {}
-    }
-  }
-  function paintCategory(cat, paintBar) {
-    if (!cat) return;
-    if (paintBar) paintCategoryBar(cat);
-    const empty = !cat.fetching && (!!cat.error || !cat.items.length);
-    if (cat.headEl) cat.headEl.hidden = cat.fetching || !cat.items.length;
-    if (cat.loadEl) cat.loadEl.hidden = !cat.fetching;
-    if (cat.cardsEl) {
-      cat.cardsEl.hidden = empty || cat.fetching || !cat.items.length;
-      if (cat.cardsEl.hidden) {
-        cat.cardsEl.innerHTML = '';
-      } else {
-        cat.cardsEl.className = 'vd-rec-cards ' + (cat.listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
-        cat.cardsEl.innerHTML = recCardsHtml(cat.mode, cat.items, cat.listOn, catKindFallback(cat));
-      }
-    }
-    if (cat.emptyEl) {
-      cat.emptyEl.hidden = !empty;
-      cat.emptyEl.innerHTML = empty ? catEmptyHtml(cat) : '';
-    }
-    if (cat.moreEl) cat.moreEl.hidden = !cat.loading;
-  }
-  function catDedupe(list, seen) {
-    const out = [];
-    (list || []).forEach(function (it) {
-      const id = String((it && it.id) || '');
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      out.push(it);
-    });
-    return out;
-  }
-  function loadCategoryMore(hg, cat, token, seq) {
-    if (!cat || cat.fetching || cat.loading || !cat.cursor) return;
-    const gen = cat.gen;
-    cat.loading = true;
-    if (cat.moreEl) cat.moreEl.hidden = false;
-    const cur = cat.cursor;
-    FM.video.feed(hg.mode, cat.channel, cur, catFilterQuery(cat)).then(function (fd) {
-      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
-      cat.loading = false;
-      if (cat.moreEl) cat.moreEl.hidden = true;
-      const more = (fd && fd.items) || [];
-      const nextCursor = feedCursor(fd);
-      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
-      cat.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
-      if (!more.length) { cat.cursor = ''; return; }
-      const fresh = catDedupe(more, cat.seen);
-      if (!fresh.length) return;
-      cat.items = cat.items.concat(fresh);
-      if (cat.cardsEl) cat.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(cat.mode, fresh, cat.listOn, catKindFallback(cat)));
-      catFill(hg, cat, token, seq);
-    }).catch(function () {
-      if (ST.hg === hg && hg.cat === cat && hg.seq === seq && token === ST.token && cat.gen === gen) {
-        cat.loading = false;
-        if (cat.moreEl) cat.moreEl.hidden = true;
-      }
-    });
-  }
-  /* 内容撑不满一屏（桌面 6 列 / 筛选后少量结果）时无法靠 scroll 触发续页，主动补页 */
-  function catFill(hg, cat, token, seq) {
-    if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
-    if (cat.fetching || cat.loading || !cat.cursor) return;
-    const st = cat.stage;
-    if (cat.items.length < 6 || !st || st.scrollHeight <= st.clientHeight + 1) loadCategoryMore(hg, cat, token, seq);
-  }
-  function reloadCategory(hg, cat, token, seq) {
-    if (!cat) return;
-    const gen = ++cat.gen;
-    cat.fetching = true;
-    cat.loading = false;
-    cat.error = '';
-    cat.cursor = '';
-    cat.items = [];
-    cat.seen = new Set();
-    if (cat.stage) { try { cat.stage.scrollTop = 0; } catch (e) {} }
-    paintCategory(cat, true);
-    const filter = catFilterQuery(cat);
-    FM.video.feed(hg.mode, cat.channel, '', filter).then(function (fd) {
-      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
-      cat.fetching = false;
-      if (fd && Array.isArray(fd.filters) && fd.filters.length && !cat.filters.length) cat.filters = fd.filters.slice();
-      const list = (fd && fd.items) || [];
-      cat.seen = new Set();
-      cat.items = catDedupe(list, cat.seen);
-      const nextCursor = feedCursor(fd);
-      cat.cursor = nextCursor && !(fd && fd.hasMore === false) ? nextCursor : '';
-      paintCategory(cat, true);
-      catFill(hg, cat, token, seq);
-    }).catch(function (e) {
-      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
-      cat.fetching = false;
-      cat.error = (e && e.message) || '分类内容加载失败';
-      paintCategory(cat, true);
-    });
-  }
-  function wireCategory(hg, sec, items, cursor, filters, token, seq) {
-    const stage = sec.st;
-    const cat = hg.cat = {
-      mode: hg.mode,
-      channel: hg.channel,
-      stage: stage,
-      filters: (filters || []).slice(),
-      sel: Object.create(null),
-      open: false,
-      items: items.slice(),
-      seen: new Set(),
-      cursor: cursor || '',
-      loading: false,
-      fetching: false,
-      error: '',
-      gen: 0,
-      listOn: !!sec.listOn,
-      barEl: stage.querySelector('[data-vd-cat-bar]'),
-      loadEl: stage.querySelector('[data-vd-cat-loading]'),
-      headEl: stage.querySelector('[data-vd-cat-head]'),
-      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
-      emptyEl: stage.querySelector('[data-vd-cat-empty]'),
-      moreEl: stage.querySelector('[data-vd-rec-more]')
-    };
-    cat.seen = new Set(cat.items.map(function (x) { return String(x.id || ''); }));
-    paintCategory(cat, true);
-    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
-    stage.addEventListener('scroll', function () {
-      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
-      if (cat.fetching || cat.loading || !cat.cursor) return;
-      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadCategoryMore(hg, cat, token, seq);
-    }, { passive: true });
-    /* 首屏不足 6 条或内容撑不满一屏时主动补一页（与推荐 / 剧场 / 上新同一口径） */
-    catFill(hg, cat, token, seq);
-  }
-
-
-  /* ── 红果「上新」(new_releases)：日期胶囊 + Top 10 热播榜 + 全部剧场（海报/列表）+ 滚动续页 ──
-     sidecar feed 实测：首屏 15 条（未来日期 24 条）+ filters[0].key=date（15 天，默认当天）
-     + nextCursor/hasMore；filter 形式 date=YYYYMMDD。
-     Top 10 取首屏前 10 条（仅首屏决定，后续翻页不重排、不追加），并从「全部剧场」移除；
-     首屏不足 11 条时不展示 Top 10，全部进「全部剧场」。 */
-  function hgTodayYmd() {
-    try { return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10).replace(/-/g, ''); }
-    catch (e) { return ''; }
-  }
-  function hgDateOptions(fd) {
-    const fs = (fd && fd.filters) || [];
-    const g = fs.find(function (x) { return x && x.key === 'date'; }) ||
-      fs.find(function (x) { return x && Array.isArray(x.options) && x.options.length; });
-    return (g && g.options) || [];
-  }
-  function nrDatesHtml(options, activeDay) {
-    return options.map(function (o) {
-      const v = String((o && o.value) || '');
-      const on = v === activeDay;
-      return '<button type="button" class="vd-nr-day' + (on ? ' on' : '') + '" data-vd-act="nrDate" data-vd-day="' + esc(v) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
-        esc(String((o && o.label) || v)) + '</button>';
-    }).join('');
-  }
-  function nrScrollDay(nr, smooth) {
-    if (!nr || !nr.datesEl) return;
-    const el = nr.datesEl.querySelector('.vd-nr-day.on');
-    if (!el) return;
-    const want = Math.max(0, el.offsetLeft - 16);
-    if (Math.abs(nr.datesEl.scrollLeft - want) < 6) return;
-    try { nr.datesEl.scrollTo({ left: want, behavior: smooth ? 'smooth' : 'auto' }); }
-    catch (e) { nr.datesEl.scrollLeft = want; }
-  }
-  function recRankHtml(mode, top) {
-    if (!top || !top.length) return '';
-    return '<div class="vd-nr-rkhead"><h2>Top 10 热播榜</h2></div>' +
-      '<div class="vd-nr-rkrail" role="group" aria-label="Top 10 热播榜">' + top.map(function (it, i) {
-        const id = String((it && it.id) || '');
-        const title = hgTitleOf(it);
-        const cover = FM.video.imageUrl(it.cover);
-        const metric = hgMetricText(it);
-        const ten = i === 9 ? ' ten' : '';
-        return '<button type="button" class="vd-nr-rk' + ten + '" data-vd-card="' + esc(mode + '|detail|' + id) + '" aria-label="第 ' + (i + 1) + ' 名 ' + esc(title) + '">' +
-          '<b class="vd-nr-num tnum" aria-hidden="true">' + (i + 1) + '</b>' +
-          '<span class="vd-nr-rkp">' +
-            (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
-            (metric ? '<em class="vd-nr-heat tnum">' + esc(metric) + '</em>' : '') +
-          '</span>' +
-        '</button>';
-      }).join('') + '</div>';
-  }
-  function buildNewReleaseStage(hg, fd) {
-    const options = hgDateOptions(fd);
-    const today = hgTodayYmd();
-    let day = '';
-    if (options.length) {
-      const hit = options.find(function (o) { return String((o && o.value) || '') === today; });
-      day = String(((hit || options[0]) || {}).value || '');
-    }
-    const listOn = hgViewListPref();
-    const st = document.createElement('div');
-    st.className = 'vd-hgstage vd-rec vd-newrel';
-    st.innerHTML =
-      (options.length ? '<div class="vd-nr-dates" role="group" aria-label="日期筛选">' + nrDatesHtml(options, day) + '</div>' : '') +
-      '<div class="vd-nr-top" data-vd-nr-top></div>' +
-      '<div class="vd-rec-sechead"><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
-      '<div class="vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid') + '" data-vd-rec-cards></div>' +
-      '<div class="vd-rec-empty" data-vd-nr-empty hidden></div>' +
-      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
-    return { st: st, options: options, day: day, listOn: listOn };
-  }
-  function nrEmpty(nr, msg) {
-    if (nr.emptyEl) {
-      nr.emptyEl.textContent = msg || '';
-      nr.emptyEl.hidden = !msg;
-    }
-    if (nr.cardsEl) nr.cardsEl.hidden = !!msg;
-  }
-  function nrDedupe(list, seen) {
-    const out = [];
-    (list || []).forEach(function (it) {
-      const id = String((it && it.id) || '');
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      out.push(it);
-    });
-    return out;
-  }
-  function paintNrFirst(hg, nr, fd) {
-    nr.seen = new Set();
-    const raw = nrDedupe((fd && fd.items) || [], nr.seen);
-    const cur = feedCursor(fd);
-    nr.cursor = !(fd && fd.hasMore === false) && cur ? cur : '';
-    nr.top = raw.length > 10 ? raw.slice(0, 10) : [];
-    nr.items = raw.length > 10 ? raw.slice(10) : raw.slice();
-    if (nr.topEl) nr.topEl.innerHTML = recRankHtml(hg.mode, nr.top);
-    if (nr.cardsEl) {
-      nr.cardsEl.className = 'vd-rec-cards ' + (nr.listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
-      nr.cardsEl.innerHTML = recCardsHtml(hg.mode, nr.items, nr.listOn);
-    }
-    nrEmpty(nr, nr.items.length ? '' : '这一天还没有上新');
-    if (nr.moreEl) nr.moreEl.hidden = true;
-    nr.loading = false;
-  }
-  function loadNewReleaseMore(hg, nr, token, seq) {
-    if (!nr || nr.loading || !nr.cursor) return;
-    nr.loading = true;
-    const gen = nr.gen;
-    const cur = nr.cursor;
-    if (nr.moreEl) nr.moreEl.hidden = false;
-    FM.video.feed(hg.mode, hg.channel, cur, nr.day ? 'date=' + nr.day : '').then(function (fd) {
-      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
-      nr.loading = false;
-      if (nr.moreEl) nr.moreEl.hidden = true;
-      const more = (fd && fd.items) || [];
-      const nextCursor = feedCursor(fd);
-      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
-      nr.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
-      if (!more.length) { nr.cursor = ''; return; }
-      const fresh = nrDedupe(more, nr.seen);
-      if (!fresh.length) return;
-      nr.items = nr.items.concat(fresh);
-      if (nr.cardsEl) {
-        nrEmpty(nr, '');
-        nr.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(hg.mode, fresh, nr.listOn));
-      }
-      /* 追加后仍撑不满一屏（桌面 6 列 / 少量结果）时继续续页，否则 scroll 永远不触发 */
-      nrFillCheck(hg, nr, token, seq);
-    }).catch(function () {
-      if (ST.hg === hg && hg.newrel === nr && hg.seq === seq && nr.gen === gen) {
-        nr.loading = false;
-        if (nr.moreEl) nr.moreEl.hidden = true;
-      }
-    });
-  }
-  /* 内容撑不满一屏时无法靠 scroll 触发翻页，需主动续页；首屏除去 Top 10 后不足 6 张同 MyDouyin 规则 */
-  function nrFillCheck(hg, nr, token, seq) {
-    if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token) return;
-    if (nr.loading || !nr.cursor) return;
-    const st = nr.stage;
-    if (nr.items.length < 6 || !st || st.scrollHeight <= st.clientHeight + 1) loadNewReleaseMore(hg, nr, token, seq);
-  }
-  function selectNrDay(hg, nr, day, token, seq) {
-    if (!nr || !day) return;
-    const gen = ++nr.gen;
-    nr.day = day;
-    nr.failed = false;
-    nr.loading = false;
-    nr.cursor = '';
-    nr.top = [];
-    nr.items = [];
-    nr.seen = new Set();
-    if (nr.topEl) nr.topEl.innerHTML = '';
-    if (nr.moreEl) nr.moreEl.hidden = true;
-    if (nr.cardsEl) { nr.cardsEl.innerHTML = ''; nr.cardsEl.hidden = true; }
-    nrEmpty(nr, '正在加载…');
-    nr.stage.scrollTop = 0;
-    FM.video.feed(hg.mode, hg.channel, '', 'date=' + day).then(function (fd) {
-      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
-      paintNrFirst(hg, nr, fd);
-      nrFillCheck(hg, nr, token, seq);
-    }).catch(function () {
-      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token || nr.gen !== gen) return;
-      nr.loading = false;
-      nr.failed = true;
-      nrEmpty(nr, '加载失败，请稍后重试');
-    });
-  }
-  function wireNewReleases(hg, stage, sec, fd, token, seq) {
-    const nr = hg.newrel = {
-      stage: stage,
-      datesEl: stage.querySelector('.vd-nr-dates'),
-      topEl: stage.querySelector('[data-vd-nr-top]'),
-      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
-      emptyEl: stage.querySelector('[data-vd-nr-empty]'),
-      moreEl: stage.querySelector('[data-vd-rec-more]'),
-      day: sec.day, listOn: !!sec.listOn,
-      top: [], items: [], seen: new Set(),
-      cursor: '', loading: false, failed: false, gen: 0
-    };
-    paintNrFirst(hg, nr, fd);
-    nrScrollDay(nr, false);
-    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
-    stage.addEventListener('scroll', function () {
-      if (ST.hg !== hg || hg.newrel !== nr || hg.seq !== seq || token !== ST.token) return;
-      if (nr.loading || !nr.cursor) return;
-      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadNewReleaseMore(hg, nr, token, seq);
-    }, { passive: true });
-    /* 首屏除去 Top 10 后不足 6 张或内容撑不满一屏（桌面 6 列）时主动补一页 */
-    nrFillCheck(hg, nr, token, seq);
   }
 
   /* ── 三个子页 ── */

@@ -492,7 +492,6 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
 .vd-rec-more { padding: 14px 0 0; text-align: center; font-size: 11.5px; color: var(--dim); }
 .vd-rec-more::before { content: "•••"; margin-right: 7px; letter-spacing: 2px; opacity: .5; }
 .vd-rec-empty { padding: 24px 16px; text-align: center; font-size: 13px; color: var(--txt-2); }
-
 .vd-rec-pbd.soon { background: #B4351F; }
 .vd-rec-lep.soon { color: var(--vd-accent, #FF4D3D); font-weight: 600; }
 .fm-light .vd-rec-lep.soon { color: #C2271B; }
