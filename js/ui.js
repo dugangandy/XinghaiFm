@@ -10822,6 +10822,20 @@
     return { tabs: tabs, sel: sel };
   }
   /* 把专辑里的视频轨摊平成「影片」条目：单视频专辑用专辑名（支持改名）；连续剧/合集用每集文件名 */
+  /* 剧集/合集判定：专辑里多条视频轨且文件名大多是剧集编号（S01E01 / E01 / EP01 / 第N集…）。
+     影视页据此区分「剧集专辑」（点卡片进详情选集）和「散装影片库」（点卡片直接播这一部），
+     避免「10 MP4」这种一个目录 98 个互不相关 MV 的库里，每张卡片点进去都是 98 首的大专辑。 */
+  const VL_EP_MARK = /(S\d{1,2}\s*E\d{1,3})|(^|[^\dA-Za-z])(?:EP|E)\d{1,3}(?![\dA-Za-z])|第\s*\d+\s*[集话期回]|(^|[^0-9])\d{1,3}\s*[集话](?![0-9])/i;
+  function vlSeriesAlbum(a) {
+    if (!a) return false;
+    const vids = (L.albumTracks(a.id) || []).filter(function (t) { return t && t.kind === 'video'; });
+    if (vids.length < 2) return false;
+    let marked = 0;
+    vids.forEach(function (t) {
+      if (VL_EP_MARK.test(String(t.name || t.title || ''))) marked++;
+    });
+    return marked >= 2 && marked >= vids.length * 0.6;
+  }
   function vlMovieOf(album, track) {
     const one = (album.videoCount || 0) === 1;
     return {
@@ -14873,6 +14887,13 @@
           const aid = actEl.dataset.aid;
           if (!aid) break;
           const host = actEl.closest('[data-browse]');
+          /* 本库浏览 + 多视频非剧集专辑（MV/散装影片目录）：卡片直接播这一部，
+             别把用户带进「整目录 98 首」的大专辑；剧集专辑仍进详情选集 */
+          const album0 = !host && L.album(aid);
+          if (album0 && (album0.videoCount || 0) > 1 && !vlSeriesAlbum(album0)) {
+            P.playAlbum(aid, actEl.dataset.tid);
+            break;
+          }
           if (host && host.dataset.browse) go('#/album/' + aid + '/' + encodeURIComponent(host.dataset.browse));
           else go('#/album/' + aid);
           break;
