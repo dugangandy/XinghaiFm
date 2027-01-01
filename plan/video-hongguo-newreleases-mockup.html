@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星海 FM · 红果「上新」页重构效果图（MyDouyin 风格）</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════
+   星海 FM · 红果「上新」(new_releases) 页重构效果图（单文件、无外链）
+   参考 MyDouyin 安卓端源码（PhoneBrowseScreen.kt / PhoneMediaCards.kt）：
+   · 上新 = 通用 HONGGUO 编辑式信息流：
+       顶部日期筛选 FilterChipBar（page.filters[0].key=date）
+       → Top 10 热播榜 RankedPosterRail（首页前 10 条，从全部剧场移出）
+       → 全部剧场 GridHeader（海报视图 / 列表视图 HongguoViewToggle）
+   · Top 10：2:3 海报 + 背后描边大数字（72sp Black Stroke）+ 右上热度/预约角标；
+     仅首页决定 Top 10，后续翻页不重排、不追加。
+   · 列表视图：复用红果既有 HongguoCompactRow（60×80 封面 + 剧种胶囊 + 集数 + 热度）。
+   · 自动续页：首屏除去 Top 10 后不足 6 条时主动补一页；滚动近底自动加载；
+     cursor 不前进或 hasMore=false 即停。
+   · 待上线卡（未来日期）：badge=待上线、subtitle=预计M月D日上线、score=N万人预约，
+     不可直接起播（extra.reservationOnly=true），点击进详情。
+   数据面（本机 sidecar v0.3.45 已实测）：
+     channels(hongguo) 返回 new_releases「上新」kind=grid；
+     feed(new_releases) → items 15 条/页 + filters[{key:'date', options:15 天}]
+     + nextCursor/hasMore；filter 形式为 date=YYYYMMDD。
+   画板：无参数 = 总览；?shot= 逐屏导出 PNG：
+     poster-dark | list-dark | poster-light | desktop-poster-dark
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 1. 主题令牌（对齐 MyDouyinTokens.kt，与既有 mockup 一致） ── */
+.th-d{
+  --canvas:#000000; --surface:#15161C; --surface-2:#1F2028; --popover:#1B1C23;
+  --well:#181920;
+  --text:rgba(255,255,255,.94); --text-2:rgba(255,255,255,.68); --text-3:rgba(255,255,255,.56);
+  --hair:rgba(255,255,255,.10); --hair-2:rgba(255,255,255,.20);
+  --gold:#FBBF24; --danger:#FF453A;
+  --dock:rgba(34,36,44,.80); --dock-line:rgba(255,255,255,.17); --dock-hi:rgba(255,255,255,.13); --dock-spec:rgba(255,255,255,.22);
+  --bili:#FB7299; --hongguo:#FF4D3D; --live-accent:#10B981; --douyin:#FE2C55;
+  --kind-coral:#FF5A4E; --kind-indigo:#818CF8;
+  --shadow-dock:0 10px 26px rgba(0,0,0,.55);
+  --card-shadow:none;
+  --star-bg:rgba(31,32,40,.72);
+  --num-stroke:rgba(255,255,255,.42);
+  --heat-bg:rgba(0,0,0,.66);
+}
+.th-l{
+  --canvas:#F5F7FB; --surface:#FFFFFF; --surface-2:#EDF1F7; --popover:#FFFFFF;
+  --well:#E4E7EE;
+  --text:rgba(17,20,30,.94); --text-2:rgba(17,20,30,.70); --text-3:rgba(17,20,30,.58);
+  --hair:rgba(15,23,42,.08); --hair-2:rgba(15,23,42,.16);
+  --gold:#D97706; --danger:#DC2626;
+  --dock:rgba(255,255,255,.92); --dock-line:rgba(15,23,42,.12); --dock-hi:rgba(15,23,42,.08); --dock-spec:rgba(255,255,255,.70);
+  --bili:#D64371; --hongguo:#E23D2D; --live-accent:#059669; --douyin:#E61F47;
+  --kind-coral:#E23D2D; --kind-indigo:#4F46E5;
+  --shadow-dock:0 10px 24px rgba(15,23,42,.14);
+  --card-shadow:0 6px 16px rgba(15,23,42,.08);
+  --star-bg:rgba(255,255,255,.86);
+  --num-stroke:rgba(15,23,42,.34);
+  --heat-bg:rgba(15,23,42,.72);
+}
+
+/* ── 2. 画板与截图模式 ── */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;background:#E7E7EF;color:#17171F;
+}
+b,em,i,span,h1,h2,h3,p{margin:0;padding:0;font-style:normal;font-weight:inherit}
+.tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.board{display:flex;flex-wrap:wrap;gap:44px;align-items:flex-start;padding:44px;width:max-content}
+.frame{position:relative;overflow:hidden;color:var(--text);background:var(--canvas)}
+.phone{width:390px;height:844px}
+.board .frame{border-radius:34px;box-shadow:0 30px 70px -30px rgba(20,20,50,.4)}
+.desktop{width:1440px;height:900px}
+.flabel{position:absolute;left:0;top:-30px;font-size:13px;font-weight:600;color:#55557A;letter-spacing:.02em;white-space:nowrap;z-index:20}
+body[data-shot] .flabel{display:none}
+body[data-shot]{background:#101014}
+body[data-shot] .board{display:block;width:auto;padding:0}
+body[data-shot] .frame{display:none;border-radius:0;box-shadow:none;margin:0 auto}
+body[data-shot="poster-dark"] #fPosterD,
+body[data-shot="list-dark"] #fListD,
+body[data-shot="poster-light"] #fPosterL,
+body[data-shot="desktop-poster-dark"] #fDeskPD{display:block}
+body[data-shot="poster-dark"],body[data-shot="list-dark"],body[data-shot="poster-light"]{width:390px;height:844px;overflow:hidden}
+body[data-shot="desktop-poster-dark"]{width:1440px;height:900px;overflow:hidden;background:#000000}
+
+/* ── 3. 图标 / 应用图标 ── */
+.ic{width:20px;height:20px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+.appic{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;font-size:20px;font-weight:800;letter-spacing:-.02em;flex:none;box-shadow:0 2px 6px rgba(0,0,0,.28)}
+.appic.sm{width:28px;height:28px;border-radius:9px;font-size:14px;box-shadow:none}
+.appic.hg{background:#F3F1E9;color:#E23D2D}
+
+/* ── 4. 封面占位（纯 CSS 渐变 + 大字符水印，无外链） ── */
+.cv{position:absolute;inset:0;display:block;overflow:hidden}
+.cv::before{content:"";position:absolute;inset:0;background:radial-gradient(90% 65% at 18% 0%,rgba(255,255,255,.25),transparent 55%),linear-gradient(180deg,transparent 42%,rgba(0,0,0,.46) 100%)}
+.cv::after{content:"";position:absolute;right:-26%;top:-8%;width:82%;aspect-ratio:1;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.24),rgba(255,255,255,0) 72%)}
+.cv b{position:absolute;left:8px;bottom:6px;font-size:32px;line-height:1;font-weight:900;letter-spacing:-.04em;color:rgba(255,255,255,.94);text-shadow:0 3px 12px rgba(0,0,0,.45)}
+.a1{background:linear-gradient(155deg,#10151d 0%,#26303c 46%,#7c2d2a 100%)}
+.a2{background:linear-gradient(150deg,#2a160f 0%,#a94d2a 52%,#f0b35e 100%)}
+.a3{background:linear-gradient(150deg,#060f20 0%,#1c3a8a 52%,#5ea0f2 100%)}
+.a4{background:linear-gradient(150deg,#f2e6d2 0%,#d9b789 46%,#a63b2d 100%)}
+.a5{background:linear-gradient(150deg,#0a241f 0%,#1f6f5c 52%,#a7e0c3 100%)}
+.a6{background:linear-gradient(150deg,#07131f 0%,#1b4965 55%,#a8dadc 100%)}
+.a7{background:linear-gradient(150deg,#0e1620 0%,#2b4759 55%,#8fb8ce 100%)}
+.a8{background:linear-gradient(150deg,#171c26 0%,#3a5068 55%,#93a9bd 100%)}
+.a9{background:linear-gradient(150deg,#1a1035 0%,#5b2e91 52%,#f0abfc 100%)}
+.a10{background:linear-gradient(150deg,#2b1a06 0%,#8a5a12 52%,#f5c66b 100%)}
+
+/* ── 5. 星海 FM 底部胶囊 tabbar（PhoneShell dock 规格，与既有 mockup 一致） ── */
+.dockzone{position:absolute;left:0;right:0;bottom:0;z-index:8}
+.dockzone::before{content:"";position:absolute;left:0;right:0;bottom:0;height:92px;
+  background:linear-gradient(180deg,rgba(0,0,0,0) 0%,var(--canvas) 94%);pointer-events:none}
+.th-l .dockzone::before{background:linear-gradient(180deg,rgba(245,247,251,0) 0%,var(--canvas) 94%)}
+.dock{
+  position:relative;margin:0 14px 8px;height:62px;border-radius:31px;
+  background:var(--dock);border:1px solid var(--dock-line);
+  box-shadow:var(--shadow-dock),inset 0 1px 0 var(--dock-spec);
+  display:flex;align-items:stretch;padding:5px 6px;
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+.dtab{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:26px}
+.dtab .ic{width:20px;height:20px;color:var(--text-2)}
+.dtab span{font-size:10.5px;line-height:12px;font-weight:500;color:var(--text-2)}
+.dtab.on .ic,.dtab.on span{color:var(--accent,var(--bili))}
+.dtab.on::before{content:"";position:absolute;inset:4px 6px;border-radius:22px;background:var(--dock-hi)}
+.dtab.on .ic,.dtab.on span{position:relative}
+
+/* ── 6. 红果频道固定顶栏（非沉浸态用主题令牌） ── */
+.hhead{position:absolute;left:0;right:0;top:0;z-index:6;height:88px;padding:40px 14px 0 12px;
+  display:flex;align-items:center;gap:8px;background:var(--canvas)}
+.brandpill{display:flex;align-items:center;gap:5px;height:34px;padding:0 7px 0 4px;border-radius:17px;flex:none;
+  background:var(--surface-2);border:1px solid var(--hair)}
+.brandpill .ic{width:13px;height:13px;color:var(--text-2)}
+.ctabs{display:flex;align-items:center;flex:1;min-width:0;overflow:hidden;padding:0}
+.ctabs-in{display:flex;align-items:center;gap:13px;flex:none;transform:translateX(-86px)}
+.ctab{position:relative;flex:none;padding:10px 2px;font-size:15.5px;line-height:20px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.ctab.on{color:var(--text);font-weight:700}
+.ctab.on::after{content:"";position:absolute;left:50%;transform:translateX(-50%);bottom:2px;width:20px;height:3px;border-radius:2px;background:var(--accent,var(--hongguo))}
+.th-d .ctab.on::after{background:#fff}
+
+/* ── 7. 上新页内容（滚动区） ── */
+.hgscroll{position:absolute;left:0;right:0;top:88px;bottom:0;overflow:hidden;background:var(--canvas)}
+
+/* 7.1 日期筛选胶囊条（横向滚动、默认选中当天，点击切换时重置 Top10/网格并带 date=YYYYMMDD 重新拉取） */
+.dates{display:flex;gap:8px;padding:10px 16px 2px;overflow:hidden}
+.dchip{flex:none;height:34px;padding:0 13px;border-radius:17px;display:inline-flex;align-items:center;
+  background:var(--surface);border:1px solid var(--hair);color:var(--text-2);
+  font-size:13px;font-weight:600;line-height:1;white-space:nowrap}
+.dchip.on{background:var(--accent,var(--hongguo));border-color:var(--accent,var(--hongguo));color:#fff;font-weight:700;
+  box-shadow:0 6px 14px -8px rgba(255,77,61,.75)}
+
+/* 7.2 Top 10 热播榜（RankedPosterRail：描边大数字 + 2:3 海报 + 右上热度角标） */
+.rkhead{margin:14px 16px 10px;display:flex;align-items:center}
+.rkhead h2{font-size:18px;line-height:24px;font-weight:700;color:var(--text);white-space:nowrap}
+.rkrail{display:flex;gap:8px;padding:0 16px;overflow:hidden}
+.rk{position:relative;flex:none;width:136px;height:150px}
+.rknum{position:absolute;left:0;bottom:-6px;z-index:0;
+  font-size:66px;line-height:1;font-weight:900;letter-spacing:-.05em;
+  color:transparent;-webkit-text-stroke:1.6px var(--num-stroke);font-family:Arial,Helvetica,sans-serif}
+.rkp{position:absolute;left:36px;top:0;width:100px;height:150px;border-radius:12px;overflow:hidden;
+  background:var(--surface-2);box-shadow:0 10px 22px -12px rgba(0,0,0,.55)}
+.rkp .cv b{font-size:24px;left:6px;bottom:5px}
+.rkp .cv::before{background:radial-gradient(90% 65% at 18% 0%,rgba(255,255,255,.25),transparent 55%),linear-gradient(180deg,transparent 50%,rgba(0,0,0,.42) 100%)}
+.rkheat{position:absolute;right:5px;top:5px;z-index:2;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:var(--heat-bg);color:#fff;font-size:9.5px;font-weight:600;line-height:1;white-space:nowrap}
+.rkmore{position:relative;flex:none;width:36px;height:150px}
+
+/* 7.3 全部剧场 + 海报/列表切换（HongguoViewToggle：32dp 胶囊 chip） */
+.sechead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 16px 10px}
+.sechead h2{font-size:18px;line-height:24px;font-weight:700;color:var(--text);white-space:nowrap}
+.vtoggle{display:flex;align-items:center;gap:6px}
+.vchip{height:32px;padding:0 12px;border-radius:16px;display:inline-flex;align-items:center;gap:5px;
+  background:var(--surface);border:1px solid var(--hair);color:var(--text-2);font-size:12.5px;font-weight:500;white-space:nowrap}
+.vchip .ic{width:14px;height:14px}
+.vchip.on{background:var(--accent,var(--hongguo));border-color:var(--accent,var(--hongguo));color:#fff;font-weight:600}
+
+/* 7.4 海报视图（DramaPosterCard：3:4、3 列、圆角 14、右上热度、右下全N集、两行标题 + meta） */
+.pgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px;padding:0 16px}
+.pcard{display:flex;flex-direction:column;min-width:0}
+.pcover{position:relative;display:block;width:100%;aspect-ratio:3/4;border-radius:14px;overflow:hidden;background:var(--surface-2);box-shadow:var(--card-shadow)}
+.pcover .cv b{font-size:34px}
+.pbd{position:absolute;right:6px;bottom:6px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(0,0,0,.72);color:#fff;font-size:10.5px;font-weight:600;line-height:1;white-space:nowrap}
+.pbd.soon{background:#B4351F;color:#fff}
+.ptop{position:absolute;right:6px;top:6px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;
+  background:rgba(32,26,14,.84);color:var(--gold);font-size:10px;font-weight:600;line-height:1;white-space:nowrap}
+.pcard h3{margin-top:6px;font-size:13.5px;line-height:19px;font-weight:500;color:var(--text);height:38px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.pcard .pmeta{margin-top:2px;font-size:12px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 7.5 列表视图（HongguoCompactRow：60×80 封面 + 2 行标题 + 剧种胶囊 + 集数 + 热度） */
+.plist{display:flex;flex-direction:column;gap:12px;padding:0 16px}
+.lcard{display:flex;align-items:center;gap:12px;padding:8px;border-radius:14px;background:var(--surface);border:1px solid var(--hair);box-shadow:var(--card-shadow)}
+.lcover{position:relative;width:60px;height:80px;border-radius:10px;overflow:hidden;flex:none}
+.lcover .cv b{font-size:25px;left:5px;bottom:4px}
+.lmain{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.lmain h3{font-size:13.5px;line-height:19px;font-weight:500;color:var(--text);height:38px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.lrow{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.lkind{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 7px;border-radius:999px;flex:none;
+  background:color-mix(in srgb,var(--kind-coral) 15%,transparent);color:var(--kind-coral);font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
+.lkind i{width:5px;height:5px;border-radius:50%;background:currentColor;display:block}
+.lkind.comic{background:color-mix(in srgb,var(--kind-indigo) 16%,transparent);color:var(--kind-indigo)}
+.lep{font-size:12px;line-height:16px;color:var(--text-2);white-space:nowrap}
+.lscore{min-width:0;font-size:12px;line-height:16px;color:var(--gold);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lsub{font-size:12px;line-height:16px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lchev{flex:none;color:var(--text-3);display:grid;place-items:center}
+.lchev .ic{width:16px;height:16px}
+.more-hint{display:flex;justify-content:center;padding:14px 0 0;font-size:11.5px;color:var(--text-3)}
+
+/* ── 8. 桌面端（沿用既有 mockup 的 216px 侧栏壳层） ── */
+.desk{position:absolute;inset:0;display:grid;grid-template-columns:216px 1fr;background:var(--canvas);color:var(--text)}
+.dside{border-right:1px solid var(--hair);background:var(--surface);padding:18px 12px;display:flex;flex-direction:column;gap:4px}
+.dlogo{display:flex;align-items:center;gap:9px;padding:4px 8px 16px}
+.dlogo .bp{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,#38BDF8 0%,#0EA5E9 100%);color:#fff}
+.dlogo .bp svg{width:17px;height:17px}
+.dlogo b{font-size:16px;font-weight:800;letter-spacing:-.02em}
+.dnav{display:flex;align-items:center;gap:10px;height:38px;padding:0 10px;border-radius:11px;font-size:14px;font-weight:500;color:var(--text-2)}
+.dnav .ic{width:17px;height:17px}
+.dnav.on{background:var(--surface-2);color:var(--text);font-weight:600}
+.dnav.on .ic{color:var(--accent,var(--hongguo))}
+.dgroup{margin:14px 8px 4px;font-size:11px;font-weight:600;color:var(--text-3);letter-spacing:.03em}
+.dsrc{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:10px;font-size:13.5px;color:var(--text-2)}
+.dsrc .dot{width:6px;height:6px;border-radius:50%;background:var(--text-3)}
+.dsrc.on{background:color-mix(in srgb,var(--accent,var(--hongguo)) 12%,transparent);color:var(--text);font-weight:600}
+.dsrc.on .dot{background:var(--accent,var(--hongguo))}
+.dmain{display:flex;flex-direction:column;min-width:0;min-height:0}
+.dtop{height:56px;flex:none;display:flex;align-items:center;gap:14px;padding:0 24px;border-bottom:1px solid var(--hair);background:var(--surface)}
+.dsearch{width:360px;height:34px;border-radius:17px;background:var(--surface-2);display:flex;align-items:center;gap:7px;padding:0 12px;color:var(--text-3);font-size:13px}
+.dsearch .ic{width:15px;height:15px}
+.dtop .sp{flex:1}
+.duser{width:30px;height:30px;border-radius:50%;background:var(--surface-2);display:grid;place-items:center;color:var(--text-2)}
+.dsub{height:54px;flex:none;display:flex;align-items:center;gap:14px;padding:0 28px;border-bottom:1px solid var(--hair);background:var(--canvas)}
+.dsub .brandpill{height:32px}
+.dsub .ctabs{flex:none;justify-content:flex-start;padding:0;overflow:visible}
+.dsub .ctabs-in{gap:18px;transform:none}
+.dsub .ctab{padding:10px 4px;font-size:15px}
+.dsub .ctab.on::after{width:18px}
+.dsub .vsource{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-3)}
+.dscroll{flex:1;min-height:0;overflow:hidden;padding:18px 28px 0}
+.dscroll .dates{padding:0 0 2px;overflow:visible}
+.dscroll .rkhead{margin:16px 0 10px}
+.dscroll .rkrail{padding:0;overflow:hidden}
+.dscroll .sechead{margin:16px 0 10px}
+.dpgrid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px 14px}
+
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 13a8 8 0 0 1 16 0M4 13v4a2 2 0 0 0 2 2h1v-6H4zm16 0v4a2 2 0 0 1-2 2h-1v-6h3z"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.7 7.7a6 6 0 0 0 0 8.6M16.3 7.7a6 6 0 0 1 0 8.6M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><circle cx="7" cy="18" r="2.6"/><circle cx="17" cy="16" r="2.6"/><path d="M9.6 18V6.5L21 4v10"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2.5"/><path d="M16 10l5-3v10l-5-3z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 20c.6-3.5 3-5.5 6-5.5s5.4 2 6 5.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16 14.6c2.6.3 4.4 2 5 5.4"/></symbol>
+</svg>
+
+<div class="board">
+
+  <!-- ════════ 1. 红果 · 上新 · 海报视图（深色） ════════ -->
+  <div class="frame phone th-d" id="fPosterD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 上新 · 海报视图（深色）：日期胶囊 + Top 10 热播榜 + 全部剧场（3 列海报）</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><div class="ctabs-in">
+        <b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab on">上新</b><b class="ctab">追剧</b>
+      </div></div>
+    </header>
+    <div class="hgscroll">
+      <div class="dates">
+        <span class="dchip on tnum">12月25日</span>
+        <span class="dchip tnum">12月26日</span>
+        <span class="dchip tnum">12月27日</span>
+        <span class="dchip tnum">12月28日</span>
+        <span class="dchip tnum">12月29日</span>
+        <span class="dchip tnum">12月30日</span>
+      </div>
+
+      <div class="rkhead"><h2>Top 10 热播榜</h2></div>
+      <div class="rkrail">
+        <div class="rk">
+          <b class="rknum tnum">1</b>
+          <span class="rkp"><span class="cv a4"><b>假</b></span><em class="rkheat tnum">379万热度</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">2</b>
+          <span class="rkp"><span class="cv a1"><b>蒙</b></span><em class="rkheat tnum">307万热度</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">3</b>
+          <span class="rkp"><span class="cv a3"><b>诡</b></span><em class="rkheat tnum">332万热度</em></span>
+        </div>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="pgrid">
+        <div class="pcard">
+          <span class="pcover"><span class="cv a2"><b>野</b></span><em class="ptop tnum">308万热度</em><em class="pbd tnum">全60集</em></span>
+          <h3>野蔷薇：错爱</h3>
+          <div class="pmeta">真人剧 · 已上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a5"><b>听</b></span><em class="ptop tnum">304万热度</em><em class="pbd tnum">全86集</em></span>
+          <h3>听懂兽语，我成了万物之主</h3>
+          <div class="pmeta">真人剧 · 已上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a9"><b>反</b></span><em class="ptop tnum">335万热度</em><em class="pbd tnum">全99集</em></span>
+          <h3>反被拿捏！第六季</h3>
+          <div class="pmeta">漫剧 · 已上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a6"><b>剑</b></span><em class="ptop tnum">372万热度</em><em class="pbd tnum">全203集</em></span>
+          <h3>咱家剑宗团宠小师妹第七季</h3>
+          <div class="pmeta">漫剧 · 已上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a10"><b>欺</b></span><em class="ptop tnum">371万热度</em><em class="pbd tnum">全132集</em></span>
+          <h3>从欺骗神明开始第十五季</h3>
+          <div class="pmeta">真人剧 · 已上线</div>
+        </div>
+      </div>
+      <div class="more-hint">正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 2. 红果 · 上新 · 列表视图（深色） ════════ -->
+  <div class="frame phone th-d" id="fListD" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 上新 · 列表视图（深色）：Top 10 保留 + 60×80 行卡（剧种胶囊 / 集数 / 热度）</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><div class="ctabs-in">
+        <b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab on">上新</b><b class="ctab">追剧</b>
+      </div></div>
+    </header>
+    <div class="hgscroll">
+      <div class="dates">
+        <span class="dchip on tnum">12月25日</span>
+        <span class="dchip tnum">12月26日</span>
+        <span class="dchip tnum">12月27日</span>
+        <span class="dchip tnum">12月28日</span>
+        <span class="dchip tnum">12月29日</span>
+        <span class="dchip tnum">12月30日</span>
+      </div>
+
+      <div class="rkhead"><h2>Top 10 热播榜</h2></div>
+      <div class="rkrail">
+        <div class="rk">
+          <b class="rknum tnum">1</b>
+          <span class="rkp"><span class="cv a4"><b>假</b></span><em class="rkheat tnum">379万热度</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">2</b>
+          <span class="rkp"><span class="cv a1"><b>蒙</b></span><em class="rkheat tnum">307万热度</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">3</b>
+          <span class="rkp"><span class="cv a3"><b>诡</b></span><em class="rkheat tnum">332万热度</em></span>
+        </div>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip on"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="plist">
+        <div class="lcard">
+          <span class="lcover"><span class="cv a2"><b>野</b></span></span>
+          <div class="lmain">
+            <h3>野蔷薇：错爱</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全60集</span><span class="lscore tnum">308万热度</span></div>
+            <div class="lsub">已上线</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a5"><b>听</b></span></span>
+          <div class="lmain">
+            <h3>听懂兽语，我成了万物之主</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全86集</span><span class="lscore tnum">304万热度</span></div>
+            <div class="lsub">已上线</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a9"><b>反</b></span></span>
+          <div class="lmain">
+            <h3>反被拿捏！第六季</h3>
+            <div class="lrow"><span class="lkind comic"><i></i>漫剧</span><span class="lep tnum">全99集</span><span class="lscore tnum">335万热度</span></div>
+            <div class="lsub">已上线</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a6"><b>剑</b></span></span>
+          <div class="lmain">
+            <h3>咱家剑宗团宠小师妹第七季</h3>
+            <div class="lrow"><span class="lkind comic"><i></i>漫剧</span><span class="lep tnum">全203集</span><span class="lscore tnum">372万热度</span></div>
+            <div class="lsub">已上线</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+        <div class="lcard">
+          <span class="lcover"><span class="cv a10"><b>欺</b></span></span>
+          <div class="lmain">
+            <h3>从欺骗神明开始第十五季</h3>
+            <div class="lrow"><span class="lkind"><i></i>真人剧</span><span class="lep tnum">全132集</span><span class="lscore tnum">371万热度</span></div>
+            <div class="lsub">已上线</div>
+          </div>
+          <span class="lchev"><svg class="ic"><use href="#i-chev-r"/></svg></span>
+        </div>
+      </div>
+      <div class="more-hint">正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 3. 红果 · 上新 · 未来日期（浅色 / 待上线卡） ════════ -->
+  <div class="frame phone th-l" id="fPosterL" style="--accent:var(--hongguo)">
+    <b class="flabel">红果 · 上新 · 浅色（选未来日期 1月5日）：待上线 / 预约人数角标、不可直接起播</b>
+    <header class="hhead">
+      <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+      <div class="ctabs"><div class="ctabs-in">
+        <b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab on">上新</b><b class="ctab">追剧</b>
+      </div></div>
+    </header>
+    <div class="hgscroll">
+      <div class="dates">
+        <span class="dchip tnum">1月3日</span>
+        <span class="dchip tnum">1月4日</span>
+        <span class="dchip on tnum">1月5日</span>
+        <span class="dchip tnum">1月6日</span>
+        <span class="dchip tnum">1月7日</span>
+        <span class="dchip tnum">1月8日</span>
+      </div>
+
+      <div class="rkhead"><h2>Top 10 热播榜</h2></div>
+      <div class="rkrail">
+        <div class="rk">
+          <b class="rknum tnum">1</b>
+          <span class="rkp"><span class="cv a9"><b>心</b></span><em class="rkheat tnum">53.1万预约</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">2</b>
+          <span class="rkp"><span class="cv a3"><b>问</b></span><em class="rkheat tnum">40.8万预约</em></span>
+        </div>
+        <div class="rk">
+          <b class="rknum tnum">3</b>
+          <span class="rkp"><span class="cv a4"><b>法</b></span><em class="rkheat tnum">19.2万预约</em></span>
+        </div>
+      </div>
+
+      <div class="sechead">
+        <h2>全部剧场</h2>
+        <div class="vtoggle">
+          <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+          <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+        </div>
+      </div>
+
+      <div class="pgrid">
+        <div class="pcard">
+          <span class="pcover"><span class="cv a7"><b>明</b></span><em class="ptop tnum">16.3万预约</em><em class="pbd soon">待上线</em></span>
+          <h3>一觉醒来，大明就剩十天了第七季</h3>
+          <div class="pmeta">真人剧 · 预计1月5日上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a2"><b>彩</b></span><em class="ptop tnum">14.5万预约</em><em class="pbd soon">待上线</em></span>
+          <h3>彩运归途，一场年假探人心第二季</h3>
+          <div class="pmeta">真人剧 · 预计1月5日上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a9"><b>穿</b></span><em class="ptop tnum">14.1万预约</em><em class="pbd soon">待上线</em></span>
+          <h3>穿书古代荒年，我靠修仙无敌了第二季</h3>
+          <div class="pmeta">漫剧 · 预计1月5日上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a5"><b>天</b></span><em class="ptop tnum">12.8万预约</em><em class="pbd soon">待上线</em></span>
+          <h3>天降萌宝：总裁爹地追妻忙</h3>
+          <div class="pmeta">真人剧 · 预计1月5日上线</div>
+        </div>
+        <div class="pcard">
+          <span class="pcover"><span class="cv a1"><b>重</b></span><em class="ptop tnum">11.6万预约</em><em class="pbd soon">待上线</em></span>
+          <h3>重生八零：辣妻带娃致富</h3>
+          <div class="pmeta">真人剧 · 预计1月5日上线</div>
+        </div>
+      </div>
+      <div class="more-hint">正在加载更多…</div>
+    </div>
+    <div class="dockzone">
+      <div class="dock" style="--accent:var(--bili)">
+        <span class="dtab"><svg class="ic"><use href="#i-home"/></svg><span>首页</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-head"/></svg><span>有声书</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-radio"/></svg><span>广播</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-music"/></svg><span>音乐</span></span>
+        <span class="dtab on"><svg class="ic fill"><use href="#i-video"/></svg><span>影视</span></span>
+        <span class="dtab"><svg class="ic"><use href="#i-users"/></svg><span>我的</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════ 4. 桌面端 · 海报视图（深色） ════════ -->
+  <div class="frame desktop th-d" id="fDeskPD" style="--accent:var(--hongguo)">
+    <b class="flabel">桌面端 1440 · 上新 · 海报视图（深色）：日期胶囊 + Top 10 横滑榜 + 6 列海报</b>
+    <div class="desk">
+      <div class="dside">
+        <div class="dlogo"><span class="bp"><svg class="ic fill"><use href="#i-play"/></svg></span><b>星海 FM</b></div>
+        <span class="dnav"><svg class="ic"><use href="#i-home"/></svg>首页</span>
+        <span class="dnav"><svg class="ic"><use href="#i-head"/></svg>有声书</span>
+        <span class="dnav"><svg class="ic"><use href="#i-radio"/></svg>广播</span>
+        <span class="dnav"><svg class="ic"><use href="#i-music"/></svg>音乐</span>
+        <span class="dnav on"><svg class="ic fill"><use href="#i-video"/></svg>影视</span>
+        <span class="dnav"><svg class="ic"><use href="#i-users"/></svg>我的</span>
+        <b class="dgroup">在线平台</b>
+        <span class="dsrc"><span class="dot"></span>B 站</span>
+        <span class="dsrc on"><span class="dot"></span>红果短剧</span>
+        <span class="dsrc"><span class="dot"></span>聚合直播</span>
+        <b class="dgroup">网盘</b>
+        <span class="dsrc"><span class="dot"></span>本地电影库</span>
+      </div>
+      <div class="dmain">
+        <div class="dtop">
+          <div class="dsearch"><svg class="ic"><use href="#i-search"/></svg>搜索影片、UP 主、房间号</div>
+          <span class="sp"></span>
+          <span class="duser"><svg class="ic"><use href="#i-users"/></svg></span>
+        </div>
+        <div class="dsub">
+          <span class="brandpill"><span class="appic sm hg">▶</span><svg class="ic"><use href="#i-chev-d"/></svg></span>
+          <div class="ctabs"><div class="ctabs-in">
+            <b class="ctab">刷剧</b><b class="ctab">推荐</b><b class="ctab">真人剧</b><b class="ctab">漫剧</b><b class="ctab">分类</b><b class="ctab">榜单</b><b class="ctab on">上新</b><b class="ctab">追剧</b>
+          </div></div>
+          <span class="vsource">红果短剧 · 上新</span>
+        </div>
+        <div class="dscroll">
+          <div class="dates">
+            <span class="dchip on tnum">12月25日</span>
+            <span class="dchip tnum">12月26日</span>
+            <span class="dchip tnum">12月27日</span>
+            <span class="dchip tnum">12月28日</span>
+            <span class="dchip tnum">12月29日</span>
+            <span class="dchip tnum">12月30日</span>
+            <span class="dchip tnum">12月31日</span>
+            <span class="dchip tnum">1月1日</span>
+            <span class="dchip tnum">1月2日</span>
+            <span class="dchip tnum">1月3日</span>
+            <span class="dchip tnum">1月4日</span>
+          </div>
+
+          <div class="rkhead"><h2>Top 10 热播榜</h2></div>
+          <div class="rkrail">
+            <div class="rk">
+              <b class="rknum tnum">1</b>
+              <span class="rkp"><span class="cv a4"><b>假</b></span><em class="rkheat tnum">379万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">2</b>
+              <span class="rkp"><span class="cv a1"><b>蒙</b></span><em class="rkheat tnum">307万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">3</b>
+              <span class="rkp"><span class="cv a3"><b>诡</b></span><em class="rkheat tnum">332万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">4</b>
+              <span class="rkp"><span class="cv a2"><b>风</b></span><em class="rkheat tnum">289万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">5</b>
+              <span class="rkp"><span class="cv a5"><b>后</b></span><em class="rkheat tnum">276万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">6</b>
+              <span class="rkp"><span class="cv a6"><b>总</b></span><em class="rkheat tnum">255万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">7</b>
+              <span class="rkp"><span class="cv a7"><b>龙</b></span><em class="rkheat tnum">241万热度</em></span>
+            </div>
+            <div class="rk">
+              <b class="rknum tnum">8</b>
+              <span class="rkp"><span class="cv a10"><b>八</b></span><em class="rkheat tnum">228万热度</em></span>
+            </div>
+          </div>
+
+          <div class="sechead">
+            <h2>全部剧场</h2>
+            <div class="vtoggle">
+              <span class="vchip on"><svg class="ic"><use href="#i-grid"/></svg>海报视图</span>
+              <span class="vchip"><svg class="ic"><use href="#i-list"/></svg>列表视图</span>
+            </div>
+          </div>
+
+          <div class="dpgrid">
+            <div class="pcard">
+              <span class="pcover"><span class="cv a2"><b>野</b></span><em class="ptop tnum">308万热度</em><em class="pbd tnum">全60集</em></span>
+              <h3>野蔷薇：错爱</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a5"><b>听</b></span><em class="ptop tnum">304万热度</em><em class="pbd tnum">全86集</em></span>
+              <h3>听懂兽语，我成了万物之主</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a9"><b>反</b></span><em class="ptop tnum">335万热度</em><em class="pbd tnum">全99集</em></span>
+              <h3>反被拿捏！第六季</h3>
+              <div class="pmeta">漫剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a6"><b>剑</b></span><em class="ptop tnum">372万热度</em><em class="pbd tnum">全203集</em></span>
+              <h3>咱家剑宗团宠小师妹第七季</h3>
+              <div class="pmeta">漫剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a10"><b>欺</b></span><em class="ptop tnum">371万热度</em><em class="pbd tnum">全132集</em></span>
+              <h3>从欺骗神明开始第十五季</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a1"><b>赶</b></span><em class="ptop tnum">321万热度</em><em class="pbd tnum">全500集</em></span>
+              <h3>赶山透视六零：别人吃土我吃肉</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a4"><b>满</b></span><em class="ptop tnum">398万热度</em><em class="pbd tnum">全60集</em></span>
+              <h3>满宫笑我摆设，我一策定山河</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a3"><b>皇</b></span><em class="ptop tnum">309万热度</em><em class="pbd tnum">全68集</em></span>
+              <h3>皇牌特工</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a7"><b>归</b></span><em class="ptop tnum">267万热度</em><em class="pbd tnum">全80集</em></span>
+              <h3>归途有风</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a8"><b>聘</b></span><em class="ptop tnum">251万热度</em><em class="pbd tnum">全72集</em></span>
+              <h3>聘金十万：我嫁给了全村最穷的人</h3>
+              <div class="pmeta">真人剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a2"><b>灵</b></span><em class="ptop tnum">238万热度</em><em class="pbd tnum">全96集</em></span>
+              <h3>灵气复苏，我靠种田成神</h3>
+              <div class="pmeta">漫剧 · 已上线</div>
+            </div>
+            <div class="pcard">
+              <span class="pcover"><span class="cv a5"><b>王</b></span><em class="ptop tnum">226万热度</em><em class="pbd tnum">全110集</em></span>
+              <h3>王妃她又双叒叕跑路了</h3>
+              <div class="pmeta">漫剧 · 已上线</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+/* ?shot=<名> → body[data-shot]（与仓库其他 mockup 相同的导出开关） */
+(function(){
+  var shot = new URLSearchParams(location.search).get('shot');
+  var known = ['poster-dark', 'list-dark', 'poster-light', 'desktop-poster-dark'];
+  if (shot && known.indexOf(shot) >= 0) document.body.dataset.shot = shot;
+})();
+</script>
+</body>
+</html>
