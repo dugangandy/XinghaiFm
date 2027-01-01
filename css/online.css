@@ -3243,7 +3243,11 @@ body.dv-open #playerbar{display:none}
 .online-view.is-discover-player .online-body{height:100%;padding:0;margin:0;overflow:hidden}
 .dv-root{position:absolute;inset:0;overflow:hidden;color:#f4f6fa;
   -webkit-user-select:none;user-select:none}
+/* 右侧播放列表占位宽度：窄屏 0（侧栏不显示），桌面 ≥1024 展开 320px / 折叠 0 */
+.dv-root#dvRoot.is-music{--dv-side-w:0px}
 .dv-pager{position:absolute;inset:0;overflow:visible;will-change:transform;touch-action:none}
+.dv-root#dvRoot.is-music .dv-pager{right:var(--dv-side-w)}
+.dv-side{display:none}
 .dv-ghost{position:absolute;inset:0;overflow:hidden;backface-visibility:hidden}
 .dv-ghost[data-slot="cur"]{z-index:2}
 .dv-ghost[data-slot="prev"],.dv-ghost[data-slot="next"]{pointer-events:none}
@@ -3253,14 +3257,14 @@ body.dv-open #playerbar{display:none}
   content:"";position:absolute;inset:0;z-index:9;pointer-events:none;background:rgba(4,5,8,.28)}
 /* player-music.css 的选择器带 #sheet（优先级 1,2,0），这里的覆盖规则统一用 #dvRoot 前缀压过它 */
 /* ── 固定浮层 · 顶部操作按钮：只固定按钮本身，不加整块固定背景（内容仍整页滑动）── */
-.dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed{position:absolute;left:0;right:0;top:0;z-index:8;
+.dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed{position:absolute;left:0;right:var(--dv-side-w);top:0;z-index:8;
   width:100%;max-width:none;margin:0;
   padding:calc(8px + env(safe-area-inset-top,0px)) 5vw 4px;
   background:none;backdrop-filter:none;-webkit-backdrop-filter:none;
   pointer-events:none}
 .dv-root#dvRoot.is-music > .sheet-top.dv-top-fixed .icon-btn{pointer-events:auto;filter:drop-shadow(0 1px 4px rgba(0,0,0,.45))}
 /* ── 固定浮层 · 底部播放控制（进度条以下）：只固定按钮，不锁死区域 ── */
-.dv-root#dvRoot.is-music > .dv-bot-fixed{position:absolute;left:0;right:0;bottom:0;z-index:8;
+.dv-root#dvRoot.is-music > .dv-bot-fixed{position:absolute;left:0;right:var(--dv-side-w);bottom:0;z-index:8;
   display:flex;justify-content:center;
   padding:10px 5vw calc(22px + env(safe-area-inset-bottom,0px));
   pointer-events:none}
@@ -3269,11 +3273,36 @@ body.dv-open #playerbar{display:none}
 /* ── 整页（.dv-ghost.is-music）：模糊背景 + 内容（封面 / 信息 / 收藏行 / 进度行）随 .dv-pager 整页滑动 ── */
 .dv-root#dvRoot.is-music .dv-ghost .cover-img{pointer-events:none;-webkit-user-drag:none}
 /* 桌面 ≥1024：#sheet.is-music 的两栏 grid（舞台 + 常驻队列侧栏）会同时命中 .dv-ghost / .dv-root，
-   把整页内容压进第 1 列；发现播放器没有常驻侧栏，这里压回整屏单列（specificity 2,3,0 压过 player-music 的 1,2,0） */
+   把整页内容压进第 1 列；发现播放器这里压回整屏单列（specificity 2,3,0 压过 player-music 的 1,2,0），
+   右侧播放列表由 .dv-side 自己的绝对定位列接管 */
 @media (min-width:1024px){
   .dv-root#dvRoot.is-music,
   .dv-root#dvRoot.is-music .dv-ghost{display:flex;flex-direction:column;grid-template-columns:none;column-gap:0;padding:0}
+  .dv-root#dvRoot.is-music{--dv-side-w:320px}
+  .dv-root#dvRoot.is-music.is-side-collapsed{--dv-side-w:0px}
+  .dv-root#dvRoot.is-music .dv-side{display:flex;flex-direction:column;position:absolute;top:0;right:0;bottom:0;
+    width:var(--dv-side-w);z-index:9;overflow:hidden;
+    background:rgba(14,17,25,.96);border-left:1px solid rgba(255,255,255,.08);
+    box-shadow:-24px 0 48px -32px rgba(0,0,0,.7)}
+  .dv-root#dvRoot.is-music.is-side-collapsed .dv-side{display:none}
 }
+/* ── 右侧播放列表（.dv-side）内部：头 + 队列行（行样式复用 player-music 的 .mp-song / .mp-row-*） ── */
+.dv-root#dvRoot.is-music .dv-side-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:14px 10px 8px 16px}
+.dv-root#dvRoot.is-music .dv-side-title{margin:0;display:flex;align-items:center;gap:8px;
+  font-size:13px;font-weight:600;line-height:1.4;color:var(--mp-txt)}
+.dv-root#dvRoot.is-music .dv-side-count{flex:none;min-width:18px;padding:1px 6px;border-radius:999px;
+  background:rgba(255,255,255,.08);font-size:11px;font-weight:500;line-height:1.5;text-align:center;color:var(--mp-txt3)}
+.dv-root#dvRoot.is-music .dv-side-toggle{flex:none;display:inline-flex;align-items:center;justify-content:center;
+  width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;
+  color:rgba(244,246,250,.72);cursor:pointer;transition:background .14s,color .14s}
+.dv-root#dvRoot.is-music .dv-side-toggle:hover{background:rgba(255,255,255,.1);color:#fff}
+.dv-root#dvRoot.is-music .dv-side-toggle .i{width:16px;height:16px;transform:rotate(180deg)}
+.dv-root#dvRoot.is-music .dv-side-list{flex:1;min-height:0;overflow-y:auto;padding:2px 8px 14px;
+  scrollbar-width:thin;overscroll-behavior:contain}
+.dv-root#dvRoot.is-music .dv-side-list::-webkit-scrollbar{width:4px}
+.dv-root#dvRoot.is-music .dv-side-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:2px}
+.dv-root#dvRoot.is-music .dv-side-empty{padding:24px 8px;text-align:center;font-size:12px;color:var(--mp-txt3)}
 /* 页面内容区：上下留出固定浮层的高度，只在二者之间排版；手势交给 pager，禁用原生滚动 */
 .dv-root#dvRoot.is-music .dv-ghost > .sheet-inner{position:relative;z-index:2;flex:1 1 auto;height:100%;min-height:0;
   width:100%;max-width:none;margin:0;

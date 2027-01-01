@@ -5881,8 +5881,49 @@
   let dvOverlayKind = '';
   let dvSheetObs = null;
   let dvSlideTimer = 0;
+  let dvWheelAcc = 0;
+  let dvWheelAt = 0;
+  let dvWheelLock = 0;
   const DV_SLIDE_MS = 300;   /* 整页滑出动画时长（与 dvCommitDir 的 transition 保持一致） */
   const dvLrcCache = new Map();   /* mid -> { state: 'loading' | '' | 'empty', lines: [[秒, 文本], ...] } */
+
+  /* ── 桌面端滚轮切歌（发现页 / 音乐全屏播放器共用） ──
+     桌面（含 Electron）用鼠标滚轮上下滚动切上一首/下一首；手机 / 平板触屏仍用整页滑动。
+     阈值：滚轮一格（Chrome ≈100px）即切；Firefox deltaMode=1 按行换算成像素。 */
+  const WHEEL_SWITCH_MIN = 36;      /* 累计 deltaY 达到该值触发一次切歌 */
+  const WHEEL_SWITCH_GAP = 260;     /* 两次滚轮间隔超过该时长就重新累计，慢速零星滚动不叠加 */
+  const WHEEL_SWITCH_COOLDOWN = 380; /* 切歌后冷却，避免触控板惯性连切多首 */
+  function wheelPixels(e) {
+    const d = Number(e && e.deltaY) || 0;
+    if (!d) return 0;
+    if (e.deltaMode === 1) return d * 32;
+    if (e.deltaMode === 2) return d * 400;
+    return d;
+  }
+  /* 桌面鼠标「拖动 ≠ 轻点」：鼠标拖拽不再翻页后，松手时浏览器仍会补发一次 click，
+     会被「点歌曲页开歌词 / 浮层」的委托误当轻点；按下后位移超过阈值就在捕获阶段吞掉这次 click */
+  const DRAG_CLICK_MIN = 6;
+  function bindDragClickGuard(el) {
+    if (!el || el.__dragClickGuard) return;
+    el.__dragClickGuard = true;
+    let pid = 0, sx = 0, sy = 0, dragged = false;
+    el.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'mouse' || e.button !== 0) { pid = 0; dragged = false; return; }
+      pid = e.pointerId; sx = e.clientX; sy = e.clientY; dragged = false;
+    });
+    el.addEventListener('pointermove', function (e) {
+      if (!pid || e.pointerId !== pid || dragged) return;
+      if (Math.abs(e.clientX - sx) > DRAG_CLICK_MIN || Math.abs(e.clientY - sy) > DRAG_CLICK_MIN) dragged = true;
+    });
+    el.addEventListener('pointercancel', function () { pid = 0; dragged = false; });
+    el.addEventListener('click', function (e) {
+      const block = dragged;
+      pid = 0; dragged = false;
+      if (!block) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+  }
 
   /* 发现页沉浸播放器是否当前可见（手机 / 平板 / 桌面统一启用：发现页签 = 心动模式全屏播放页） */
   function onlineDiscoverPlayerActive() {
@@ -6002,6 +6043,77 @@
       '<button type="button" class="icon-btn mp-only mp-search" data-dv-act="search" title="搜索歌曲" aria-label="搜索歌曲">' + icon('search') + '</button>' +
     '</header>';
   }
+  /* 桌面 ≥1024 的右侧常驻播放列表（默认展开，可折叠）；窄屏交给底部抽屉。
+     折叠状态持久化到 store，跨会话记住 */
+  let dvSideCollapsed = null;
+  function dvSideIsCollapsed() {
+    if (dvSideCollapsed == null) {
+      try { dvSideCollapsed = !!FM.store.read('dvSideCollapsed', false); } catch (e) { dvSideCollapsed = false; }
+    }
+    return !!dvSideCollapsed;
+  }
+  function dvToggleSide() {
+    dvSideCollapsed = !dvSideIsCollapsed();
+    try { FM.store.write('dvSideCollapsed', dvSideCollapsed); } catch (e) {}
+    dvPaintSide(false);
+  }
+  function dvSideQueueIdx(i) {
+    const list = dvList();
+    const t = list[i];
+    if (!t) return -1;
+    const q = P.queue || [];
+    if (list === q) return (i >= 0 && i < q.length && q[i] === t) ? i : -1;
+    for (let j = 0; j < q.length; j++) if (q[j].id === t.id) return j;
+    return -1;
+  }
+  /* 侧栏（桌面右侧播放列表）：折叠态类名 + 按钮文案 + 列表行（复用队列行渲染，行内点击走 mpPlayQueueIdx / mpRemoveQueueIdx） */
+  function dvPaintSide(forceRows) {
+    const root = dvRootEl();
+    if (!root) return;
+    const col = dvSideIsCollapsed();
+    root.classList.toggle('is-side-collapsed', col);
+    const label = col ? '展开播放列表' : '折叠播放列表';
+    const qbtn = root.querySelector('[data-dv-act="queue"]');
+    if (qbtn) { qbtn.title = label; qbtn.setAttribute('aria-label', label); }
+    const side = root.querySelector('.dv-side');
+    if (!side) return;
+    const tog = side.querySelector('[data-dv-act="side-toggle"]');
+    if (tog) { tog.title = label; tog.setAttribute('aria-label', label); }
+    const list = dvList();
+    const cnt = side.querySelector('[data-dv-side-count]');
+    if (cnt) cnt.textContent = String(list.length);
+    const box = side.querySelector('[data-dv-side-list]');
+    if (!box) return;
+    /* 侧栏仅桌面显示，窄屏不渲染行（省开销）；跨 1024 断点由 resize 的 dvPaintSide(false) 补行 */
+    if (mpOverlayLayout()) return;
+    if (!forceRows && box.childElementCount) return;
+    box.innerHTML = list.length
+      ? list.map(function (t, i) {
+          return mpRowHtml(t, { kind: 'queue', idx: i, on: !!(P.current && P.current.music && P.current.id === t.id) });
+        }).join('')
+      : '<div class="dv-side-empty">播放列表为空</div>';
+    requestAnimationFrame(function () {
+      if (!box.isConnected) return;
+      const row = box.querySelector('.mp-song.on');
+      if (!row) return;
+      const r = row.getBoundingClientRect();
+      const br = box.getBoundingClientRect();
+      if (r.top < br.top) box.scrollTop -= (br.top - r.top) + 8;
+      else if (r.bottom > br.bottom) box.scrollTop += (r.bottom - br.bottom) + 8;
+    });
+  }
+  function dvSideHtml() {
+    const list = dvList();
+    if (!list.length) return '';
+    const label = dvSideIsCollapsed() ? '展开播放列表' : '折叠播放列表';
+    return '<aside class="dv-side" data-dv-side aria-label="播放列表">' +
+      '<header class="dv-side-head">' +
+        '<h2 class="dv-side-title">播放列表<span class="dv-side-count" data-dv-side-count>' + list.length + '</span></h2>' +
+        '<button type="button" class="icon-btn dv-side-toggle" data-dv-act="side-toggle" title="' + label + '" aria-label="' + label + '">' + icon('chevron') + '</button>' +
+      '</header>' +
+      '<div class="dv-side-list" data-dv-side-list></div>' +
+    '</aside>';
+  }
   /* 固定浮层 · 底部播放控制按钮（进度条以下）：不随页面滑动 */
   function dvBottomHtml() {
     const t = dvCurrentTrack();
@@ -6029,9 +6141,9 @@
       : (cleared
         ? '<span>播放列表已清空</span><button type="button" class="dv-retry" data-dv-reload>重新加载心动推荐</button>'
         : '<span>' + esc(err || '还没有可播放的心动歌曲') + '</span><button type="button" class="dv-retry" data-dv-retry>重试</button>');
-    return '<div class="dv-root is-music' + (loading ? ' is-loading' : '') + (empty ? ' is-empty' : '') + '" id="dvRoot" data-mid="' + esc(String((dvCurrentTrack() || {}).mid || '')) + '">' +
+    return '<div class="dv-root is-music' + (loading ? ' is-loading' : '') + (empty ? ' is-empty' : '') + (dvSideIsCollapsed() ? ' is-side-collapsed' : '') + '" id="dvRoot" data-mid="' + esc(String((dvCurrentTrack() || {}).mid || '')) + '">' +
       '<div class="dv-pager" data-dv-pager>' + (list.length ? dvPagerInner() : '') + '</div>' +
-      (list.length ? dvTopHtml() + dvBottomHtml() : '') +
+      (list.length ? dvTopHtml() + dvBottomHtml() + dvSideHtml() : '') +
       '<div class="dv-wait" aria-hidden="true"><span class="dv-spin"></span><span>正在加载下一首…</span></div>' +
       '<div class="dv-state">' + stateHtml + '</div>' +
     '</div>';
@@ -6284,6 +6396,7 @@
     dvPaintState();
     dvPaintLoop();
     dvPaintLike();
+    dvPaintSide(true);
   }
 
   /* 提交切歌：相邻页已在 pager 里就整页续滑过去（拖动 / 按钮都是酷我式整页位移），
@@ -6494,7 +6607,8 @@
       return;
     }
     if (kind === 'queue') {
-      if (!mpOverlayLayout()) { closeSheet(); openQueueSheet(); return; }
+      /* 桌面 ≥1024 的播放列表已常驻右侧侧栏（dvSideHtml），不再走底部抽屉；窄屏保留抽屉 */
+      if (!mpOverlayLayout()) { closeSheet(); dvToggleSide(); return; }
       mpSetPanelOpen(true);
       mpSetTab('queue');
       dvWatchSheetOverlay('panel');
@@ -6506,7 +6620,10 @@
       dvWatchSheetOverlay('panel');
     }
   }
-  function dvOpenQueue() { dvOpenSheetOverlay('queue'); }
+  function dvOpenQueue() {
+    if (!mpOverlayLayout()) { dvToggleSide(); return; }
+    dvOpenSheetOverlay('queue');
+  }
   function dvOpenLyrics() { dvOpenSheetOverlay('lyrics'); }
 
   /* 手势：上下拖动整页跟手 + 松手按位移/速度吸附翻页，边界橡胶带阻尼（判定在 js/discover-player.js）；
@@ -6524,7 +6641,8 @@
       if (st.lock === 1) dvSnapTo(0, 220);
     }
     pager.addEventListener('pointerdown', function (e) {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      /* 桌面端鼠标不做拖拽翻页（改用滚轮，见下方 wheel）；触屏 / 手写笔保留整页滑动 */
+      if (e.pointerType === 'mouse' && (e.button !== 0 || !isMobileDevice())) return;
       if (dvDrag || onlineState.dvSwitching) return;
       /* 进度条有自己的拖动逻辑，不让它触发翻页 */
       if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
@@ -6584,6 +6702,25 @@
       dvDrag = null;
       if (st.lock === 1) dvSnapTo(0, 220);
     });
+    /* 桌面端（鼠标 / 触控板）：滚轮向下 = 下一首，向上 = 上一首；dvCommitDir 自带在途锁与边界提示 */
+    pager.addEventListener('wheel', function (e) {
+      if (isMobileDevice() || !onlineDiscoverPlayerActive()) return;
+      /* 进度条自带拖动 / 键盘逻辑，不让滚轮触发翻页 */
+      if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
+      e.preventDefault();
+      const px = wheelPixels(e);
+      if (!px) return;
+      const now = performance.now();
+      if (now - dvWheelAt > WHEEL_SWITCH_GAP) dvWheelAcc = 0;
+      dvWheelAt = now;
+      if (dvDrag || onlineState.dvSwitching || now < dvWheelLock) return;
+      dvWheelAcc += px;
+      if (Math.abs(dvWheelAcc) < WHEEL_SWITCH_MIN) return;
+      const dir = dvWheelAcc > 0 ? 1 : -1;
+      dvWheelAcc = 0;
+      dvWheelLock = now + WHEEL_SWITCH_COOLDOWN;
+      dvCommitDir(dir);
+    }, { passive: false });
     /* 当前绑定对应的收尾函数：整页重绘会换掉 pager 元素，重新绑定后这里指向最新闭包 */
     dvPagerAbort = abort;
     dvPagerEnd = end;
@@ -6609,6 +6746,7 @@
     if (!container) return;
     if (!container.__dvClick) {
       container.__dvClick = true;
+      bindDragClickGuard(container);
       container.addEventListener('click', dvOnClick);
       container.addEventListener('error', dvOnImgError, true);
     }
@@ -6625,6 +6763,7 @@
     dvPaintState();
     dvPaintLoop();
     dvPaintLike();
+    dvPaintSide(false);
   }
   function dvOnImgError(e) {
     const img = e.target;
@@ -6663,7 +6802,24 @@
       if (act === 'like') { dvLike(); return; }
       if (act === 'more') { mpOpenMore(); return; }
       if (act === 'queue') { dvOpenQueue(); return; }
+      if (act === 'side-toggle') { dvToggleSide(); return; }
       if (act === 'lyrics') { dvOpenLyrics(); return; }
+      return;
+    }
+    /* 右侧播放列表行：播放走真实队列索引，移除走队列移除（都触发 queue/track 事件同步 pager 与侧栏） */
+    if (tgt.closest('.dv-side')) {
+      const rm = tgt.closest('[data-mp-remove]');
+      if (rm) {
+        const qi = dvSideQueueIdx(parseInt(rm.dataset.mpRemove, 10));
+        if (qi >= 0) mpRemoveQueueIdx(qi);
+        return;
+      }
+      const pl = tgt.closest('[data-mp-play]');
+      if (pl) {
+        const qi = dvSideQueueIdx(parseInt(pl.dataset.mpPlay, 10));
+        if (qi >= 0) mpPlayQueueIdx(qi);
+        return;
+      }
       return;
     }
     /* 歌曲页（封面 / 歌曲信息 / 专辑行 / 歌词预览）点开歌词页；收藏行与进度行不参与点击开歌词 */
@@ -12531,7 +12687,7 @@
       renderNav();
       renderMain({ quiet: true });
     }
-    if (onlineDiscoverPlayerActive()) dvSyncChromeSize();
+    if (onlineDiscoverPlayerActive()) { dvSyncChromeSize(); dvPaintSide(false); }
     homeColsSync();
   }, 200));
 
@@ -17787,6 +17943,9 @@
      不拦掉会被「点击封面/信息区进歌词页」的委托当成轻点，切完歌顺手弹出歌词页 */
   let mpSwipeClickBlock = false;
   let mpSwipeClickTimer = 0;
+  let mpWheelAcc = 0;
+  let mpWheelAt = 0;
+  let mpWheelLock = 0;
   const mpGhostLrc = new Map();
   function mpClearClickBlock() {
     mpSwipeClickBlock = false;
@@ -18203,6 +18362,7 @@
     const pager = refs.mpPager;
     if (!pager || pager.__mpSwipeBound) return;
     pager.__mpSwipeBound = true;
+    bindDragClickGuard(refs.sheet);
     pager.addEventListener('dragstart', function (e) { e.preventDefault(); });
     /* 捕获阶段拦掉拖拽收尾的 click：不能再冒泡到封面 / 播放页的轻点委托 */
     pager.addEventListener('click', function (e) {
@@ -18213,7 +18373,8 @@
     }, true);
     pager.addEventListener('pointerdown', function (e) {
       if (!mpSwipeReady()) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      /* 桌面端鼠标不做拖拽翻页（改用滚轮，见下方 wheel）；触屏 / 手写笔保留整页滑动 */
+      if (e.pointerType === 'mouse' && (e.button !== 0 || !isMobileDevice())) return;
       if (mpSwipeDrag || mpSwipeSwitching) return;
       /* 进度条有自己的拖动逻辑，不让它触发翻页 */
       if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
@@ -18273,6 +18434,33 @@
         mpAfterSwipeSettled();
       }
     });
+    /* 桌面端（鼠标 / 触控板）：滚轮向下 = 下一首，向上 = 上一首；
+       能否切 / 邻页 / 边界提示都复用 mpSwipePlanFor，和滑动同一套判定 */
+    pager.addEventListener('wheel', function (e) {
+      if (isMobileDevice() || !mpSwipeReady()) return;
+      /* 进度条自带拖动 / 键盘逻辑，不让滚轮触发翻页 */
+      if (e.target && e.target.closest && e.target.closest('.mp-scrub')) return;
+      e.preventDefault();
+      const px = wheelPixels(e);
+      if (!px) return;
+      const now = performance.now();
+      if (now - mpWheelAt > WHEEL_SWITCH_GAP) mpWheelAcc = 0;
+      mpWheelAt = now;
+      if (mpSwipeDrag || mpSwipeSwitching || now < mpWheelLock) return;
+      mpWheelAcc += px;
+      if (Math.abs(mpWheelAcc) < WHEEL_SWITCH_MIN) return;
+      const dir = mpWheelAcc > 0 ? 1 : -1;
+      mpWheelAcc = 0;
+      const plan = mpSwipePlanFor();
+      if (!plan || !plan.ok) return;
+      const side = dir > 0 ? plan.next : plan.prev;
+      if (!side || !side.ok) {
+        if (side && side.kind === 'edge') toast(dir > 0 ? '已经是最后一首' : '已经是第一首');
+        return;
+      }
+      mpWheelLock = now + WHEEL_SWITCH_COOLDOWN;
+      mpSwipeCommit(dir, plan);
+    }, { passive: false });
     /* 窗口失焦 / 在页面外松手：window 级兜底监听全局只挂一次 */
     if (!mpWinBound) {
       mpWinBound = true;
