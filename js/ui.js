@@ -1637,23 +1637,35 @@
      都会把结果互相覆盖，所以在整屏铺一层遮罩把点击全拦掉（含左侧资源库按钮）。
      只有「会锁导航」的扫描才上遮罩，后台静默同步（runScan 的 background）不打扰用户。 */
   let scanMaskTimer = 0;
+  /* 淡入的 rAF 是延迟一帧才加 .show：首次访问时 /api/scan 有服务端缓存，整条扫描链路
+     可能在一帧内跑完，hide 先于 rAF 执行——旧的 rAF 回调稍后会把 .show 加回去（那时
+     hidden 还没被 300ms 定时器置上），遮罩就永久盖在屏上，只能刷新。所以 hide 必须
+     取消挂着的 rAF，rAF 回调再校验世代号，双保险防串场。 */
+  let scanMaskRaf = 0;
+  let scanMaskSeq = 0;
   function showScanMask() {
     const mask = refs.scanMask;
     if (!mask) return;
     clearTimeout(scanMaskTimer);
+    const gen = ++scanMaskSeq;
     const lib = FM.fs.active();
     if (refs.scanMaskName) refs.scanMaskName.textContent = lib ? lib.name : '资源库';
     if (refs.scanMaskHint) refs.scanMaskHint.textContent = '正在扫描资源库…';
     mask.hidden = false;
     /* 先上屏再挂 show，淡入过渡才有起点 */
     if (!mask.classList.contains('show')) {
-      requestAnimationFrame(function () { if (!mask.hidden) mask.classList.add('show'); });
+      cancelAnimationFrame(scanMaskRaf);
+      scanMaskRaf = requestAnimationFrame(function () {
+        if (gen === scanMaskSeq && !mask.hidden) mask.classList.add('show');
+      });
     }
   }
   function hideScanMask() {
     const mask = refs.scanMask;
     if (!mask) return;
     clearTimeout(scanMaskTimer);
+    cancelAnimationFrame(scanMaskRaf);
+    scanMaskSeq++;
     mask.classList.remove('show');
     scanMaskTimer = setTimeout(function () {
       if (!mask.classList.contains('show')) mask.hidden = true;
