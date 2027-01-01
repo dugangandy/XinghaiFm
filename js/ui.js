@@ -5868,7 +5868,6 @@
    * 歌词 / 播放列表 / 搜索 / 更多直接复用音乐播放器自己的能力。
    * 数据：心动模式 heart 批次（整批入队 + tail 自动续批）
    * ════════════════════════════════════════════════════════════ */
-  let dvMql = null;
   let dvTimeRaf = 0;
   let dvDrag = null;
   let dvWinBound = false;
@@ -5881,18 +5880,12 @@
   const DV_SLIDE_MS = 300;   /* 整页滑出动画时长（与 dvCommitDir 的 transition 保持一致） */
   const dvLrcCache = new Map();   /* mid -> { state: 'loading' | '' | 'empty', lines: [[秒, 文本], ...] } */
 
-  function isDiscoverPlayerWidth() {
-    if (!dvMql) {
-      try { dvMql = window.matchMedia('(max-width:979.98px)'); } catch (e) { dvMql = null; }
-    }
-    return dvMql ? !!dvMql.matches : false;
-  }
-  /* 发现页沉浸播放器是否当前可见（桌面 >979.98 仍走原歌单网格） */
+  /* 发现页沉浸播放器是否当前可见（手机 / 平板 / 桌面统一启用：发现页签 = 心动模式全屏播放页） */
   function onlineDiscoverPlayerActive() {
     return state.view === 'music' && onlineState.tab === 'discover' &&
       onlineState.navTab === 'discover' && !onlineState.playlistId &&
       !onlineState.dailyOpen && !onlineState.artistOpen && !onlineState.chartOpen &&
-      !onlineState.plazaOpen && !onlineState.recOpen && !musicLocalTab() && isDiscoverPlayerWidth();
+      !onlineState.plazaOpen && !onlineState.recOpen && !musicLocalTab();
   }
   /* 播放列表：当前播的是在线音乐且队列里有歌就用真实队列（心动会话 / 从播放列表选歌都一致），
      否则用已取到的心动批次 */
@@ -6443,7 +6436,7 @@
     dvEndSheetOverlay();
     dvResetSwitch();
   }
-  /* 发现播放器的 DOM / chrome 需要随断点重建（≤979.98 沉浸 ↔ 桌面歌单网格） */
+  /* 发现播放器的 DOM / chrome 需要在窗口尺寸变化后重建（重测 --dv-top-h / --dv-bot-h / --dv-page-h） */
   function refreshDiscoverBreakpoint() {
     if (state.view !== 'music') return;
     onlineSyncDailyChrome();
@@ -9363,7 +9356,7 @@
       return;
     }
     onlineDailyMultiHide();
-    /* 手机 / 平板：发现页是整页沉浸单曲播放器 */
+    /* 手机 / 平板 / 桌面：发现页是心动模式整页沉浸单曲播放器 */
     if (onlineDiscoverPlayerActive()) {
       dvEnsureBindings();
       body.innerHTML = onlineDiscoverPlayerHtml();

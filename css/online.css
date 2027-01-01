@@ -3236,7 +3236,7 @@ body.catalog-route #view .ml-local-page .ml-grid .ml-card .ml-sub .i{width:11px;
 }
 
 /* ════════════════════════════════════════════════════════════
- * 发现页 · 整页沉浸单曲播放器（手机 / 平板）
+ * 发现页 · 整页沉浸单曲播放器（手机 / 平板 / 桌面）
  * 整页滑动 + 固定控件浮层（不是相框裁切）：
  *   .dv-root.is-music           播放器根容器
  *     ├ .dv-pager               整页滑动容器：prev / cur / next 三张完整播放器页
@@ -3278,6 +3278,12 @@ body.dv-open #playerbar{display:none}
 .dv-root#dvRoot.is-music > .dv-bot-fixed > .sheet-controls button{pointer-events:auto}
 /* ── 整页（.dv-ghost.is-music）：模糊背景 + 内容（封面 / 信息 / 收藏行 / 进度行）随 .dv-pager 整页滑动 ── */
 .dv-root#dvRoot.is-music .dv-ghost .cover-img{pointer-events:none;-webkit-user-drag:none}
+/* 桌面 ≥1024：#sheet.is-music 的两栏 grid（舞台 + 常驻队列侧栏）会同时命中 .dv-ghost / .dv-root，
+   把整页内容压进第 1 列；发现播放器没有常驻侧栏，这里压回整屏单列（specificity 2,3,0 压过 player-music 的 1,2,0） */
+@media (min-width:1024px){
+  .dv-root#dvRoot.is-music,
+  .dv-root#dvRoot.is-music .dv-ghost{display:flex;flex-direction:column;grid-template-columns:none;column-gap:0;padding:0}
+}
 /* 页面内容区：上下留出固定浮层的高度，只在二者之间排版；手势交给 pager，禁用原生滚动 */
 .dv-root#dvRoot.is-music .dv-ghost > .sheet-inner{position:relative;z-index:2;flex:1 1 auto;height:100%;min-height:0;
   width:100%;max-width:none;margin:0;
