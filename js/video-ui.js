@@ -44,6 +44,8 @@
   /* 红果「真人剧 / 漫剧」频道（sidecar 频道 id）：无 Hero/继续观看，直接「全部剧场」海报/列表 + 滚动续页；
      条目无 contentTypeLabel 时按频道兜底剧种，避免漫剧被误显示为真人剧 */
   const HG_THEATERS = { live_action: '真人剧', comic: '漫剧' };
+  /* 红果「分类」频道：体裁筛选值 → 列表视图剧种胶囊兜底（category 条目无 contentTypeLabel） */
+  const HG_GENRE_KIND = { short_play: '真人剧', comic_series: '漫剧', ai_series: 'AI剧' };
   /* 设置页小图标（内联 SVG，跟随 currentColor） */
   const IC = {
     back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -57,7 +59,9 @@
     star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.2 6-5.5-3.1-5.5 3.1 1.2-6L3.2 9.6l6.1-.8z"/></svg>',
     chevR: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>',
-    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+    close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    chevD: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+    filter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V19l-3.6 1.6v-8.2z"/></svg>'
   };
   function allPlats() { return PLATFORMS.concat([NETDISK]); }
   /* 应用图标类名（MyDouyin 风格 squircle：奶油底/彩色渐变底 + 彩色符号） */
@@ -477,7 +481,10 @@
     const id = String(it.id || '');
     const title = hgTitleOf(it);
     const cover = FM.video.imageUrl(it.cover);
-    const kind = hgKindOf(it, kindFallback);
+    /* kindFallback === '' 表示「未知体裁」（分类频道未选体裁）：无 contentTypeLabel 时不画胶囊，避免一律误标真人剧 */
+    const lab = String(((it && it.extra) || {}).contentTypeLabel || '').trim();
+    const unknown = kindFallback === '' && !lab;
+    const kind = unknown ? '' : hgKindOf(it, kindFallback);
     const up = hgUpcoming(it);
     const ep = up ? '待上线' : hgEpText(it);
     const metric = hgMetricText(it);
@@ -487,7 +494,7 @@
       '<span class="vd-rec-lmain">' +
         '<span class="vd-rec-ltitle">' + esc(title) + '</span>' +
         '<span class="vd-rec-lrow">' +
-          '<em class="vd-rec-kind' + (hgIsComic(it, kindFallback) ? ' comic' : '') + '"><i></i>' + esc(kind) + '</em>' +
+          (unknown ? '' : '<em class="vd-rec-kind' + (hgIsComic(it, kind) ? ' comic' : '') + '"><i></i>' + esc(kind) + '</em>') +
           (ep ? '<span class="vd-rec-lep' + (up ? ' soon' : '') + ' tnum">' + esc(ep) + '</span>' : '') +
           (metric ? '<span class="vd-rec-lscore tnum">' + esc(metric) + '</span>' : '') +
         '</span>' +
@@ -940,6 +947,276 @@
       }
     });
   }
+
+  /* ── 红果「分类」(category)：筛选胶囊条 + 全部剧场（海报/列表）+ 滚动到底自动续页 ──
+     sidecar feed 实测：首屏 18 条 + nextCursor/hasMore；filters 9 组（体裁/主题/设定/背景/推荐/类型/状态/受众/时间）。
+     filter 传参为整体字符串「key=value&key2=value2」，空值/各组默认首项不发；切筛选重置列表/游标/去重集并带同一 filter 续页。
+     category 条目无 contentTypeLabel：列表视图剧种胶囊按所选体裁兜底，未选体裁时隐藏胶囊。
+     实测仅选主题（未选体裁）上游可能返回 0 条 → 空结果态显示已选条件 + 清除筛选 / 单项移除。 */
+  function catFirstValue(g) {
+    const o = g && g.options && g.options[0];
+    return o && o.value != null ? String(o.value) : '';
+  }
+  function catGroupValue(cat, g) {
+    const v = cat.sel[g.key];
+    return v == null ? catFirstValue(g) : String(v);
+  }
+  function catActiveCount(cat) {
+    let n = 0;
+    (cat.filters || []).forEach(function (g) {
+      if (!g) return;
+      const v = catGroupValue(cat, g);
+      if (v && v !== catFirstValue(g)) n++;
+    });
+    return n;
+  }
+  function catFilterQuery(cat) {
+    const parts = [];
+    (cat.filters || []).forEach(function (g) {
+      if (!g) return;
+      const v = catGroupValue(cat, g);
+      if (v && v !== catFirstValue(g)) parts.push(encodeURIComponent(String(g.key)) + '=' + encodeURIComponent(v));
+    });
+    return parts.join('&');
+  }
+  function catKindFallback(cat) {
+    const g = (cat.filters || []).find(function (x) { return x && x.key === 'genre'; });
+    if (!g) return '';
+    return HG_GENRE_KIND[catGroupValue(cat, g)] || '';
+  }
+  function catActiveTags(cat) {
+    const tags = [];
+    (cat.filters || []).forEach(function (g, gi) {
+      if (!g) return;
+      const cur = catGroupValue(cat, g);
+      if (!cur || cur === catFirstValue(g)) return;
+      const opt = (g.options || []).find(function (o) { return String(o && o.value != null ? o.value : '') === cur; });
+      tags.push({ gi: gi, k: String(g.label || ''), v: String(opt ? opt.label : cur) });
+    });
+    return tags;
+  }
+  function catChipHtml(attrs, on, html) {
+    return '<button type="button" class="vd-cat-chip' + (on ? ' on' : '') + '" ' + attrs + '>' + html + '</button>';
+  }
+  function catBarHtml(cat) {
+    const groups = cat.filters || [];
+    if (!groups.length) return '';
+    const open = !!cat.open;
+    const active = catActiveCount(cat);
+    const collapsible = groups.length > 1;
+    const count = open || !collapsible ? groups.length : 1;
+    let html = '';
+    for (let i = 0; i < count; i++) {
+      const g = groups[i];
+      if (!g) continue;
+      let row = '';
+      if (i === 0 && collapsible) {
+        const label = open ? '收起' : (active > 0 ? '筛选 · ' + active : '筛选');
+        row += catChipHtml('data-vd-act="hgCatToggle" aria-expanded="' + (open ? 'true' : 'false') + '"', open || active > 0,
+          IC.chevD + '<span>' + esc(label) + '</span>');
+      }
+      (g.options || []).forEach(function (o, oi) {
+        const val = o && o.value != null ? String(o.value) : '';
+        const on = catGroupValue(cat, g) === val;
+        row += catChipHtml('data-vd-act="hgCatOpt" data-vd-fg="' + i + '" data-vd-fo="' + oi + '" aria-pressed="' + (on ? 'true' : 'false') + '"', on,
+          esc(o && o.label != null ? o.label : val));
+      });
+      html += '<div class="vd-cat-frow" role="group" aria-label="' + esc(String(g.label || '')) + '">' + row + '</div>';
+    }
+    return html;
+  }
+  function catEmptyHtml(cat) {
+    if (cat.error) {
+      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+        '<h3>加载失败</h3><p>' + esc(cat.error) + '</p>' +
+        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
+    }
+    const tags = catActiveTags(cat);
+    if (!tags.length) {
+      return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+        '<h3>这里没有内容</h3><p>稍后再试，或刷新页面重新加载</p>' +
+        '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatRetry">重试</button>';
+    }
+    return '<span class="vd-cat-eicon">' + IC.filter + '</span>' +
+      '<h3>没有找到符合条件的短剧</h3>' +
+      '<p>当前筛选范围太窄，试试放宽条件，或清除后重新选择</p>' +
+      '<div class="vd-cat-etags">' + tags.map(function (t) {
+        return '<button type="button" class="vd-cat-etag" data-vd-act="hgCatTag" data-vd-fg="' + t.gi + '" aria-label="移除筛选 ' + esc(t.k + ' ' + t.v) + '"><b>' + esc(t.k) + '</b>· ' + esc(t.v) + IC.close + '</button>';
+      }).join('') + '</div>' +
+      '<button type="button" class="vd-cat-ebtn" data-vd-act="hgCatReset">清除筛选</button>';
+  }
+  function buildCategoryStage(hg, items, cursor, filters) {
+    const listOn = hgViewListPref();
+    const st = document.createElement('div');
+    st.className = 'vd-hgstage vd-rec vd-theater vd-cat';
+    st.innerHTML =
+      '<div class="vd-cat-bar" data-vd-cat-bar></div>' +
+      '<div class="vd-cat-loading" data-vd-cat-loading hidden><span class="vd-hgspin"></span><em>加载中…</em></div>' +
+      '<div class="vd-rec-sechead" data-vd-cat-head hidden><h2>全部剧场</h2>' + recToggleHtml(listOn) + '</div>' +
+      '<div class="vd-rec-cards" data-vd-rec-cards hidden></div>' +
+      '<div class="vd-cat-empty" data-vd-cat-empty hidden></div>' +
+      '<div class="vd-rec-more" data-vd-rec-more hidden>正在加载更多…</div>';
+    return { st: st, items: (items || []).slice(), cursor: cursor || '', listOn: listOn, filters: Array.isArray(filters) ? filters.slice() : [] };
+  }
+  function paintCategoryBar(cat) {
+    if (!cat || !cat.barEl) return;
+    const prevRows = cat.barEl.querySelectorAll('.vd-cat-frow');
+    const scrollLefts = [];
+    for (let i = 0; i < prevRows.length; i++) scrollLefts.push(prevRows[i].scrollLeft);
+    let focused = null;
+    try {
+      const a = document.activeElement;
+      if (a && cat.barEl.contains(a)) {
+        focused = { act: a.getAttribute('data-vd-act') || '', fg: a.getAttribute('data-vd-fg') || '', fo: a.getAttribute('data-vd-fo') || '' };
+      }
+    } catch (e) {}
+    cat.barEl.innerHTML = catBarHtml(cat);
+    const rows = cat.barEl.querySelectorAll('.vd-cat-frow');
+    for (let i = 0; i < rows.length && i < scrollLefts.length; i++) {
+      if (scrollLefts[i]) rows[i].scrollLeft = scrollLefts[i];
+    }
+    /* 重绘后把焦点还给刚操作过的胶囊，键盘操作不跳回页面顶部 */
+    if (focused && focused.act) {
+      let sel = '[data-vd-act="' + focused.act + '"]';
+      if (focused.fg) sel += '[data-vd-fg="' + focused.fg + '"]';
+      if (focused.fo) sel += '[data-vd-fo="' + focused.fo + '"]';
+      try {
+        const next = cat.barEl.querySelector(sel);
+        if (next) next.focus({ preventScroll: true });
+      } catch (e) {}
+    }
+  }
+  function paintCategory(cat, paintBar) {
+    if (!cat) return;
+    if (paintBar) paintCategoryBar(cat);
+    const empty = !cat.fetching && (!!cat.error || !cat.items.length);
+    if (cat.headEl) cat.headEl.hidden = cat.fetching || !cat.items.length;
+    if (cat.loadEl) cat.loadEl.hidden = !cat.fetching;
+    if (cat.cardsEl) {
+      cat.cardsEl.hidden = empty || cat.fetching || !cat.items.length;
+      if (cat.cardsEl.hidden) {
+        cat.cardsEl.innerHTML = '';
+      } else {
+        cat.cardsEl.className = 'vd-rec-cards ' + (cat.listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
+        cat.cardsEl.innerHTML = recCardsHtml(cat.mode, cat.items, cat.listOn, catKindFallback(cat));
+      }
+    }
+    if (cat.emptyEl) {
+      cat.emptyEl.hidden = !empty;
+      cat.emptyEl.innerHTML = empty ? catEmptyHtml(cat) : '';
+    }
+    if (cat.moreEl) cat.moreEl.hidden = !cat.loading;
+  }
+  function catDedupe(list, seen) {
+    const out = [];
+    (list || []).forEach(function (it) {
+      const id = String((it && it.id) || '');
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(it);
+    });
+    return out;
+  }
+  function loadCategoryMore(hg, cat, token, seq) {
+    if (!cat || cat.fetching || cat.loading || !cat.cursor) return;
+    const gen = cat.gen;
+    cat.loading = true;
+    if (cat.moreEl) cat.moreEl.hidden = false;
+    const cur = cat.cursor;
+    FM.video.feed(hg.mode, cat.channel, cur, catFilterQuery(cat)).then(function (fd) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.loading = false;
+      if (cat.moreEl) cat.moreEl.hidden = true;
+      const more = (fd && fd.items) || [];
+      const nextCursor = feedCursor(fd);
+      /* 游标不前进 / hasMore=false 就停，避免反复追加同一页 */
+      cat.cursor = nextCursor && nextCursor !== cur && !(fd && fd.hasMore === false) ? nextCursor : '';
+      if (!more.length) { cat.cursor = ''; return; }
+      const fresh = catDedupe(more, cat.seen);
+      if (!fresh.length) return;
+      cat.items = cat.items.concat(fresh);
+      if (cat.cardsEl) cat.cardsEl.insertAdjacentHTML('beforeend', recCardsHtml(cat.mode, fresh, cat.listOn, catKindFallback(cat)));
+      catFill(hg, cat, token, seq);
+    }).catch(function () {
+      if (ST.hg === hg && hg.cat === cat && hg.seq === seq && token === ST.token && cat.gen === gen) {
+        cat.loading = false;
+        if (cat.moreEl) cat.moreEl.hidden = true;
+      }
+    });
+  }
+  /* 内容撑不满一屏（桌面 6 列 / 筛选后少量结果）时无法靠 scroll 触发续页，主动补页 */
+  function catFill(hg, cat, token, seq) {
+    if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
+    if (cat.fetching || cat.loading || !cat.cursor) return;
+    const st = cat.stage;
+    if (cat.items.length < 6 || !st || st.scrollHeight <= st.clientHeight + 1) loadCategoryMore(hg, cat, token, seq);
+  }
+  function reloadCategory(hg, cat, token, seq) {
+    if (!cat) return;
+    const gen = ++cat.gen;
+    cat.fetching = true;
+    cat.loading = false;
+    cat.error = '';
+    cat.cursor = '';
+    cat.items = [];
+    cat.seen = new Set();
+    if (cat.stage) { try { cat.stage.scrollTop = 0; } catch (e) {} }
+    paintCategory(cat, true);
+    const filter = catFilterQuery(cat);
+    FM.video.feed(hg.mode, cat.channel, '', filter).then(function (fd) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.fetching = false;
+      if (fd && Array.isArray(fd.filters) && fd.filters.length && !cat.filters.length) cat.filters = fd.filters.slice();
+      const list = (fd && fd.items) || [];
+      cat.seen = new Set();
+      cat.items = catDedupe(list, cat.seen);
+      const nextCursor = feedCursor(fd);
+      cat.cursor = nextCursor && !(fd && fd.hasMore === false) ? nextCursor : '';
+      paintCategory(cat, true);
+      catFill(hg, cat, token, seq);
+    }).catch(function (e) {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token || cat.gen !== gen) return;
+      cat.fetching = false;
+      cat.error = (e && e.message) || '分类内容加载失败';
+      paintCategory(cat, true);
+    });
+  }
+  function wireCategory(hg, sec, items, cursor, filters, token, seq) {
+    const stage = sec.st;
+    const cat = hg.cat = {
+      mode: hg.mode,
+      channel: hg.channel,
+      stage: stage,
+      filters: (filters || []).slice(),
+      sel: Object.create(null),
+      open: false,
+      items: items.slice(),
+      seen: new Set(),
+      cursor: cursor || '',
+      loading: false,
+      fetching: false,
+      error: '',
+      gen: 0,
+      listOn: !!sec.listOn,
+      barEl: stage.querySelector('[data-vd-cat-bar]'),
+      loadEl: stage.querySelector('[data-vd-cat-loading]'),
+      headEl: stage.querySelector('[data-vd-cat-head]'),
+      cardsEl: stage.querySelector('[data-vd-rec-cards]'),
+      emptyEl: stage.querySelector('[data-vd-cat-empty]'),
+      moreEl: stage.querySelector('[data-vd-rec-more]')
+    };
+    cat.seen = new Set(cat.items.map(function (x) { return String(x.id || ''); }));
+    paintCategory(cat, true);
+    /* 滚到接近底部（含手机触摸惯性）再取下一页 */
+    stage.addEventListener('scroll', function () {
+      if (ST.hg !== hg || hg.cat !== cat || hg.seq !== seq || token !== ST.token) return;
+      if (cat.fetching || cat.loading || !cat.cursor) return;
+      if (stage.scrollHeight - stage.scrollTop - stage.clientHeight < 320) loadCategoryMore(hg, cat, token, seq);
+    }, { passive: true });
+    /* 首屏不足 6 条或内容撑不满一屏时主动补一页（与推荐 / 剧场 / 上新同一口径） */
+    catFill(hg, cat, token, seq);
+  }
+
 
   /* ── 红果「上新」(new_releases)：日期胶囊 + Top 10 热播榜 + 全部剧场（海报/列表）+ 滚动续页 ──
      sidecar feed 实测：首屏 15 条（未来日期 24 条）+ filters[0].key=date（15 天，默认当天）
@@ -1566,11 +1843,12 @@
     const token = ST.token;
     const seq = ++hg.seq;
     hg.channel = channel;
-    /* 切频道/重试即作废旧推荐页/榜单页/剧场页/上新页的滚动翻页与历史回填回调 */
+    /* 切频道/重试即作废旧推荐页/榜单页/剧场页/上新页/分类页的滚动翻页与历史回填回调 */
     hg.rec = null;
     hg.rank = null;
     hg.theater = null;
     hg.newrel = null;
+    hg.cat = null;
     try {
       const known = hg.channels.find(function (c) { return c.id === channel; }) || {};
       paintHgTabs(hg, channel);
@@ -1600,8 +1878,9 @@
       const recMode = !immMode && hg.mode === 'hongguo' && channel === 'discover' && items.length > 0;
       const rankMode = !immMode && hg.mode === 'hongguo' && channel === 'rank';
       const newMode = !immMode && hg.mode === 'hongguo' && channel === 'new_releases';
+      const catMode = !immMode && hg.mode === 'hongguo' && channel === 'category';
       const theaterKind = hg.mode === 'hongguo' ? (HG_THEATERS[channel] || '') : '';
-      const theaterMode = !immMode && !recMode && !rankMode && !!theaterKind && items.length > 0;
+      const theaterMode = !immMode && !recMode && !rankMode && !newMode && !catMode && !!theaterKind && items.length > 0;
       hg.root.classList.toggle('is-imm', immMode);
       retireStage(loading, 0);
       if (recMode) {
@@ -1622,6 +1901,13 @@
         stage.classList.add(hgStageClass(dir));
         hg.body.appendChild(stage);
         wireNewReleases(hg, stage, sec, fd, token, seq);
+      } else if (catMode) {
+        const filters = (fd && fd.filters) || [];
+        const sec = buildCategoryStage(hg, items, cursor, filters);
+        const stage = sec.st;
+        stage.classList.add(hgStageClass(dir));
+        hg.body.appendChild(stage);
+        wireCategory(hg, sec, items, cursor, filters, token, seq);
       } else if (theaterMode) {
         const sec = buildTheaterStage(hg, items, cursor, theaterKind);
         const stage = sec.st;
@@ -2054,9 +2340,10 @@
       } else if (act === 'hgView') {
         const hg = ST.hg;
         const rec = hg && hg.rec;
-        const box = rec || (hg && hg.rank) || (hg && hg.theater) || (hg && hg.newrel);
+        const box = rec || (hg && hg.rank) || (hg && hg.theater) || (hg && hg.newrel) || (hg && hg.cat);
         if (!box) return;
         const isRank = box === (hg && hg.rank);
+        const isCat = box === (hg && hg.cat);
         const listOn = el.getAttribute('data-vd-view') === 'list';
         if (box.listOn === listOn) return;
         box.listOn = listOn;
@@ -2067,7 +2354,7 @@
             box.cardsEl.innerHTML = rankCardsHtml(hg.mode, box.items, listOn, 0);
           } else {
             box.cardsEl.className = 'vd-rec-cards ' + (listOn ? 'vd-rec-plist' : 'vd-rec-pgrid');
-            box.cardsEl.innerHTML = recCardsHtml(hg.mode, box.items, listOn, box.kind);
+            box.cardsEl.innerHTML = recCardsHtml(hg.mode, box.items, listOn, isCat ? catKindFallback(box) : box.kind);
           }
         }
         const tg = el.closest('.vd-rec-toggle');

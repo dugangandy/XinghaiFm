@@ -626,3 +626,47 @@ body.vd-imm-route .vd-inner { flex: 1; min-height: 0; display: flex; flex-direct
   .vd-rank-plist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding: 0; }
   .vd-rank-pcard .vd-rec-ptitle { font-size: 13.5px; line-height: 19px; height: 38px; }
 }
+
+/* ── 红果「分类」(category) 页（效果图 plan/video-hongguo-category-mockup.html）──
+ * 筛选胶囊条（FilterChipBar：折叠只显示体裁组 + 「筛选 · N」/ 展开 9 组各一行）+ 全部剧场（海报/列表切换）+ 滚动续页。
+ * 空结果（仅选主题未选体裁等）显示已选条件标签 + 清除筛选。 */
+.vd-hgstage.vd-cat { padding-top: calc(var(--sat, 0px) + var(--vd-immhead-h, 54px) + 12px); }
+.vd-cat .vd-rec-sechead { margin-top: 0; }
+.vd-cat-bar { margin-bottom: 14px; }
+.vd-cat-bar:empty { display: none; }
+.vd-cat-frow { display: flex; align-items: center; gap: 6px; height: 32px; overflow-x: auto; overflow-y: hidden; padding: 0 16px;
+  scrollbar-width: none; -ms-overflow-style: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+.vd-cat-frow::-webkit-scrollbar { display: none; }
+.vd-cat-frow + .vd-cat-frow { margin-top: 6px; }
+.vd-cat-chip { appearance: none; flex: none; height: 32px; padding: 0 12px; border-radius: 16px; display: inline-flex; align-items: center; gap: 4px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--txt-2); font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; }
+.vd-cat-chip:hover { border-color: var(--line-2); }
+.vd-cat-chip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.vd-cat-chip svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vd-cat-chip.on { background: var(--vd-accent, #FF4D3D); border-color: var(--vd-accent, #FF4D3D); color: #fff; font-weight: 600; }
+.fm-light .vd-cat-chip.on { background: var(--vd-accent, #E23D2D); border-color: var(--vd-accent, #E23D2D); }
+.vd-cat-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 48px 0; font-size: 13px; color: var(--txt-2); }
+.vd-cat-loading em { font-style: normal; }
+.vd-cat-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 72px 32px 0; }
+.vd-cat-eicon { width: 64px; height: 64px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line);
+  display: grid; place-items: center; color: var(--txt-2); margin-bottom: 16px; }
+.vd-cat-eicon svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.vd-cat-empty h3 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; color: var(--txt); }
+.vd-cat-empty p { margin: 6px 0 0; font-size: 12.5px; line-height: 19px; color: var(--txt-2); max-width: 250px; }
+.vd-cat-etags { margin-top: 14px; display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; max-width: 300px; }
+.vd-cat-etag { appearance: none; height: 24px; padding: 0 9px; border-radius: 12px; display: inline-flex; align-items: center; gap: 3px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--txt-2); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
+.vd-cat-etag b { font-weight: 600; color: var(--txt); }
+.vd-cat-etag svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; margin-left: 2px; }
+.vd-cat-etag:focus-visible, .vd-cat-ebtn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.vd-cat-ebtn { appearance: none; margin-top: 18px; height: 36px; padding: 0 18px; border-radius: 18px; border: 0;
+  background: var(--vd-accent, #FF4D3D); color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.vd-cat-ebtn:hover { filter: brightness(1.06); }
+.fm-light .vd-cat-ebtn { background: var(--vd-accent, #E23D2D); }
+.vd-cat .vd-rec-more { padding: 16px 0 20px; }
+
+@media (min-width: 760px) {
+  .vd-cat-frow { padding-left: 0; padding-right: 0; }
+  .vd-cat-empty { padding-top: 96px; }
+  .vd-cat .vd-rec-more { padding-top: 16px; }
+}
