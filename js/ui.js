@@ -12684,10 +12684,17 @@
     const nowPhone = isPhone();
     if (nowPhone !== phoneWide) {
       phoneWide = nowPhone;
-      /* 跨 760px（手机上主要是横竖屏切换）：首页/分类的 tab 与快捷入口、子页的页内返回行
-         都换了一套结构，整页重画一次；顶栏箭头/品牌也跟着切 */
-      renderNav();
-      renderMain({ quiet: true });
+      /* 红果影院播放器 / 刷剧沉浸流是自适应的全屏播放页：横竖屏切换时不能整页重画，
+         否则重画触发 stopCin 退出横屏 → 自动横屏 → 又跨断点重画，来回跳竖屏横屏；
+         这两处的尺寸由播放器自己的 resize / orientationchange 监听处理 */
+      const inFullPlayer = document.body.classList.contains('vd-cin-route') ||
+        !!(refs.view.querySelector && refs.view.querySelector('.vd-immfeed'));
+      if (!inFullPlayer) {
+        /* 跨 760px（手机上主要是横竖屏切换）：首页/分类的 tab 与快捷入口、子页的页内返回行
+           都换了一套结构，整页重画一次；顶栏箭头/品牌也跟着切 */
+        renderNav();
+        renderMain({ quiet: true });
+      }
     }
     if (onlineDiscoverPlayerActive()) { dvSyncChromeSize(); dvPaintSide(false); }
     homeColsSync();
