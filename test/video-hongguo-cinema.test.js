@@ -2,6 +2,7 @@
    - 各类红果卡片的 data-vd-card 口径（可播 → play；待上线 / 非红果 → detail）
    - 点 play 卡直达 /p/<id>/0，返回回到来源标签页；点 detail 仍进详情
    - 继续观看 data-vd-go 记录来源，返回回到推荐页
+   - 详情页返回回到进入详情前的频道页；播放器 / 详情无来源（深链 / 刷新）时回最近浏览频道
    - 影院播放器控制层渲染、菜单/抽屉/锁屏优先被 closeTopLayer 消费
    - FM.video.interact 客户端入参透传
    跑法：node --test test/video-hongguo-cinema.test.js */
@@ -108,6 +109,8 @@ function makeEnv(opts) {
       _d: Object.assign({ 'vd.lastPlatform': 'hongguo' }, o.store || {}),
       get(k, def) { return this._d[k] === undefined ? def : this._d[k]; },
       set(k, v) { this._d[k] = v; },
+      read(k, def) { return this.get(k, def); },
+      write(k, v) { this.set(k, v); },
       touch() {}, flush() {}
     },
     ui: { toast() {} },
@@ -258,6 +261,80 @@ test('继续观看 data-vd-go 进入播放器后，返回回到推荐页', async
   await settle();
   assert.equal(env.FM.videoUI.closeTopLayer(), true);
   assert.equal(env.location.hash, '#/video/online/m/hongguo/c/discover');
+});
+
+test('详情页返回回到进入详情前的频道页（系统返回与页面返回按钮都不落默认频道 / 影视频道首页）', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/category' });
+  env.click(null, { 'data-vd-card': 'hongguo|detail|d2' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/d/d2');
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'd', 'd2']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true, '系统返回应被详情页消费，交给 channelBack 会落 #/video');
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/category', '系统返回回来源频道页');
+
+  const env2 = makeEnv({ hash: '#/video/online/m/hongguo/c/rank' });
+  env2.click(null, { 'data-vd-card': 'hongguo|detail|d2' });
+  env2.fireHash();
+  env2.FM.videoUI.view(['m', 'hongguo', 'd', 'd2']);
+  await settle();
+  env2.click(null, { 'data-vd-back': '1' });
+  assert.equal(env2.location.hash, '#/video/online/m/hongguo/c/rank', '详情页「返回」按钮回来源频道页');
+});
+
+test('播放器「选集 → 详情」后详情返回回到打开短剧的频道页，不落默认频道或影视频道首页', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/rank' });
+  env.click(null, { 'data-vd-card': 'hongguo|play|d1' });
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  env.click(null, { 'data-vd-act': 'cinDetail' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/d/d1');
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'd', 'd1']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/rank', '详情返回应回打开短剧的榜单页');
+});
+
+test('刷剧「选集 → 详情 → 播放」逐级返回：播放器回详情，详情回刷剧页', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/recommend' });
+  env.click(null, { 'data-vd-go': '#/video/online/m/hongguo/d/d1' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/d/d1');
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'd', 'd1']);
+  await settle();
+  env.click(null, { 'data-vd-ep': 'hongguo|d1|0|route-0' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/0/route-0');
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0', 'route-0']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/d/d1', '播放器返回到打开它的详情页');
+  env.fireHash();
+  env.FM.videoUI.view(['m', 'hongguo', 'd', 'd1']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/recommend', '详情返回到刷剧页');
+});
+
+test('深链 / 刷新进入播放器或详情：返回回最近浏览的红果频道，而不是一律默认刷剧', async function () {
+  const feedEnv = makeEnv({ hash: '#/video/online/m/hongguo/c/rank' });
+  feedEnv.FM.videoUI.view(['m', 'hongguo', 'c', 'rank']);
+  await settle();
+  assert.equal(feedEnv.FM.store.get('vd.hgChannel', ''), 'hongguo|rank', '浏览频道页时记住最近频道');
+
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0', store: { 'vd.hgChannel': 'hongguo|rank' } });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/rank', '播放器无来源时回最近浏览的频道页');
+
+  const env2 = makeEnv({ hash: '#/video/online/m/hongguo/d/d2', store: { 'vd.hgChannel': 'hongguo|rank' } });
+  env2.FM.videoUI.view(['m', 'hongguo', 'd', 'd2']);
+  await settle();
+  assert.equal(env2.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env2.location.hash, '#/video/online/m/hongguo/c/rank', '详情无来源时回最近浏览的频道页');
 });
 
 test('影院浮层优先被 closeTopLayer 关闭（菜单/抽屉/锁屏），不直接退出播放器', async function () {

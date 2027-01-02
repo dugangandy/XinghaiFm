@@ -161,6 +161,20 @@
     if (readLastMode() === mode) return;
     try { if (FM.store && FM.store.write) { FM.store.write(LAST_KEY, mode); if (FM.store.touch) FM.store.touch(LAST_KEY); } } catch (e) {}
   }
+  /* 红果最近浏览的频道页（mode|channel）：深链 / 刷新拿不到来源时，返回兜底回上次看的频道，
+     而不是一律落默认「刷剧」；只作界面记忆，存 FM.store */
+  const HG_CH_KEY = 'vd.hgChannel';
+  function readHgChannel(mode) {
+    let v = '';
+    try { if (FM.store && typeof FM.store.read === 'function') v = String(FM.store.read(HG_CH_KEY, '') || ''); } catch (e) { v = ''; }
+    const i = v.indexOf('|');
+    return (i > 0 && v.slice(0, i) === mode) ? v.slice(i + 1) : '';
+  }
+  function saveHgChannel(mode, channel) {
+    if (!mode || !channel) return;
+    if (readHgChannel(mode) === channel) return;
+    try { if (FM.store && typeof FM.store.write === 'function') { FM.store.write(HG_CH_KEY, mode + '|' + channel); if (FM.store.touch) FM.store.touch(HG_CH_KEY); } } catch (e) {}
+  }
   function platVisible(p, id) {
     if (p.hidden.indexOf(id) >= 0) return false;
     if (p.defaultHide && p.known && p.known.indexOf(id) < 0) return false;
@@ -198,8 +212,10 @@
     hg: null,            /* 固定顶栏频道外壳：{ root, tabsEl, body, mode, channel, channels, seq } */
     cin: null            /* 红果全屏播放器状态：{ root, video, prog, wrap, layer, mode, id, routeId, ep, ... } */
   };
-  /* 播放页来源（红果点卡片/继续观看直达全屏播放器；返回回到来源标签页或详情） */
+  /* 播放页 / 详情页来源（红果点卡片/继续观看直达全屏播放器；返回回到来源标签页或详情）：
+     playFromHash = 进入播放器前所在页面；detailFromHash = 进入详情前所在的频道页 */
   let playFromHash = '';
+  let detailFromHash = '';
 
   function esc(s) {
     if (FM.util && FM.util.escape) return FM.util.escape(s);
@@ -1988,6 +2004,7 @@
     const token = ST.token;
     const seq = ++hg.seq;
     hg.channel = channel;
+    saveHgChannel(hg.mode, channel);
     /* 切频道/重试即作废旧推荐页/榜单页/剧场页/上新页/分类页的滚动翻页与历史回填回调 */
     hg.rec = null;
     hg.rank = null;
@@ -2197,7 +2214,6 @@
       const route0 = routes[0] || { id: '', episodes: [] };
       const eps = route0.episodes || [];
       const cover = FM.video.imageUrl(card.cover);
-      const backTo = HOME + '/m/' + encodeURIComponent(route.mode) + '/c/' + encodeURIComponent(PREFERRED[route.mode] || '');
       const epHtml = eps.length
         ? '<div class="vd-eps">' + eps.map(function (ep, i) {
             const idx = ep.index != null ? ep.index : i;
@@ -2267,13 +2283,17 @@
 
 
 
-  /* 从标签页 / 详情 / 继续观看点进播放器时记下来源 hash（返回回到来源；深链 / 刷新无来源时回默认频道标签页） */
-  function rememberPlaySource(target) {
+  /* 从频道页 / 详情 / 继续观看点进播放器或详情时记下来源 hash：
+     播放器返回回来源频道页或详情；详情返回回来源频道页。
+     只在来源不是同类页时记一次，避免站内来回点时把来源覆盖成自己。 */
+  function rememberPageSource(target) {
     const t = String(target || '');
-    if (!/\/m\/[^/]+\/p\//.test(t)) return;
     const cur = String(location.hash || '');
-    if (/\/m\/[^/]+\/p\//.test(cur)) return;
-    playFromHash = cur;
+    if (/\/m\/[^/]+\/p\//.test(t)) {
+      if (!/\/m\/[^/]+\/p\//.test(cur)) playFromHash = cur;
+    } else if (/\/m\/[^/]+\/d\//.test(t)) {
+      if (/^#\/video\/online\/m\/[^/]+\/c\//.test(cur)) detailFromHash = cur;
+    }
   }
   /* 红果播放器按钮：菜单 / 抽屉 / 锁屏 / 横屏 / 弹幕 等 */
   function handleCinAct(act, el, page) {
@@ -2301,7 +2321,10 @@
     if (act === 'cinEpList') { cinOpenSheetKind(cin, 'eps'); return; }
     if (act === 'cinDetail') {
       cinCloseSheet(cin);
-      go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/d/' + encodeURIComponent(cin.id));
+      const mode = cin.mode || 'hongguo';
+      /* 详情页的返回落点沿用播放器来源（打开短剧的频道页），不退回默认频道或影视频道首页 */
+      detailFromHash = channelHashOf(mode, playFromHash) || channelHashOf(mode, detailFromHash) || hgChannelHash(mode);
+      go(HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(cin.id));
       return;
     }
     if (act === 'cinCloseMenu') { cinCloseMenu(cin); return; }
@@ -2361,11 +2384,35 @@
     return String(n);
   }
   function cinToast(msg) { if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e) {} } }
+  /* 某平台最近一次的频道页 hash：当前频道壳 → 上次浏览记录 → 默认频道 */
+  function hgChannelHash(mode) {
+    const m = mode || 'hongguo';
+    let ch = '';
+    if (ST.hg && ST.hg.mode === m && ST.hg.channel) ch = ST.hg.channel;
+    if (!ch) ch = readHgChannel(m);
+    if (!ch) ch = PREFERRED[m] || 'recommend';
+    return HOME + '/m/' + encodeURIComponent(m) + '/c/' + encodeURIComponent(ch);
+  }
+  /* 来源频道页校验：只认同模式的 /c/<频道>，避免把别的平台页面当返回目标 */
+  function channelHashOf(mode, h) {
+    const s = String(h || '');
+    const mm = s.match(/^#\/video\/online\/m\/([^/]+)\/c\//);
+    if (!mm) return '';
+    let m = '';
+    try { m = decodeURIComponent(mm[1]); } catch (e) { m = mm[1]; }
+    return m === (mode || 'hongguo') ? s : '';
+  }
+  /* 播放器返回目标：进入前的频道页 / 详情；深链或刷新没有来源时回最近浏览的频道页 */
   function cinBackHash(cin) {
-    const from = playFromHash;
-    if (from && /^#\/video\/online\/m\/[^/]+\/(c|d)\//.test(from)) return from;
     const mode = (cin && cin.mode) || 'hongguo';
-    return HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(PREFERRED[mode] || 'recommend');
+    const from = String(playFromHash || '');
+    if (from && /^#\/video\/online\/m\/[^/]+\/(c|d)\//.test(from)) return from;
+    return hgChannelHash(mode);
+  }
+  /* 详情返回目标：进入详情前的频道页；没有来源时回最近浏览的频道页（不落影视频道首页） */
+  function detailBackHash(route) {
+    const mode = (route && route.mode) || 'hongguo';
+    return channelHashOf(mode, detailFromHash) || hgChannelHash(mode);
   }
   function cinHtml() {
     return '<div class="vd-cin" data-vd-cin="1">' +
@@ -3277,12 +3324,21 @@
     if (cin.locked) { cinSetLocked(cin, false); return true; }
     return false;
   }
-  function cinCloseTopLayer() {
+  function videoCloseTopLayer() {
     const cin = ST.cin;
-    if (!cin) return false;
-    if (closeCinTop()) return true;
-    go(cinBackHash(cin));
-    return true;
+    if (cin) {
+      if (closeCinTop()) return true;
+      go(cinBackHash(cin));
+      return true;
+    }
+    /* 详情页（待上线卡片 / 刷剧「选集」/ 播放器「详情」进）：返回进入详情前的频道页，
+       别落进 ui.js 的 channelBack 到影视频道首页 `#/video` */
+    const h = String(location.hash || '');
+    if (/^#\/video\/online(\/|$)/.test(h)) {
+      const r = parse(currentSub());
+      if (r.k === 'detail') { go(detailBackHash(r)); return true; }
+    }
+    return false;
   }
 
   async function renderPlay(box, route, token) {
@@ -3389,7 +3445,7 @@
     if (el.hasAttribute('data-vd-go')) {
       ev.preventDefault();
       const target = String(el.getAttribute('data-vd-go') || '');
-      rememberPlaySource(target);
+      rememberPageSource(target);
       go(target);
       return;
     }
@@ -3414,7 +3470,7 @@
     if (el.hasAttribute('data-vd-back')) {
       ev.preventDefault();
       const r = parse(currentSub());
-      if (r.k === 'detail') { go(HOME + '/m/' + encodeURIComponent(r.mode)); return; }
+      if (r.k === 'detail') { go(detailBackHash(r)); return; }
       if (r.k === 'play') {
         if (r.mode === 'hongguo') { go(cinBackHash(ST.cin)); return; }
         go(HOME + '/m/' + encodeURIComponent(r.mode) + '/d/' + encodeURIComponent(r.id));
@@ -3427,10 +3483,10 @@
       ev.preventDefault();
       const p = String(el.getAttribute('data-vd-card')).split('|');
       const mode = p[0], kind = p[1], id = p[2];
-      if (kind === 'play') {
-        playFromHash = (location.hash || '');
-        go(HOME + '/m/' + encodeURIComponent(mode) + '/p/' + encodeURIComponent(id) + '/0');
-      } else go(HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id));
+      const h = HOME + '/m/' + encodeURIComponent(mode) + '/' +
+        (kind === 'play' ? 'p/' + encodeURIComponent(id) + '/0' : 'd/' + encodeURIComponent(id));
+      rememberPageSource(h);
+      go(h);
       return;
     }
     if (el.hasAttribute('data-vd-ep')) {
@@ -3438,7 +3494,7 @@
       const p = String(el.getAttribute('data-vd-ep')).split('|');
       let h = HOME + '/m/' + encodeURIComponent(p[0]) + '/p/' + encodeURIComponent(p[1]) + '/' + encodeURIComponent(p[2] || '0');
       if (p[3]) h += '/' + encodeURIComponent(p[3]);
-      rememberPlaySource(h);
+      rememberPageSource(h);
       go(h);
       return;
     }
@@ -3681,11 +3737,13 @@
     if (!/^#\/video\/online(\/|$)/.test(h)) {
       ST.token++;
       cleanup();
+      playFromHash = '';
+      detailFromHash = '';
       return;
     }
-    /* 回到频道标签页 / 平台首页时清掉播放来源，避免下次从别处进播放器时返回到旧标签页 */
-    if (/^#\/video\/online(\/|$)/.test(h) && !/\/m\/[^/]+\/(p|d)\//.test(h)) playFromHash = '';
+    /* 回到频道标签页 / 平台首页 / 设置页时清掉播放与详情来源，避免下次从别处进入时返回到旧页面 */
+    if (!/\/m\/[^/]+\/(p|d)\//.test(h)) { playFromHash = ''; detailFromHash = ''; }
   });
 
-  FM.videoUI = { view: view, platPill: platPill, trySwitchFeed: trySwitchFeed, closeTopLayer: cinCloseTopLayer };
+  FM.videoUI = { view: view, platPill: platPill, trySwitchFeed: trySwitchFeed, closeTopLayer: videoCloseTopLayer };
 })();
