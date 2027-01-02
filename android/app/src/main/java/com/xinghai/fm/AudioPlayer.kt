@@ -43,6 +43,10 @@ class AudioPlayer(private val ctx: Context) {
         /* 重试等待期间 ExoPlayer 处于 IDLE、不持有自己的唤醒锁：临时拿一把
            短锁让退避定时器和重新缓冲能在熄屏/Doze 下跑完 */
         private const val RETRY_WAKE_MS = 60_000L
+        /* 切歌 / 播完自动续下一首期间，ExoPlayer 以 playWhenReady=false 准备新源
+           不持有自己的唤醒锁，服务侧播放锁也在播完那一刻释放了。没有这把锁，熄屏
+           休眠下准备新源 / 网页回推会悬停，表现为「播完不切下一首」。 */
+        private const val TRANSITION_WAKE_MS = 60_000L
 
         /* 主线程访问；MainActivity 创建后立刻登记，供 audioState() / 媒体按钮判断 */
         @Volatile
@@ -93,6 +97,7 @@ class AudioPlayer(private val ctx: Context) {
     private var retryTask: Runnable? = null
     private var retryPending = false
     private var retryWake: PowerManager.WakeLock? = null
+    private var transitionWake: PowerManager.WakeLock? = null
 
     /* 上次把进度写进 SharedPreferences 的时刻（毫秒）。audioState() 把它带给网页，
        用来和本地/服务端的进度比新旧——暂停很久的记录不能拿「现在」冒充新进度覆盖别处 */
@@ -112,6 +117,16 @@ class AudioPlayer(private val ctx: Context) {
     private var stateSnapshot: String = ""
 
     fun snapshotJson(): String = stateSnapshot
+
+    /* 网页预推的相邻曲目提示（见 AudioNav）。跨线程写读，整体替换引用即可 */
+    @Volatile
+    private var nav: AudioNav = AudioNav.EMPTY
+
+    fun setNav(next: AudioNav) {
+        nav = next ?: AudioNav.EMPTY
+    }
+
+    val currentLibId: String get() = libId
 
     fun refreshStateCache() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -179,6 +194,8 @@ class AudioPlayer(private val ctx: Context) {
     var onState: (() -> Unit)? = null
     var onEnded: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
+    /* 原生自己切了歌（播完自动下一首 / 蓝牙上一首下一首）：通知网页同步队列下标 */
+    var onSwitched: ((String, AudioNav.Target) -> Unit)? = null
 
     var trackId: String = ""
         private set
@@ -245,7 +262,10 @@ class AudioPlayer(private val ctx: Context) {
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 Log.d(TAG, "isPlaying=" + playing)
-                if (playing) markHealthy()
+                if (playing) {
+                    markHealthy()
+                    releaseTransitionWake()
+                }
                 persistNow()
                 syncPersistTick()
                 /* 重试等待中不把状态推成暂停：通知栏保持播放态，恢复后无缝接上 */
@@ -256,7 +276,25 @@ class AudioPlayer(private val ctx: Context) {
                 when (state) {
                     Player.STATE_ENDED -> {
                         persistNow()
-                        onEnded?.invoke()
+                        holdTransitionWake()
+                        when (val plan = nav.planEnd()) {
+                            is AudioNav.Plan.Play -> {
+                                /* 等 ExoPlayer 这一轮回调跑完再换源，避免在监听器里重入 */
+                                val endedId = trackId
+                                val target = plan.target
+                                handler.post {
+                                    val pl = player
+                                    if (pl == null || trackId != endedId || retryPending) return@post
+                                    if (pl.playbackState == Player.STATE_ENDED && pl.playWhenReady) {
+                                        applySwitch(target, "ended")
+                                    } else if (pl.playbackState == Player.STATE_ENDED) {
+                                        /* 播完时播放意图已变（例如刚被暂停）：仍把播完事件交给网页 */
+                                        onEnded?.invoke()
+                                    }
+                                }
+                            }
+                            else -> onEnded?.invoke()
+                        }
                     }
                     Player.STATE_READY -> {
                         markHealthy()
@@ -284,6 +322,7 @@ class AudioPlayer(private val ctx: Context) {
                     return
                 }
                 cancelRetry()
+                releaseTransitionWake()
                 onError?.invoke(
                     if (retry.isNetworkError(error.errorCode)) Msg.NET_FAIL else "播放失败，请稍后重试"
                 )
@@ -302,7 +341,8 @@ class AudioPlayer(private val ctx: Context) {
      *   · 纯文件相对路径（桌面本地库那种）：按 /api/media/ 转义后拼上 */
     private fun resolveUrl(raw: String): String {
         if (raw.startsWith("http://") || raw.startsWith("https://")) return raw
-        val base = MainActivity.current?.serverBase().orEmpty()
+        /* Activity 可能被系统回收（只剩前台服务），服务端地址以 prefs 为准 */
+        val base = MainActivity.baseOf(ctx).ifEmpty { MainActivity.current?.serverBase().orEmpty() }
         if (base.isEmpty()) return ""
         if (raw.startsWith("/")) return base.trimEnd('/') + raw
         /* 纯相对路径：先试已下载（本机 127.0.0.1 小服务，带 Range） */
@@ -324,9 +364,11 @@ class AudioPlayer(private val ctx: Context) {
         /* 用户/网页发起了新的载入：之前挂着的退避重试作废，重试计数也重新开始 */
         cancelRetry()
         retry.reset()
+        holdTransitionWake()
         lastReq = LoadReq(id, rel, startMs, autoplay, speed, radio)
         val url = resolveUrl(rel)
         if (url.isEmpty()) {
+            releaseTransitionWake()
             onError?.invoke("服务器地址为空")
             return
         }
@@ -334,7 +376,8 @@ class AudioPlayer(private val ctx: Context) {
         /* 同一集 = id 与解析后地址都没变、已有媒体项、且上次没报错。
            三者缺一都要重建数据源：只比 id 会让过期签名地址的重试继续失败；
            hadError 保证报错后按同一地址重试也能重新 prepare。 */
-        val same = id == trackId && url == lastUrl && p.mediaItemCount > 0 && !hadError
+        val same = id == trackId && url == lastUrl && p.mediaItemCount > 0 && !hadError &&
+            p.playbackState != Player.STATE_ENDED
         val wasPlaying = isPlaying
         if (!same) {
             if (trackId.isNotEmpty()) persistNow()
@@ -406,6 +449,8 @@ class AudioPlayer(private val ctx: Context) {
             attemptRetry(true)
             return
         }
+        /* 播完停在 ENDED 时直接 play() 不会从头重播：先回开头 */
+        if (p != null && p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
         p?.play()
         persistNow()
         syncPersistTick()
@@ -416,6 +461,7 @@ class AudioPlayer(private val ctx: Context) {
     fun pause() {
         /* 暂停是用户的明确意图：挂着的自动重试必须取消，否则几秒后又自己响起来 */
         cancelRetry()
+        releaseTransitionWake()
         player?.pause()
         persistNow()
         syncPersistTick()
@@ -432,7 +478,75 @@ class AudioPlayer(private val ctx: Context) {
     }
 
     fun setRate(r: Float) {
-        player?.setPlaybackSpeed(if (r > 0f) r else 1f)
+        val sp = if (r > 0f) r else 1f
+        lastReq = lastReq?.copy(speed = sp)
+        player?.setPlaybackSpeed(sp)
+    }
+
+    /* ── 原生直接切歌（蓝牙 / 通知栏上一首下一首、播完自动续下一首）──
+       只在网页已经推好可播源（AudioNav）时接手；缺提示时返回 false，由调用方
+       回退到发给网页队列（旧行为）。歌曲、通知栏、提示一起切换，再通知网页对齐下标。 */
+    fun navigateNext(): Boolean {
+        val plan = nav.planNext()
+        if (plan !is AudioNav.Plan.Play) return false
+        applySwitch(plan.target, "next")
+        return true
+    }
+
+    fun navigatePrev(): Boolean {
+        val restart = !trackRadio && trackId.isNotEmpty() && position > 5000L
+        when (val plan = nav.planPrev(restart)) {
+            is AudioNav.Plan.Restart -> {
+                seekTo(0L)
+                return true
+            }
+            is AudioNav.Plan.Play -> {
+                applySwitch(plan.target, "prev")
+                return true
+            }
+            else -> return false
+        }
+    }
+
+    private fun applySwitch(target: AudioNav.Target, cause: String) {
+        if (target.isEmpty()) return
+        val svc = PlaybackService.current
+        val old = svc?.descriptorOfCurrent(this)
+        if (target.libId.isNotEmpty()) setLibId(target.libId)
+        val sp = if (nav.speed > 0f) nav.speed else (lastReq?.speed ?: 1f)
+        /* 换到新曲目后只保留「上一首 = 原曲目」，后一首 / 播完续播等网页收到通知后补推 */
+        nav = AudioNav(speed = sp, prev = old, next = null, autoNext = null)
+        svc?.updateTrack(target.title, target.sub, target.cover)
+        /* 先通知网页对齐下标（页面在时能立刻更新队列并预取再下一首），再让 ExoPlayer 切源 */
+        onSwitched?.invoke(cause, target)
+        holdTransitionWake()
+        val same = target.id == trackId && resolveUrl(target.rel) == lastUrl && !hadError
+        if (same) {
+            /* 同一条重播（单曲列表循环 / 首条上一首回绕）：回开头继续播 */
+            setRate(sp)
+            seekTo(0L)
+            play()
+        } else {
+            load(target.id, target.rel, 0L, true, sp, false)
+        }
+        svc?.updateNav(true, cause == "prev")
+    }
+
+    private fun holdTransitionWake() {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val w = transitionWake ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xinghaifm:transition").also {
+            runCatching { it.setReferenceCounted(false) }
+            transitionWake = it
+        }
+        runCatching {
+            if (w.isHeld) w.release()
+            w.acquire(TRANSITION_WAKE_MS)
+        }
+    }
+
+    private fun releaseTransitionWake() {
+        runCatching { if (transitionWake?.isHeld == true) transitionWake?.release() }
+        transitionWake = null
     }
 
     /* ── 瞬时错误重试 ── */
@@ -519,6 +633,7 @@ class AudioPlayer(private val ctx: Context) {
 
     private fun failRetry(msg: String) {
         cancelRetry()
+        releaseTransitionWake()
         onError?.invoke(msg)
         onState?.invoke()
     }
@@ -539,6 +654,8 @@ class AudioPlayer(private val ctx: Context) {
         cancelRetry()
         retry.reset()
         lastReq = null
+        nav = AudioNav.EMPTY
+        releaseTransitionWake()
         persistNow()
         /* player.stop() 会触发 onIsPlayingChanged(false)，那条回调若再落盘会把刚保存的
            位置冲成 0：先屏蔽掉，等 trackId 清干净再放开 */
@@ -566,6 +683,8 @@ class AudioPlayer(private val ctx: Context) {
         cancelRetry()
         retry.reset()
         lastReq = null
+        nav = AudioNav.EMPTY
+        releaseTransitionWake()
         persistNow()
         /* 先停再 release：stop 让通知栏/MediaSession 状态落定，
            release 只是回收解码器，光靠它偶尔会让通知栏停在「正在播放」 */

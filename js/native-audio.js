@@ -333,13 +333,26 @@
   /* 暴露给 player.js：拿它顶替 <audio> 元素 */
   FM.nativeAudio = {
     element: function () { return shim; },
-    /* 换集时告诉垫片「接下来是哪一条」，原生回推靠它做归属校验 */
-    setTrack: function (track) {
+    /* 换集时告诉垫片「接下来是哪一条」，原生回推靠它做归属校验。
+       原生自己切歌（熄屏播完续下一首 / 蓝牙上一首下一首）时带 rel：垫片先切到
+       新曲目的归属与源地址，清掉旧曲的 loaded / 时长 / 位置，等原生状态回推重建。 */
+    setTrack: function (track, rel) {
       if (!track) return;
       pendingId = String(track.id || '');
       pendingStart = 0;
       pendingLive = !!track.live;
       pendingRadio = !!track.radio;
+      if (rel !== undefined) {
+        srcUrl = String(rel || '');
+        st.id = pendingId;
+        /* 原生切歌都是 autoplay，先按播放态占位：避免 track 事件里的 syncMedia
+           把通知栏刷成暂停，随后原生状态回推会校正位置 / 时长 */
+        st.playing = !!srcUrl;
+        st.loaded = false;
+        st.pos = 0;
+        st.dur = 0;
+        st.err = null;
+      }
     },
     setStart: function (sec) {
       pendingStart = Number(sec) || 0;

@@ -144,3 +144,21 @@ test('在线音乐（music:*）的原生进度不并进资源库、不上报', f
   delete FM.lib;
   delete FM.fs;
 });
+
+test('原生自己切歌：setTrack(track, rel) 切归属与源地址，等原生回推重建元数据', function () {
+  reset();
+  startTrack('old');
+  NA.onState(JSON.stringify({ id: 'old', playing: true, pos: 5000, dur: 60000 }));
+  const ev = listen(['loadedmetadata', 'timeupdate', 'error', 'ended']);
+  NA.setTrack({ id: 'new' }, '/media/new.mp3');
+  assert.equal(NA.snapshot().id, 'new', '归属已切到新曲');
+  assert.equal(el.src, '/media/new.mp3', '源地址同步成新曲');
+  assert.equal(NA.snapshot().loaded, false, '旧曲的时长 / 位置清掉，等原生回推');
+  assert.equal(NA.snapshot().playing, true, '原生切歌都是 autoplay，先占播放态');
+  NA.onState(JSON.stringify({ id: 'old', playing: true, pos: 60000, dur: 60000 }));
+  assert.deepStrictEqual(ev.got, [], '旧曲迟到的状态被过滤');
+  NA.onState(JSON.stringify({ id: 'new', playing: true, pos: 500, dur: 180000 }));
+  assert.ok(ev.got.includes('loadedmetadata'), '新曲回推后重新派发 loadedmetadata');
+  assert.equal(NA.snapshot().dur, 180);
+  ev.close();
+});

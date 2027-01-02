@@ -835,12 +835,14 @@
     track.level = r.level || '';
     track.trial = !!r.trial;
     if (track.trial) track._trialPending = true;
+    /* 下一首直链到手：把新的相邻曲目提示推给原生（熄屏 / 蓝牙切歌直接用） */
+    try { ev.emit('navhint'); } catch (e) {}
     return true;
   }
   function prefetchNextOnline() {
     if (!FM.online || typeof FM.online.songUrl !== 'function') return;
     if (!cur || loop === 'one') return;
-    const n = pickNext(false);
+    const n = pickNext(true);
     if (n < 0) return;
     const t = queue[n];
     if (!t || t === cur || !t.music || !t.mid || t._prefetching) return;
@@ -864,12 +866,13 @@
     track.urls = [r.url];
     track.urlAt = Date.now();
     track.quality = r.quality || '';
+    try { ev.emit('navhint'); } catch (e) {}
     return true;
   }
   function prefetchNextXmly() {
     if (!FM.xmly || typeof FM.xmly.songUrl !== 'function') return;
     if (!cur || loop === 'one') return;
-    const n = pickNext(false);
+    const n = pickNext(true);
     if (n < 0) return;
     const t = queue[n];
     if (!t || t === cur || !(t.xmly || t.yting) || !t.trackId || t._prefetching) return;
@@ -887,6 +890,154 @@
       t._prefetching = false;
       storeXmlyUrl(t, r);
     }, function () { t._prefetching = false; });
+  }
+
+  /* ── 原生切歌提示（AudioNav）──
+     网页队列 / 预取直链变化时，把已解析好可播源的前一首、后一首与「播完自动续播」
+     的目标推给原生。熄屏 / 后台 / 蓝牙按键时原生直接切 ExoPlayer 并刷通知栏，不再
+     等 WebView 回环取链；原生切换后再用 nativeAdvanced() 通知网页对齐队列下标。 */
+  const NAV_FRESH_MS = 10 * 60 * 1000;
+  function navSource(t) {
+    if (!t || t.radio || t.kind === 'video') return null;
+    if (FM.fs && FM.fs.isAlist) return null;   // 网盘库要现取签名直链，交给网页处理
+    if (t.music) {
+      const u = t.directUrl || (t.urls && t.urls[0]) || '';
+      if (!u || !t.urlAt || Date.now() - t.urlAt >= NAV_FRESH_MS) return null;
+      return { track: t, rel: u };
+    }
+    if (t.xmly || t.yting) {
+      if (t.xmly && FM.android && typeof FM.android.xmlyLocalUrl === 'function') {
+        const lu = FM.android.xmlyLocalUrl(t.trackId);
+        if (lu) return { track: t, rel: lu };
+      }
+      const u = t.directUrl || (t.urls && t.urls[0]) || '';
+      if (!u || !t.urlAt || Date.now() - t.urlAt >= NAV_FRESH_MS) return null;
+      return { track: t, rel: u };
+    }
+    if (!t.rel) return null;
+    return { track: t, rel: t.rel };
+  }
+
+  /* 只读判断是否在心动队尾（不能在这里调 heartTailAtEnd：它会在队列未同步时把钩子清掉） */
+  function navHeartAtEnd() {
+    if (!heartTail || !cur || cur.radio || loop === 'shuffle') return false;
+    if (!heartTailMatches()) return false;
+    return index + 1 >= queue.length;
+  }
+
+  function navHints() {
+    const out = { speed: rate, prev: null, next: null, auto: 'js' };
+    if (!cur || !queue.length) return out;
+    const ci = queue.indexOf(cur);
+    if (ci < 0) return out;
+    let ix = index;
+    if (ix < 0 || ix >= queue.length || queue[ix] !== cur) ix = ci;
+    if (cur.radio || cur.kind === 'video') return out;
+    /* 上一首的目标与 stepPrev(false) 一致：首条时列表循环回绕，否则回到首条 */
+    let pn = ix - 1;
+    if (pn < 0) pn = loop === 'all' ? queue.length - 1 : 0;
+    out.prev = navSource(queue[pn]);
+    const tailEnd = navHeartAtEnd();
+    /* 下一首与 next() 手动切歌一致（心动队尾要异步取批次，交回网页） */
+    if (!tailEnd) {
+      const nn = pickNext(true);
+      if (nn >= 0) out.next = navSource(queue[nn]);
+    }
+    /* 播完自动续播：单曲循环 / 定时本集播完 / 心动队尾续批交给网页原始逻辑 */
+    if (sleepMode !== 'chapter' && loop !== 'one' && !tailEnd) {
+      const an = pickNext(true);
+      if (an >= 0) {
+        const src = navSource(queue[an]);
+        if (src) out.auto = src;
+      }
+    }
+    return out;
+  }
+
+  /* 原生已自己切到 target 对应的曲目（播完续下一首 / 蓝牙上一首下一首）：
+     同步网页的当前曲目、队列下标与垫片归属，不重新触发 audioLoad。 */
+  function nativeAdvanced(target, cause) {
+    if (!target || !target.id) return false;
+    const old = cur;
+    if (old && old.id === target.id) {
+      /* 同一条重播（单曲列表循环等）：仍按播完算一次已完成 */
+      if (cause === 'ended') {
+        saveProgress(true);
+        if (!old.music && !old.xmly && !old.yting) {
+          const d = old.duration || (media && isFinite(media.duration) ? media.duration : 0) || 0;
+          FM.lib.setProgress(old.id, d, d, true);
+        }
+      }
+      return true;
+    }
+    if (cause === 'ended') {
+      saveProgress(true);
+      if (old && !old.music && !old.xmly && !old.yting) {
+        const d = old.duration || (media && isFinite(media.duration) ? media.duration : 0) || 0;
+        FM.lib.setProgress(old.id, d, d, true);
+      }
+    } else if (old) {
+      saveProgress(true);
+    }
+    let idx = -1;
+    /* 队列里可能有重复曲目（同一首歌排了多次）：按切歌方向找最近的那一项 */
+    if (cause === 'prev') {
+      for (let i = index - 1; i >= 0; i--) {
+        if (queue[i] && queue[i].id === target.id) { idx = i; break; }
+      }
+    } else {
+      for (let i = index + 1; i < queue.length; i++) {
+        if (queue[i] && queue[i].id === target.id) { idx = i; break; }
+      }
+    }
+    if (idx < 0) idx = queue.findIndex(function (t) { return t && t.id === target.id; });
+    let track = idx >= 0 ? queue[idx] : null;
+    if (!track && FM.lib && FM.lib.track) track = FM.lib.track(target.id);
+    if (!track && String(target.id).indexOf('music:netease:') === 0 && FM.online && FM.online.buildTrack) {
+      track = FM.online.buildTrack({
+        id: String(target.id).slice('music:netease:'.length),
+        name: target.title || '',
+        artist: [target.sub || ''],
+        pic: target.cover || ''
+      }, { url: target.rel || '' });
+    }
+    if (!track) {
+      track = {
+        id: target.id, title: target.title || '', sub: target.sub || '',
+        image: target.cover || '', pic: target.cover || '', rel: target.rel || '',
+        kind: 'audio', albumId: ''
+      };
+    }
+    if (idx < 0) {
+      queue.push(track);
+      idx = queue.length - 1;
+    }
+    queueRestored = false;
+    if (radioStableTimer) { clearTimeout(radioStableTimer); radioStableTimer = 0; }
+    if (radioRetryTimer) { clearTimeout(radioRetryTimer); radioRetryTimer = 0; }
+    radioRetry = 0;
+    radioAutoRecover = false;
+    pausedAt = 0; pausedTrackId = null; pausedAway = false;
+    index = idx;
+    cur = track;
+    const rel = String(target.rel || track.rel || '');
+    objectUrl = rel;
+    objectRevoke = null;
+    mediaMse = false;
+    /* 先切垫片归属与源地址，原生状态回推才能被认到新曲目上 */
+    try { if (FM.nativeAudio && FM.nativeAudio.setTrack) FM.nativeAudio.setTrack(track, rel); } catch (e) {}
+    mediaTrackId = track.id;
+    setKind(track.kind === 'video' ? 'video' : 'audio');
+    ev.emit('loading', false);
+    ev.emit('queue', queue, index);
+    ev.emit('track', track, { restored: false });
+    updateSession(track);
+    ev.emit('time', 0, track.duration || 0);
+    ev.emit('state', true);
+    ev.emit('navhint');
+    try { prefetchNextOnline(); } catch (e) {}
+    try { prefetchNextXmly(); } catch (e) {}
+    return true;
   }
 
   /* 电台直播已建立播放后断流/出错：重新取新线路并重连（指数退避，最多 3 次）。
@@ -1455,13 +1606,23 @@
     return autoRewind;
   }
 
+  /* 随机模式下把「这一首之后放哪首」先定下来：预取直链、原生切歌提示与实际 next()
+     都取同一个选择，否则各算一次随机数会让预取/提示指向别的歌、熄屏下一首拿不到直链 */
+  let shufflePending = null;
   function pickNext(auto) {
     if (!queue.length) return -1;
     /* 电台的节目队列按播出顺序走，随机模式不拆节目单 */
     if (loop === 'shuffle' && !(cur && cur.radio)) {
       if (queue.length === 1) return 0;
+      const fromId = cur ? cur.id : '';
+      if (shufflePending && shufflePending.fromId === fromId &&
+          shufflePending.toIndex >= 0 && shufflePending.toIndex < queue.length &&
+          shufflePending.toIndex !== index && queue[shufflePending.toIndex]) {
+        return shufflePending.toIndex;
+      }
       let n = index;
       while (n === index) n = Math.floor(Math.random() * queue.length);
+      shufflePending = { fromId: fromId, toIndex: n };
       return n;
     }
     if (index + 1 < queue.length) return index + 1;
@@ -2033,6 +2194,7 @@
     play, pause, toggle, openNative, stop, seek, seekRatio, jumpBy,
     next, prev, prevTrack, setQueue, replaceQueue, playAlbum, playTrack, addToQueue, playNext,
     setHeartTail, clearHeartTail,
+    navHints, nativeAdvanced,
     setRate, cycleRate, setVolume, toggleMute, cycleLoop, setSleep, setSleepChapter, setAutoSleep, togglePip,
     setAutoRewind,
     setAudioOnly,

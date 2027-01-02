@@ -998,6 +998,19 @@ class MainActivity : Activity() {
                     JSONObject.quote(id) + ")")
             }
         }
+        ap.onSwitched = { cause, target ->
+            /* 原生直接切歌后通知网页：同步队列下标 / 当前曲目，并补推新的相邻曲目提示 */
+            val o = JSONObject()
+                .put("id", target.id)
+                .put("rel", target.rel)
+                .put("title", target.title)
+                .put("sub", target.sub)
+                .put("cover", target.cover)
+                .put("libId", target.libId)
+                .toString()
+            dispatchAudioJs("window.FM && FM.android && FM.android.onAudioAdvanced && FM.android.onAudioAdvanced(" +
+                JSONObject.quote(cause) + "," + JSONObject.quote(o) + ")")
+        }
         ap.onError = { msg ->
             runOnUiThread {
                 /* 错误同时走两条路：toast 让用户看见；onAudioError 让 shim 派发 error 事件，
@@ -1303,6 +1316,34 @@ class MainActivity : Activity() {
         fun videoProgress(id: String?): String {
             val rec = VideoPlayerActivity.savedProgress(this@MainActivity, id ?: "") ?: return ""
             return runCatching { rec.toString() }.getOrDefault("")
+        }
+
+        /* 网页预推的相邻曲目（已解析好的可播源 + 通知栏元数据）：原生在蓝牙切歌 /
+           播完自动续下一首时直接用它，不再等 WebView 回环。旧 APK 没这个方法，网页
+           按 typeof 判空后照旧走 mediaAction。 */
+        @JavascriptInterface
+        fun setNavHints(
+            speed: Double,
+            prevId: String?, prevRel: String?, prevTitle: String?, prevSub: String?, prevCover: String?, prevLibId: String?,
+            nextId: String?, nextRel: String?, nextTitle: String?, nextSub: String?, nextCover: String?, nextLibId: String?,
+            autoId: String?, autoRel: String?, autoTitle: String?, autoSub: String?, autoCover: String?, autoLibId: String?
+        ) {
+            val ap = AudioPlayer.current ?: audio ?: return
+            fun target(id: String?, rel: String?, title: String?, sub: String?, cover: String?, libId: String?): AudioNav.Target? {
+                val i = id.orEmpty()
+                val r = rel.orEmpty()
+                if (i.isEmpty() || r.isEmpty()) return null
+                return AudioNav.Target(i, r, title.orEmpty(), sub.orEmpty(), cover.orEmpty(), libId.orEmpty())
+            }
+            val sp = if (speed.isFinite() && speed > 0) speed.toFloat() else 1f
+            ap.setNav(
+                AudioNav(
+                    speed = sp,
+                    prev = target(prevId, prevRel, prevTitle, prevSub, prevCover, prevLibId),
+                    next = target(nextId, nextRel, nextTitle, nextSub, nextCover, nextLibId),
+                    autoNext = target(autoId, autoRel, autoTitle, autoSub, autoCover, autoLibId)
+                )
+            )
         }
 
         @JavascriptInterface

@@ -207,6 +207,60 @@
     push();
   }
 
+  /* ── 原生切歌提示（AudioNav）──
+     网页队列 / 预取直链变化时把相邻曲目（已解析好的可播地址 + 通知栏元数据）推给壳：
+     熄屏播完自动下一首、蓝牙上一首下一首由原生 ExoPlayer 直接切，不再绕回 WebView 取链。
+     旧 APK 没有 setNavHints 桥方法（网页热更新、壳不更新），直接跳过。 */
+  let lastNavKey = '';
+  function navArg(t) {
+    if (!t || !t.track) return ['', '', '', '', '', ''];
+    const tr = t.track;
+    const a = albumOf(tr);
+    return [
+      String(tr.id || ''),
+      String(t.rel || ''),
+      String(tr.title || ''),
+      trackSubOf(tr, a),
+      coverFor(tr, a),
+      String((FM.lib && FM.lib.libId) || '')
+    ];
+  }
+  function syncNeighbors(force) {
+    if (typeof NATIVE.setNavHints !== 'function') return;
+    const p = FM.player;
+    if (!p || typeof p.navHints !== 'function') return;
+    let h = null;
+    try { h = p.navHints() || {}; } catch (e) { h = {}; }
+    const sp = Number(h.speed) > 0 ? Number(h.speed) : 1;
+    const a = navArg(h.prev);
+    const b = navArg(h.next);
+    const c = (h.auto && h.auto !== 'js') ? navArg(h.auto) : ['', '', '', '', '', ''];
+    const key = JSON.stringify([sp, a, b, c]);
+    if (!force && key === lastNavKey) return;
+    lastNavKey = key;
+    try {
+      NATIVE.setNavHints(
+        sp,
+        a[0], a[1], a[2], a[3], a[4], a[5],
+        b[0], b[1], b[2], b[3], b[4], b[5],
+        c[0], c[1], c[2], c[3], c[4], c[5]
+      );
+    } catch (e) {}
+  }
+
+  /* 原生自己切了歌（播完自动下一首 / 蓝牙上一首下一首）：把网页播放器对齐到新曲目 */
+  function onAudioAdvanced(cause, targetJson) {
+    let target = null;
+    try { target = targetJson ? JSON.parse(targetJson) : null; } catch (e) {}
+    if (!target || !target.id) return;
+    try {
+      if (FM.player && typeof FM.player.nativeAdvanced === 'function') {
+        FM.player.nativeAdvanced(target, cause || 'next');
+      }
+    } catch (e) {}
+    try { syncNeighbors(true); } catch (e) {}
+  }
+
   /* 通知栏 / 锁屏 / 耳机键 → 网页播放器
      play 要先等播放真正落地再同步：后台暂停很久后恢复，player.play() 会先重建
      音频管线（load）再起播，这期间 el.duration 是空的。以前立刻 syncMedia 会
@@ -271,6 +325,19 @@
   FM.player.on('track', function (t) {
     try { if (FM.nativeAudio && FM.nativeAudio.setTrack) FM.nativeAudio.setTrack(t); } catch (e) {}
   });
+  /* 队列 / 当前曲目 / 循环 / 倍速 / 预取直链变化 → 刷新原生切歌提示。
+     睡眠定时的 sleep 事件每 500ms 报一次剩余时间：只在模式变化时刷新，别反复推。 */
+  ['track', 'queue', 'loop', 'rate', 'navhint'].forEach(function (name) {
+    FM.player.on(name, function () { syncNeighbors(false); });
+  });
+  let lastSleepMode = FM.player.sleepMode;
+  FM.player.on('sleep', function (left, mode) {
+    const m = (mode === undefined || mode === null) ? FM.player.sleepMode : mode;
+    if (m === lastSleepMode) return;
+    lastSleepMode = m;
+    syncNeighbors(false);
+  });
+  FM.player.on('stop', function () { syncNeighbors(true); });
 
   /* 全屏：壳负责隐藏系统栏 + 横屏，网页只把画面铺满（WebView 的 requestFullscreen 不可靠） */
   function fullscreen(on) {
@@ -524,6 +591,7 @@
     onAudioState,
     onAudioEnded,
     onAudioError,
+    onAudioAdvanced,
     onUpdateProgress,
     back,
     resetBackConfirm: function () {

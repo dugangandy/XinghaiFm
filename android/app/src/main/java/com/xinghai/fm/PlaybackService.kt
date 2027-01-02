@@ -322,6 +322,20 @@ class PlaybackService : Service() {
         refresh()
     }
 
+    /* 当前正在播的曲目快照：原生切到下一首时把「上一首 = 原曲目」记进 AudioNav，
+       这样连续按上一首也能退回来（页面不在场时也不丢）。 */
+    fun descriptorOfCurrent(ap: AudioPlayer): AudioNav.Target? {
+        if (ap.trackId.isEmpty() || ap.trackRel.isEmpty()) return null
+        return AudioNav.Target(
+            id = ap.trackId,
+            rel = ap.trackRel,
+            title = title,
+            sub = sub,
+            cover = coverUrl,
+            libId = ap.currentLibId
+        )
+    }
+
     /* ── 网页回传的播放进度（毫秒）── */
     fun updateProgress(posMs: Long, durMs: Long) {
         position = posMs
@@ -384,8 +398,11 @@ class PlaybackService : Service() {
                 "toggle" -> if (ap.isPlaying) ap.pause() else ap.play()
                 "play" -> ap.play()
                 "pause" -> ap.pause()
-                "next" -> sendToWeb(cmd, js)
-                "prev" -> sendToWeb(cmd, js)
+                /* 网页已经预推了相邻曲目（含已解析好的在线直链）：原生直接切，
+                   熄屏 / WebView 被节流时也能马上换歌；没提示才回退发给网页队列。
+                   临时唤醒锁已在上面 wakeForCommand 拿过，切源准备期间 CPU 不会睡。 */
+                "next" -> if (!ap.navigateNext()) sendToWeb(cmd, js)
+                "prev" -> if (!ap.navigatePrev()) sendToWeb(cmd, js)
             }
             return
         }
