@@ -712,6 +712,8 @@ body.vd-cin-route .drawer-mask { display: none !important; }
 
 .vd-cin-chrome { position: absolute; inset: 0; z-index: 5; pointer-events: none; transition: opacity .22s ease; }
 .vd-cin.ui-off .vd-cin-chrome { opacity: 0; pointer-events: none; }
+/* 清屏态：只留视频（中央大播放键也一起收起；加载/错误提示与锁屏解锁仍保留） */
+.vd-cin.ui-off .vd-cin-bigplay { display: none; }
 .vd-cin.is-locked .vd-cin-chrome { display: none; }
 .vd-cin-chrome > * { pointer-events: auto; }
 .vd-cin.ui-off .vd-cin-chrome > * { pointer-events: none; }

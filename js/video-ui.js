@@ -2554,6 +2554,7 @@
   function cinShowChrome(cin) {
     if (!cin) return;
     if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
+    cin.clean = false;
     cin.root.classList.remove('ui-off');
   }
   function cinPoke(cin) {
@@ -3098,7 +3099,8 @@
       if (!mine()) return;
       cinSetLoading(cin, false);
       cinPaint(cin);
-      cinPoke(cin);
+      /* 用户刚点了清屏后流才就绪开始播时，不要又把控件唤出来 */
+      if (!cin.clean) cinPoke(cin);
     });
     v.addEventListener('playing', function () {
       if (!mine()) return;
@@ -3152,7 +3154,7 @@
       locked: false, seq: 0, menu: null, sheet: null,
       dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmReq: 0, dmN: 0,
       loading: true, loadText: '加载中…', err: '', trNote: '',
-      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false, autoLand: false,
+      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false, autoLand: false, clean: false,
       onFs: null, onResize: null, onOrient: null,
       dmClear: function () { cinDmClear(cin); }
     };
@@ -3176,17 +3178,19 @@
     };
     window.addEventListener('orientationchange', cin.onOrient);
     bindCinVideo(cin);
-    /* 点空白处：控件隐藏时先唤出控件，否则切换播放/暂停。
-       不在 pointerdown 里提前摘 ui-off：否则触屏首次点按会被 click 判成「控件已显示」直接切播放/暂停 */
+    /* 点空白处：清屏（只留视频，隐藏全部控件）/ 再点还原界面；播放暂停走中央大播放键和底栏按钮。
+       不在 pointerdown 里提前摘 ui-off，避免触屏首次点按被误判成「控件已显示」直接切走 */
     root.addEventListener('click', function (ev) {
       if (ST.cin !== cin) return;
       if (ev.target && ev.target.closest && ev.target.closest('[data-vd-act],[data-vd-go],[data-vd-card],.vd-cin-layer,.vd-cin-prog')) return;
       if (cin.locked) return;
       if (root.classList.contains('ui-off')) { cinPoke(cin); return; }
-      cinTogglePlay(cin);
+      if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
+      cin.clean = true;
+      root.classList.add('ui-off');
     });
     root.addEventListener('pointermove', function (ev) {
-      if (ST.cin !== cin || cin.locked) return;
+      if (ST.cin !== cin || cin.locked || cin.clean) return;
       /* 只有鼠标移动才算「划过控件」：触屏 pointermove 不能提前唤出控件 */
       if (ev && ev.pointerType && ev.pointerType !== 'mouse') return;
       /* 用 cinPoke 而不是 cinShowChrome：需要顺带重排 4s 自动隐藏计时器 */

@@ -398,33 +398,60 @@ test('video error 事件进入错误态，点播放走重试重新取流', async
   assert.equal(env.playCalls.length, 2, '点播放应重试取流');
 });
 
-test('触屏首次点击只唤出控件，不切换播放/暂停；鼠标划过会重排自动隐藏计时器', async function () {
+test('播放页点一下清屏只留视频、再点还原，不切换播放/暂停；鼠标划过重排自动隐藏计时器', async function () {
   const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
   env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
   await settle();
   const root = env.find('.vd-cin');
   const video = env.find('.vd-cin-video');
   assert.equal(video.paused, false, '加载后应在播放');
-  root.classList.add('ui-off');
-
-  /* 触屏 pointermove 不提前唤出控件 */
-  root.dispatch('pointermove', { pointerType: 'touch' });
-  assert.equal(root.classList.contains('ui-off'), true, '触屏移动不该唤出控件');
 
   /* 鼠标移动：唤出控件并重排 4s 自动隐藏计时器 */
   root.dispatch('pointermove', { pointerType: 'mouse' });
   assert.equal(root.classList.contains('ui-off'), false, '鼠标划过应唤出控件');
   assert.equal(env.timeouts[env.timeouts.length - 1].ms, 4000, '应重排 4s 自动隐藏计时器');
 
-  /* 控件隐藏时点击：只唤出，不暂停 */
-  root.classList.add('ui-off');
-  root.dispatch('click', { target: { closest: function () { return null; } } });
-  assert.equal(root.classList.contains('ui-off'), false, '首次点击应唤出控件');
-  assert.equal(video.paused, false, '首次点击不应切换播放/暂停');
+  const tap = { target: { closest: function () { return null; } } };
+  /* 控件可见时点一下：清屏（只留视频），不暂停 */
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), true, '点一下应清屏');
+  assert.equal(video.paused, false, '点一下不应暂停播放');
 
-  /* 控件可见时点击：切暂停 */
-  root.dispatch('click', { target: { closest: function () { return null; } } });
-  assert.equal(video.paused, true, '控件可见时点击应切换播放/暂停');
+  /* 清屏态下鼠标划过 / 触屏移动都不还原，要再点一下 */
+  root.dispatch('pointermove', { pointerType: 'mouse' });
+  assert.equal(root.classList.contains('ui-off'), true, '清屏态鼠标划过不还原');
+  root.dispatch('pointermove', { pointerType: 'touch' });
+  assert.equal(root.classList.contains('ui-off'), true, '触屏移动不还原');
+
+  /* 再点一下：还原界面，仍不切换播放/暂停 */
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), false, '再点一下应还原界面');
+  assert.equal(video.paused, false, '还原不应暂停');
+  /* 还原后自动隐藏计时重新生效 */
+  assert.equal(env.timeouts[env.timeouts.length - 1].ms, 4000, '还原后重排自动隐藏计时器');
+});
+
+test('暂停时点画面同样只清屏/还原不改播放状态，锁屏态点画面不响应', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const root = env.find('.vd-cin');
+  const video = env.find('.vd-cin-video');
+  const tap = { target: { closest: function () { return null; } } };
+  /* 用底栏播放键暂停，再点画面：只清屏，不切播放 */
+  env.click({ 'data-vd-act': 'cinPlay' });
+  assert.equal(video.paused, true, '底栏按钮应能暂停');
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), true, '暂停时点一下也清屏');
+  assert.equal(video.paused, true, '清屏不改变暂停状态');
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), false, '再点还原界面');
+  assert.equal(video.paused, true, '还原不改变暂停状态');
+  /* 锁屏态：点画面不响应（要先点解锁） */
+  env.click({ 'data-vd-act': 'cinLock' });
+  assert.equal(root.classList.contains('is-locked'), true, '应进入锁屏态');
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), false, '锁屏态点画面不清屏');
 });
 
 test('弹幕请求在途时换集：旧响应不阻塞新一集弹幕加载', async function () {
