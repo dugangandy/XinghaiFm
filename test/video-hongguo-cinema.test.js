@@ -17,15 +17,9 @@ const UI_SRC = fs.readFileSync(path.join(ROOT, 'js/video-ui.js'), 'utf8');
 const CLIENT_SRC = fs.readFileSync(path.join(ROOT, 'js/video.js'), 'utf8');
 
 function makeEl(tag, registry) {
-  const el = {
-    tagName: String(tag || 'div').toUpperCase(),
-    innerHTML: '', textContent: '', className: '', hidden: false, src: '',
-    currentTime: 0, duration: 6, paused: true, ended: false, readyState: 4,
-    playbackRate: 1, style: { setProperty() {} }, attrs: Object.create(null),
-    children: [], parentNode: null,
-    classList: {
-      add() {}, remove() {}, toggle() {}, contains() { return false; }
-    },
+  const cls = new Set();
+  const ls = Object.create(null);
+  const methods = {
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
@@ -38,16 +32,48 @@ function makeEl(tag, registry) {
       return c;
     },
     insertAdjacentHTML() {},
-    addEventListener() {}, removeEventListener() {},
-    querySelector() { const c = makeEl('div', registry); if (registry) registry.push(c); return c; },
+    addEventListener(n, fn) { (ls[n] = ls[n] || []).push(fn); },
+    removeEventListener(n, fn) { ls[n] = (ls[n] || []).filter(function (f) { return f !== fn; }); },
+    dispatch(n, ev) { (ls[n] || []).slice().forEach(function (fn) { fn(ev || { type: n }); }); },
+    querySelector(sel) {
+      const c = makeEl('div', registry);
+      c._sel = sel;
+      if (registry) registry.push(c);
+      return c;
+    },
     querySelectorAll() { return []; },
     closest() { return null; },
     contains() { return false; },
     scrollBy() {}, scrollTo() {}, focus() {}, blur() {}, click() {},
     getBoundingClientRect() { return { left: 0, top: 0, width: 390, height: 844 }; },
     canPlayType() { return ''; },
-    load() {}, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); }
+    load() {},
+    pause() { if (!this.paused) { this.paused = true; this.dispatch('pause'); } },
+    play() { this.paused = false; this.dispatch('play'); return Promise.resolve(); }
   };
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    innerHTML: '', textContent: '', hidden: false, src: '',
+    currentTime: 0, duration: 6, paused: true, ended: false, readyState: 4,
+    playbackRate: 1, style: { setProperty() {} }, attrs: Object.create(null),
+    children: [], parentNode: null, _sel: '',
+    get className() { return Array.from(cls).join(' '); },
+    set className(v) {
+      cls.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach(function (x) { cls.add(x); });
+    },
+    classList: {
+      add() { for (let i = 0; i < arguments.length; i++) cls.add(arguments[i]); },
+      remove() { for (let i = 0; i < arguments.length; i++) cls.delete(arguments[i]); },
+      toggle(n, force) {
+        const on = force === undefined ? !cls.has(n) : !!force;
+        if (on) cls.add(n); else cls.delete(n);
+        return on;
+      },
+      contains(n) { return cls.has(n); }
+    }
+  };
+  Object.keys(methods).forEach(function (k) { el[k] = methods[k]; });
   return el;
 }
 
@@ -102,7 +128,7 @@ function makeEnv(opts) {
       play: async function (req) {
         o.playCalls.push(req);
         if (o.playImpl) return o.playImpl(req, o.playCalls.length);
-        return {
+        return Object.assign({
           sessionId: 'sess-1', source: req.mode, id: req.id, title: '可播短剧',
           subtitle: '第1集', author: '作者A', cover: '/c1.jpg', isVertical: true,
           durationSec: 6, streamUrl: '/media/s/1/stream.mp4', streamType: 'progressive',
@@ -113,7 +139,7 @@ function makeEnv(opts) {
           episodes: [{ index: 0, id: 'ep0', title: '第1集' }, { index: 1, id: 'ep1', title: '第2集' }],
           actions: { canCollect: true, collected: false, favoriteCount: 12, commentCount: 3 },
           danmaku: { supported: true }
-        };
+        }, o.session || {});
       },
       transcode: async function () { return { streamUrl: '/transcode?src=x' }; },
       release: async function () { return { ok: true }; },
@@ -132,13 +158,15 @@ function makeEnv(opts) {
   };
   o.playCalls = o.playCalls || [];
   o.interactCalls = o.interactCalls || [];
+  const timeouts = [];
   const sandbox = {
     FM: FM, document: document, location: location, history: history,
     window: { FM: FM, innerWidth: 390, innerHeight: 844, addEventListener(n, fn) { (winHandlers[n] = winHandlers[n] || []).push(fn); }, removeEventListener() {} },
     screen: { orientation: { lock() { return Promise.resolve(); }, unlock() {} } },
     navigator: { clipboard: { writeText() { return Promise.resolve(); } } },
     console: console, Date: Date, Math: Math, JSON: JSON,
-    setTimeout: function () { return 0; }, clearTimeout: function () {},
+    setTimeout: function (fn, ms) { timeouts.push({ fn: fn, ms: ms }); return timeouts.length; },
+    clearTimeout: function () {},
     setInterval: function () { return 0; }, clearInterval: function () {},
     Promise: Promise, Map: Map, Set: Set, Number: Number, String: String,
     Object: Object, Array: Array, Error: Error, isFinite: isFinite, RegExp: RegExp,
@@ -146,9 +174,11 @@ function makeEnv(opts) {
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(UI_SRC, sandbox, { filename: 'video-ui.js' });
-  function click(target, attrs) {
+  function click(a, b) {
+    /* 兼容 env.click(attrs) 与旧写法 env.click(null, attrs) */
+    const attrs = b || a || {};
     const el = makeEl('button');
-    Object.keys(attrs || {}).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
     el.closest = function () { return makeEl('div'); };
     const ev = { target: { closest: function () { return el; } }, preventDefault() {} };
     (docHandlers.click || []).forEach(function (fn) { fn(ev); });
@@ -157,8 +187,14 @@ function makeEnv(opts) {
   function fireHash() {
     (winHandlers.hashchange || []).forEach(function (fn) { fn(); });
   }
+  function find(sel) {
+    for (let i = 0; i < created.length; i++) {
+      if (created[i]._sel === sel) return created[i];
+    }
+    return null;
+  }
   return { FM: FM, location: location, created: created, body: body, click: click, fireHash: fireHash,
-    playCalls: o.playCalls, interactCalls: o.interactCalls };
+    playCalls: o.playCalls, interactCalls: o.interactCalls, timeouts: timeouts, find: find };
 }
 
 const settle = function () { return new Promise(function (r) { setTimeout(r, 15); }); };
@@ -304,4 +340,99 @@ test('换集保留用户选定的清晰度', async function () {
   const last = env.playCalls[env.playCalls.length - 1];
   assert.equal(last.episodeIndex, 1, '应切到第 2 集');
   assert.equal(last.quality, '720p', '换集应保留已选清晰度');
+});
+
+test('最后一集播完自动连播 nextCard（带上卡片自己的 routeId）', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: {
+      episodes: [{ index: 0, id: 'ep0', title: '第1集' }],
+      nextCard: { id: 'd3', episode: 2, routeId: 'route-1' }
+    }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const video = env.find('.vd-cin-video');
+  assert.ok(video, '应渲染 video');
+  video.dispatch('ended');
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d3/1/route-1');
+});
+
+test('loadedmetadata 时按 resumePositionSec 续播并清掉一次性续播标记', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: { resumePositionSec: 3 }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const video = env.find('.vd-cin-video');
+  video.duration = 10;
+  video.dispatch('loadedmetadata');
+  assert.equal(video.currentTime, 3, '应定位到续播点');
+  assert.equal(video._vdResume, 0, '续播只生效一次');
+});
+
+test('video error 事件进入错误态，点播放走重试重新取流', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const root = env.find('.vd-cin');
+  const video = env.find('.vd-cin-video');
+  video.dispatch('error');
+  assert.equal(root.classList.contains('is-err'), true, 'error 事件应显示错误态');
+  assert.equal(env.playCalls.length, 1);
+  env.click({ 'data-vd-act': 'cinPlay' });
+  await settle();
+  assert.equal(env.playCalls.length, 2, '点播放应重试取流');
+});
+
+test('触屏首次点击只唤出控件，不切换播放/暂停；鼠标划过会重排自动隐藏计时器', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const root = env.find('.vd-cin');
+  const video = env.find('.vd-cin-video');
+  assert.equal(video.paused, false, '加载后应在播放');
+  root.classList.add('ui-off');
+
+  /* 触屏 pointermove 不提前唤出控件 */
+  root.dispatch('pointermove', { pointerType: 'touch' });
+  assert.equal(root.classList.contains('ui-off'), true, '触屏移动不该唤出控件');
+
+  /* 鼠标移动：唤出控件并重排 4s 自动隐藏计时器 */
+  root.dispatch('pointermove', { pointerType: 'mouse' });
+  assert.equal(root.classList.contains('ui-off'), false, '鼠标划过应唤出控件');
+  assert.equal(env.timeouts[env.timeouts.length - 1].ms, 4000, '应重排 4s 自动隐藏计时器');
+
+  /* 控件隐藏时点击：只唤出，不暂停 */
+  root.classList.add('ui-off');
+  root.dispatch('click', { target: { closest: function () { return null; } } });
+  assert.equal(root.classList.contains('ui-off'), false, '首次点击应唤出控件');
+  assert.equal(video.paused, false, '首次点击不应切换播放/暂停');
+
+  /* 控件可见时点击：切暂停 */
+  root.dispatch('click', { target: { closest: function () { return null; } } });
+  assert.equal(video.paused, true, '控件可见时点击应切换播放/暂停');
+});
+
+test('弹幕请求在途时换集：旧响应不阻塞新一集弹幕加载', async function () {
+  let resolveOld = null;
+  const dmCalls = [];
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.video.danmaku = function (mode, id, ep) {
+    dmCalls.push(ep);
+    if (ep === 0) return new Promise(function (res) { resolveOld = res; });
+    return Promise.resolve({ items: [{ text: '新一集弹幕', timeSec: 1 }] });
+  };
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  env.click({ 'data-vd-act': 'cinDm' });
+  await settle();
+  assert.deepEqual(dmCalls, [0], '第 1 集弹幕请求在途');
+  env.click({ 'data-vd-act': 'cinEpList' });
+  env.click({ 'data-vd-act': 'cinEp', 'data-vd-idx': '1' });
+  await settle();
+  assert.deepEqual(dmCalls, [0, 1], '换集后应发起第 2 集弹幕请求（不被旧 loading 挡住）');
+  if (resolveOld) resolveOld({ items: [{ text: '旧一集弹幕', timeSec: 1 }] });
+  await settle();
 });

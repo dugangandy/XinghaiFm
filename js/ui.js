@@ -1879,7 +1879,9 @@
     var bookTone = sheetOpen && (refs.sheet.classList.contains('is-book') || refs.sheet.classList.contains('is-xmly'));
     var light = document.documentElement.classList.contains('fm-light');
     var sheet = sheetOpen && !(bookTone && light);
-    FM.android.setDarkChrome(radio || sheet, radio ? CHROME_DARK.radio : CHROME_DARK.sheet);
+    /* 红果全屏影院播放器是纯黑页面：主题事件 / 重渲染触发的 syncChrome 不能把系统栏切回浅色 */
+    var cin = document.body.classList.contains('vd-cin-route');
+    FM.android.setDarkChrome(radio || sheet || cin, radio ? CHROME_DARK.radio : (cin ? '#000000' : CHROME_DARK.sheet));
   }
 
   function paintTopbar() {
@@ -22287,12 +22289,13 @@
      菜单、封面预览、播放页这些各只有一处，按层级从高到低单独收。 */
   function closeTopLayer() {
     if (!refs.modalRoot) return false;   /* 还没 init 完，壳里按了返回 */
-    /* 红果全屏播放器（在线视频直达播放）：先收它自己的菜单/抽屉/锁屏，都没开时回到来源标签页 */
-    if (FM.videoUI && typeof FM.videoUI.closeTopLayer === 'function' && FM.videoUI.closeTopLayer()) return true;
     if (refs.xpTitlePop && !refs.xpTitlePop.hidden) { xpCloseTitlePop(); return true; }
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }
     if (layerStack.length) { layerStack[layerStack.length - 1](); return true; }
+    /* 红果全屏播放器（在线视频直达播放）：层级 80 低于弹窗/菜单/抽屉，先收完上面那些再轮到它；
+       它自己的菜单/抽屉/锁屏都没开时，返回回到来源标签页 */
+    if (FM.videoUI && typeof FM.videoUI.closeTopLayer === 'function' && FM.videoUI.closeTopLayer()) return true;
     /* 喜马拉雅弹层（多选抽屉 / 操作表 / 确认框 / 登录框）挂在 body 上：安卓返回先收它们，别直接退页 */
     if (FM.xmlyUI && typeof FM.xmlyUI.closeTopLayer === 'function' && FM.xmlyUI.closeTopLayer()) return true;
     /* 每日推荐多选抽屉（portal 到 body）优先收掉，再管返回子页 */

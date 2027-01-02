@@ -268,10 +268,11 @@
     if (cin.onFs) { try { document.removeEventListener('fullscreenchange', cin.onFs); } catch (e) {} }
     if (cin.onResize) { try { window.removeEventListener('resize', cin.onResize); } catch (e) {} }
     try { if (cin.dmClear) cin.dmClear(); } catch (e) {}
-    if (FM.android && FM.android.fullscreenOn) { try { FM.android.fullscreen(false); } catch (e) {} }
-    try { document.body.classList.remove('vd-cin-route', 'app-fs'); } catch (e) {}
+    /* 只在影院自己开了横屏全屏（cin.fsOn）时退出，别把别的页面（如音乐全屏）的 app-fs 误关 */
+    if (cin.fsOn && FM.android && FM.android.fullscreenOn) { try { FM.android.fullscreen(false); } catch (e) {} }
+    try { document.body.classList.remove('vd-cin-route'); } catch (e) {}
     try {
-      if (document.fullscreenElement && document.exitFullscreen) {
+      if (document.fullscreenElement === cin.root && document.exitFullscreen) {
         const p = document.exitFullscreen();
         if (p && p.catch) p.catch(function () {});
       }
@@ -2561,7 +2562,11 @@
     if (kind === 'eps') {
       const b = wrap.querySelector('.vd-cin-sbody');
       const curEl = wrap.querySelector('.vd-cin-epi.on');
-      if (b && curEl) b.scrollTop = Math.max(0, curEl.offsetTop - b.clientHeight / 2);
+      if (b && curEl) {
+        /* offsetTop 相对 .vd-cin-sheet（含头部），减掉 body 自身偏移才是列表内位置；长列表开头不偏行 */
+        const top = curEl.offsetTop - (b.offsetTop || 0);
+        b.scrollTop = Math.max(0, top - b.clientHeight / 2);
+      }
     }
   }
   function cinOpenQuality(cin) {
@@ -2610,7 +2615,9 @@
   function cinToggleLand(cin) {
     if (!cin) return;
     if (FM.android) {
-      try { FM.android.fullscreen(!FM.android.fullscreenOn); } catch (e) {}
+      const on = !FM.android.fullscreenOn;
+      cin.fsOn = on;
+      try { FM.android.fullscreen(on); } catch (e) {}
       cinPaintLand(cin);
       cinPoke(cin);
       return;
@@ -2647,9 +2654,15 @@
         if (p && p.catch) p.catch(function () {});
         return;
       }
+      if (v.webkitPresentationMode === 'picture-in-picture' && v.webkitSetPresentationMode) {
+        v.webkitSetPresentationMode('inline');
+        return;
+      }
       if (v.requestPictureInPicture) {
         const p = v.requestPictureInPicture();
         if (p && p.catch) p.catch(function () { cinToast('当前设备暂不支持画中画'); });
+      } else if (v.webkitSetPresentationMode) {
+        v.webkitSetPresentationMode('picture-in-picture');
       } else cinToast('当前设备暂不支持画中画');
     } catch (e) { cinToast('当前设备暂不支持画中画'); }
   }
@@ -2693,11 +2706,25 @@
   }
   function cinDmClear(cin) {
     const layer = cin && cin.root && cin.root.querySelector('.vd-cin-dm');
-    if (layer) layer.innerHTML = '';
+    if (!layer) return;
+    if (layer.children && layer.children.length) {
+      for (let i = 0; i < layer.children.length; i++) {
+        const c = layer.children[i];
+        if (c && c._vdDmTimer) { try { clearTimeout(c._vdDmTimer); } catch (e) {} c._vdDmTimer = 0; }
+      }
+    }
+    layer.innerHTML = '';
   }
   function cinDmEmit(cin, it) {
     const layer = cin.root.querySelector('.vd-cin-dm');
     if (!layer) return;
+    /* 低端安卓 WebView：并发弹幕节点封顶 60，超出先摘掉最旧的，避免几十条动画同时跑 */
+    while (layer.children && layer.children.length >= 60) {
+      const first = layer.children[0];
+      if (!first) break;
+      if (first._vdDmTimer) { try { clearTimeout(first._vdDmTimer); } catch (e) {} first._vdDmTimer = 0; }
+      if (first.parentNode) first.parentNode.removeChild(first); else break;
+    }
     const el = document.createElement('span');
     el.className = 'vd-cin-dmi';
     el.textContent = it.text;
@@ -2706,17 +2733,22 @@
     if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(it.color || ''))) el.style.color = it.color;
     el.style.animationDuration = (7 + Math.random() * 2).toFixed(1) + 's';
     layer.appendChild(el);
-    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 9500);
+    el._vdDmTimer = setTimeout(function () {
+      el._vdDmTimer = 0;
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, 9500);
   }
   function cinDmLoad(cin, seq) {
     if (!cin || !cin.dmOn || cin.dmLoading || cin.dmItems) return;
     const s = ST.session || cin.session;
     if (!s || !(s.danmaku && s.danmaku.supported) || !FM.video.danmaku) return;
     cin.dmLoading = true;
+    /* 请求序号：换集/关弹幕会作废在途请求，旧回调不能清掉新请求的 loading，也不能晚到写回旧弹幕 */
+    const req = (cin.dmReq = (cin.dmReq || 0) + 1);
     const ep = cin.curEp;
     FM.video.danmaku(cin.mode, cin.id, ep, 0).then(function (res) {
-      cin.dmLoading = false;
-      if (ST.cin !== cin || cin.seq !== seq || cin.curEp !== ep) return;
+      if (cin.dmReq === req) cin.dmLoading = false;
+      if (ST.cin !== cin || cin.seq !== seq || cin.curEp !== ep || cin.dmReq !== req) return;
       const items = ((res && res.items) || []).filter(function (x) { return x && typeof x.text === 'string' && isFinite(x.timeSec); });
       items.sort(function (a, b) { return a.timeSec - b.timeSec; });
       cin.dmItems = items;
@@ -2726,7 +2758,7 @@
       const t = (v && v.currentTime) || 0;
       cin.dmLast = t;
       while (cin.dmIdx < items.length && items[cin.dmIdx].timeSec < t) cin.dmIdx++;
-    }, function () { cin.dmLoading = false; });
+    }, function () { if (cin.dmReq === req) cin.dmLoading = false; });
   }
   function cinDmTick(cin, v) {
     if (!cin.dmOn || !cin.dmItems || !cin.dmItems.length) return;
@@ -2749,7 +2781,12 @@
     const b = cin.root.querySelector('.vd-cin-dmb');
     if (b) { b.setAttribute('aria-pressed', cin.dmOn ? 'true' : 'false'); b.classList.toggle('on', cin.dmOn); }
     if (cin.dmOn) cinDmLoad(cin, cin.seq);
-    else { cin.dmItems = null; cin.dmIdx = 0; cin.dmLast = 0; cinDmClear(cin); }
+    else {
+      cin.dmItems = null; cin.dmIdx = 0; cin.dmLast = 0;
+      cin.dmLoading = false;
+      cin.dmReq = (cin.dmReq || 0) + 1;
+      cinDmClear(cin);
+    }
   }
   function cinRetry(cin) {
     if (!cin) return;
@@ -2773,7 +2810,8 @@
     const nx = s && s.nextCard;
     if (nx && nx.id && String(nx.id) !== String(cin.id)) {
       const ep = Math.max(0, (Number(nx.episode) || 1) - 1);
-      go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(nx.id) + '/' + ep);
+      const rid = nx.routeId ? ('/' + encodeURIComponent(String(nx.routeId))) : '';
+      go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(nx.id) + '/' + ep + rid);
     }
   }
   function cinLoad(cin, o) {
@@ -2786,6 +2824,9 @@
     cin.dmItems = null;
     cin.dmIdx = 0;
     cin.dmLast = 0;
+    /* 换集/切清晰度时作废旧弹幕请求并清掉 loading，否则新一集 cinDmLoad 会被旧请求的 loading 挡住 */
+    cin.dmLoading = false;
+    cin.dmReq = (cin.dmReq || 0) + 1;
     cinDmClear(cin);
     cinSetLoading(cin, true, '加载中…');
     cinShowChrome(cin);
@@ -2936,9 +2977,9 @@
       session: null, episodes: [], curEp: Math.max(0, Number(route.ep) || 0),
       rate: 1, quality: '', rot: 0, mirror: false, fit: 'contain', autoNext: true,
       locked: false, seq: 0, menu: null, sheet: null,
-      dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmN: 0,
+      dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmReq: 0, dmN: 0,
       loading: true, loadText: '加载中…', err: '', trNote: '',
-      pokeTimer: 0, dragging: false, colBusy: false,
+      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false,
       onFs: null, onResize: null,
       dmClear: function () { cinDmClear(cin); }
     };
@@ -2954,16 +2995,22 @@
     cin.onResize = function () { if (ST.cin === cin) cinApplyRot(cin); };
     window.addEventListener('resize', cin.onResize);
     bindCinVideo(cin);
-    /* 点空白处：控件隐藏时先唤出控件，否则切换播放/暂停 */
+    /* 点空白处：控件隐藏时先唤出控件，否则切换播放/暂停。
+       不在 pointerdown 里提前摘 ui-off：否则触屏首次点按会被 click 判成「控件已显示」直接切播放/暂停 */
     root.addEventListener('click', function (ev) {
       if (ST.cin !== cin) return;
       if (ev.target && ev.target.closest && ev.target.closest('[data-vd-act],[data-vd-go],[data-vd-card],.vd-cin-layer,.vd-cin-prog')) return;
       if (cin.locked) return;
-      if (root.classList.contains('ui-off')) { cinShowChrome(cin); cinPoke(cin); return; }
+      if (root.classList.contains('ui-off')) { cinPoke(cin); return; }
       cinTogglePlay(cin);
     });
-    root.addEventListener('pointermove', function () { if (ST.cin === cin && !cin.locked) cinShowChrome(cin); });
-    root.addEventListener('pointerdown', function () { if (ST.cin === cin && !cin.locked && root.classList.contains('ui-off')) cinShowChrome(cin); });
+    root.addEventListener('pointermove', function (ev) {
+      if (ST.cin !== cin || cin.locked) return;
+      /* 只有鼠标移动才算「划过控件」：触屏 pointermove 不能提前唤出控件 */
+      if (ev && ev.pointerType && ev.pointerType !== 'mouse') return;
+      /* 用 cinPoke 而不是 cinShowChrome：需要顺带重排 4s 自动隐藏计时器 */
+      cinPoke(cin);
+    });
     /* 进度条：pointer capture 挂在进度条自身（与沉浸流同款，拖动才跟手） */
     if (prog) {
       let dragging = false;
