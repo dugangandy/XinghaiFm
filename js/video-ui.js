@@ -2972,6 +2972,8 @@
     const ep = eps[idx];
     cinCloseMenu(cin);
     cinCloseSheet(cin);
+    /* 先记下目标集数：加载在途时连续滑动才能按最新集数前进/回退，而不是重复请求旧一集 */
+    cin.curEp = idx;
     cinLoad(cin, { episodeIndex: idx, episodeId: ep && ep.id ? String(ep.id) : '', quality: cin.quality || '' });
   }
   function cinNextEp(cin) {
@@ -2985,6 +2987,11 @@
       const rid = nx.routeId ? ('/' + encodeURIComponent(String(nx.routeId))) : '';
       go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(nx.id) + '/' + ep + rid);
     }
+  }
+  function cinPrevEp(cin) {
+    if (!cin) return;
+    if (cin.curEp > 0) { cinPlayEp(cin, cin.curEp - 1); return; }
+    cinToast('已经是第一集');
   }
   function cinLoad(cin, o) {
     if (!cin) return;
@@ -3154,7 +3161,7 @@
       locked: false, seq: 0, menu: null, sheet: null,
       dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmReq: 0, dmN: 0,
       loading: true, loadText: '加载中…', err: '', trNote: '',
-      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false, autoLand: false, clean: false,
+      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false, autoLand: false, clean: false, swipeAt: 0,
       onFs: null, onResize: null, onOrient: null,
       dmClear: function () { cinDmClear(cin); }
     };
@@ -3184,11 +3191,39 @@
       if (ST.cin !== cin) return;
       if (ev.target && ev.target.closest && ev.target.closest('[data-vd-act],[data-vd-go],[data-vd-card],.vd-cin-layer,.vd-cin-prog')) return;
       if (cin.locked) return;
+      /* 上下滑动切集后的收尾 click 不当作清屏点击 */
+      if (cin.swipeAt && Date.now() - cin.swipeAt < 350) return;
       if (root.classList.contains('ui-off')) { cinPoke(cin); return; }
       if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
       cin.clean = true;
       root.classList.add('ui-off');
     });
+    /* 上下滑动切集：上滑下一集、下滑上一集；横向拖动 / 位移不足 / 按住过久都不触发 */
+    let sw = null;
+    root.addEventListener('pointerdown', function (ev) {
+      sw = null;
+      if (ST.cin !== cin || cin.locked) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.vd-cin-prog,[data-vd-act],[data-vd-go],[data-vd-card],.vd-cin-layer')) return;
+      if (ev.isPrimary === false) return;
+      if (ev.button != null && ev.button !== 0) return;
+      sw = { id: ev.pointerId, x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0, t: Date.now() };
+    });
+    const endSwipe = function (ev) {
+      if (!sw) return;
+      const g = sw;
+      sw = null;
+      if (ST.cin !== cin || cin.locked) return;
+      if (ev && ev.pointerId != null && g.id != null && ev.pointerId !== g.id) return;
+      const dx = (Number(ev && ev.clientX) || 0) - g.x;
+      const dy = (Number(ev && ev.clientY) || 0) - g.y;
+      if (Date.now() - g.t > 1200) return;
+      if (Math.abs(dy) < 60) return;
+      if (Math.abs(dy) < Math.abs(dx) * 1.5) return;
+      cin.swipeAt = Date.now();
+      if (dy < 0) cinNextEp(cin); else cinPrevEp(cin);
+    };
+    root.addEventListener('pointerup', endSwipe);
+    root.addEventListener('pointercancel', function () { sw = null; });
     root.addEventListener('pointermove', function (ev) {
       if (ST.cin !== cin || cin.locked || cin.clean) return;
       /* 只有鼠标移动才算「划过控件」：触屏 pointermove 不能提前唤出控件 */

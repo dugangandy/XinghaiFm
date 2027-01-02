@@ -650,3 +650,134 @@ test('下一屏是直播时不预挂视频，等真正切过去再走正常挂�
   assert.ok(videos.length >= 2);
   assert.equal(videos[1].src || '', '', '直播不预挂 src');
 });
+
+function swipeCin(env, x1, y1, x2, y2, target) {
+  const root = env.find('.vd-cin');
+  root.dispatch('pointerdown', { pointerId: 1, isPrimary: true, clientX: x1, clientY: y1, target: target || { closest: function () { return null; } } });
+  root.dispatch('pointerup', { pointerId: 1, clientX: x2, clientY: y2 });
+}
+
+test('全屏播放器上下滑动切换下一集/上一集，横向或位移不足不触发', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: {
+      episodes: [
+        { index: 0, id: 'ep0', title: '第1集' },
+        { index: 1, id: 'ep1', title: '第2集' },
+        { index: 2, id: 'ep2', title: '第3集' }
+      ]
+    }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.equal(env.playCalls.length, 1);
+  /* 横向拖动、竖向位移不足都不切集 */
+  swipeCin(env, 100, 400, 240, 380);
+  swipeCin(env, 100, 400, 105, 360);
+  await settle();
+  assert.equal(env.playCalls.length, 1, '横向/小位移不切集');
+  /* 上滑 → 下一集 */
+  swipeCin(env, 200, 600, 200, 480);
+  await settle();
+  assert.equal(env.playCalls.length, 2);
+  assert.equal(env.playCalls[1].episodeIndex, 1, '上滑应切到第 2 集');
+  /* 下滑 → 上一集 */
+  swipeCin(env, 200, 400, 200, 520);
+  await settle();
+  assert.equal(env.playCalls.length, 3);
+  assert.equal(env.playCalls[2].episodeIndex, 0, '下滑应切回第 1 集');
+  /* 第一集继续下滑：不重复取流，提示已在第一集 */
+  const toasts = [];
+  env.FM.ui.toast = function (m) { toasts.push(m); };
+  swipeCin(env, 200, 400, 200, 520);
+  await settle();
+  assert.equal(env.playCalls.length, 3, '第一集下滑不再切集');
+  assert.deepEqual(toasts, ['已经是第一集']);
+  /* 进度条上的竖向拖动不当作切集 */
+  const progTarget = { closest: function (sel) { return sel.indexOf('.vd-cin-prog') >= 0 ? {} : null; } };
+  swipeCin(env, 200, 600, 200, 480, progTarget);
+  await settle();
+  assert.equal(env.playCalls.length, 3, '进度条拖动不切集');
+});
+
+test('滑动切集的收尾点击不误触发清屏；清屏态下上下滑动同样能切集', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: {
+      episodes: [
+        { index: 0, id: 'ep0', title: '第1集' },
+        { index: 1, id: 'ep1', title: '第2集' }
+      ]
+    }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const root = env.find('.vd-cin');
+  const tap = { target: { closest: function () { return null; } } };
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), true, '点一下先进入清屏态');
+  /* 清屏态上滑 → 切下一集，并自动恢复控件 */
+  swipeCin(env, 200, 600, 200, 480);
+  /* 紧跟着的收尾 click 不能又把界面切回清屏态 */
+  root.dispatch('click', tap);
+  assert.equal(root.classList.contains('ui-off'), false, '滑动后的收尾点击不触发清屏');
+  await settle();
+  assert.equal(env.playCalls[env.playCalls.length - 1].episodeIndex, 1, '清屏态上滑仍切下一集');
+  assert.equal(root.classList.contains('ui-off'), false, '换集加载时恢复控件');
+});
+
+test('最后一集上滑切到下一部剧（nextCard，带上 routeId）', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: {
+      episodes: [{ index: 0, id: 'ep0', title: '第1集' }],
+      nextCard: { id: 'd3', episode: 2, routeId: 'route-1' }
+    }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  swipeCin(env, 200, 600, 200, 480);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d3/1/route-1');
+});
+
+test('换集加载在途时连续滑动按最新集数切换，旧请求被丢弃', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    session: {
+      episodes: [
+        { index: 0, id: 'ep0', title: '第1集' },
+        { index: 1, id: 'ep1', title: '第2集' },
+        { index: 2, id: 'ep2', title: '第3集' },
+        { index: 3, id: 'ep3', title: '第4集' }
+      ]
+    }
+  });
+  const basePlay = env.FM.video.play;
+  const pending = [];
+  env.FM.video.play = function (req) {
+    const p = basePlay(req);
+    if (req.episodeIndex === 0) return p;
+    return new Promise(function (res, rej) {
+      pending.push({ idx: req.episodeIndex, done: false, go: function () { this.done = true; p.then(res, rej); } });
+    });
+  };
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  /* 上滑：第 2 集请求挂起中 */
+  swipeCin(env, 200, 600, 200, 480);
+  assert.equal(env.playCalls[env.playCalls.length - 1].episodeIndex, 1);
+  /* 加载未完成再上滑：按目标集数直接前进到第 3 集，不重复请求第 2 集 */
+  swipeCin(env, 200, 600, 200, 480);
+  assert.equal(env.playCalls[env.playCalls.length - 1].episodeIndex, 2, '加载中再上滑应前进到下一集');
+  assert.equal(env.playCalls.length, 3, '不应重复请求同一集');
+  /* 仍在加载中下滑：回退到第 2 集 */
+  swipeCin(env, 200, 400, 200, 520);
+  assert.equal(env.playCalls[env.playCalls.length - 1].episodeIndex, 1, '加载中下滑应回退到上一集');
+  assert.equal(env.playCalls.length, 4);
+  /* 旧的第 2 集请求晚到被丢弃，最新第 2 集请求生效 */
+  pending.filter(function (x) { return x.idx === 1; })[0].go();
+  await settle();
+  pending.filter(function (x) { return x.idx === 1; }).slice(-1)[0].go();
+  await settle();
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/1', '以最新请求的集数落定');
+});
