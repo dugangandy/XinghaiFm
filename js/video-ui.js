@@ -244,11 +244,12 @@
     }
     if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
   }
-  /* 退出刷剧沉浸流：断开观察器、退出清屏态（播放与外壳布局由 stopMedia / stopChannelShell 负责） */
+  /* 退出刷剧沉浸流：断开观察器、释放预拉会话、退出清屏态（播放与外壳布局由 stopMedia / stopChannelShell 负责） */
   function stopImmersive() {
     const imm = ST.imm;
     ST.imm = null;
     if (imm && imm.io) { try { imm.io.disconnect(); } catch (e) {} }
+    if (imm) immPreRelease(imm, []);
     try { document.body.classList.remove('vd-imm-clean'); } catch (e) {}
   }
   /* 拆除红果频道外壳（顶栏+内容区）并恢复页面布局类 */
@@ -1624,7 +1625,8 @@
     const avatar = String((it.author || title || '影').trim()).charAt(0) || '影';
     const epLabel = total > 1 ? ('选集(' + total + ')') : '选集';
     return '<section class="vd-slide" data-vd-slide="' + idx + '">' +
-      '<video class="vd-immvideo" playsinline webkit-playsinline preload="none"></video>' +
+      /* 透明 poster：压掉 WebView 给空 <video> 画的默认「播放图标」占位，滑到前一帧前保持纯黑 */
+      '<video class="vd-immvideo" playsinline webkit-playsinline preload="none" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>' +
       '<button type="button" class="vd-immplay" data-vd-act="immPlay" hidden aria-label="播放">' + IC.play + '</button>' +
       '<div class="vd-immmsg" hidden></div>' +
       '<div class="vd-immrail">' +
@@ -1714,6 +1716,79 @@
     });
   }
 
+  /* 预拉下一屏：把流先挂到它自己的 video 上但不播放，
+     滑动过渡时直接显示下一屏视频首帧，不再是空 <video> 的占位图标；真正切到那屏时复用会话。 */
+  function immPreRelease(imm, keep) {
+    if (!imm || !imm.pre) return;
+    Object.keys(imm.pre).forEach(function (k) {
+      const i = Number(k);
+      if (keep && keep.indexOf(i) >= 0) return;
+      const p = imm.pre[k];
+      delete imm.pre[k];
+      if (!p) return;
+      try { if (p.session) FM.video.release(p.session.sessionId); } catch (e) {}
+      try { if (p.video && p.video !== (ST.video || null)) { p.video.removeAttribute('src'); p.video.load(); } } catch (e) {}
+    });
+  }
+  function immPreload(imm, idx, token) {
+    if (!imm || !imm.pre || idx < 0 || idx >= imm.items.length) return;
+    if (idx === imm.active || imm.pre[idx] || imm.preBusy[idx]) return;
+    const slide = imm.feed.querySelector('.vd-slide[data-vd-slide="' + idx + '"]');
+    const it = imm.items[idx];
+    if (!slide || !it) return;
+    const video = slide.querySelector('.vd-immvideo');
+    if (!video) return;
+    bindSlideVideo(slide, video);
+    imm.preBusy[idx] = true;
+    const live = function () {
+      return ST.imm === imm && ST.token === token && imm.active !== idx && Math.abs(idx - imm.active) <= 1;
+    };
+    (async function () {
+      try {
+        const session = await FM.video.play({ mode: imm.mode, id: it.id, routeId: 'route-0', episodeIndex: 0 });
+        if (!live()) { try { FM.video.release(session.sessionId); } catch (e) {} return; }
+        let stream = session.streamUrl;
+        if (!session.isLive && session.streamType !== 'hls' && isHevc(session.videoCodec) && !canHevc()) {
+          try {
+            const tr = await FM.video.transcode(session.sessionId);
+            if (tr && tr.streamUrl) stream = tr.streamUrl;
+          } catch (e) {}
+        }
+        /* HLS / 直播不走预挂（HLS 需单独 hls.js 实例，直播不能挂预载 seek），等真正切到该屏再按正常路径挂流 */
+        const isHls = session.streamType === 'hls' || /\.m3u8(\?|$)/i.test(String(stream || ''));
+        if (!stream || isHls || session.isLive || !live() || imm.pre[idx]) {
+          try { FM.video.release(session.sessionId); } catch (e) {}
+          return;
+        }
+        imm.pre[idx] = { session: session, stream: stream, video: video };
+        try {
+          video.preload = 'auto';
+          video.src = stream;
+          /* 仅设 src 时浏览器不会解码首帧（滑过来仍是黑屏）：元数据到了轻 seek 一下强制出首帧；
+             若这屏已被激活在播（paused=false）则不动播放进度 */
+          const drawFirst = function () {
+            try {
+              video.removeEventListener('loadedmetadata', drawFirst);
+              video.removeEventListener('loadeddata', drawFirst);
+            } catch (e) {}
+            if (!video.paused) return;
+            try { video.currentTime = 0.05; } catch (e) {}
+          };
+          video.addEventListener('loadedmetadata', drawFirst);
+          video.addEventListener('loadeddata', drawFirst);
+        } catch (e) {}
+      } catch (e) {
+      } finally {
+        delete imm.preBusy[idx];
+      }
+    })();
+  }
+  function immPrimeNeighbor(imm, idx, token) {
+    if (!imm) return;
+    immPreRelease(imm, [idx + 1]);
+    immPreload(imm, idx + 1, token);
+  }
+
   function activateSlide(feed, idx, token) {
     const imm = ST.imm;
     if (!imm || imm.active === idx) return;
@@ -1735,6 +1810,52 @@
       if (ST.imm !== imm || imm.seq !== seq) return;
       showImmMsg(slide, text);
     };
+    const start = function (session, stream, mounted) {
+      if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) {
+        try { FM.video.release(session.sessionId); } catch (e) {}
+        return;
+      }
+      ST.session = session;
+      ST.video = video;
+      /* report 绑定本次的 video + session：切屏/离页后旧事件一律丢弃（与播放页同一约定） */
+      const report = function (finished) {
+        if (ST.video !== video || ST.session !== session) return;
+        try { FM.video.progress(progressBody(session, video, finished)); } catch (e) {}
+      };
+      ST.report = report;
+      video._vdReport = report;
+      if (!mounted) {
+        mountStream(video, session, stream, function () {
+          if (ST.video === video && ST.imm === imm) showImmMsg(slide, '视频流加载失败，滑动看下一个');
+        });
+      }
+      if (ST.timer) clearInterval(ST.timer);
+      ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
+      try { video.playbackRate = imm.rate || 1; } catch (e) {}
+      paintImmPlaying(imm);
+      try {
+        const pr = video.play();
+        if (pr && pr.catch) pr.catch(function () { if (ST.video === video) { playBtn.hidden = false; paintImmPlaying(imm); } });
+      } catch (e) { playBtn.hidden = false; }
+      /* 当前屏开始播之后再预拉下一屏，避免抢占当前视频的带宽 */
+      immPrimeNeighbor(imm, idx, token);
+    };
+    /* 预拉已就绪：直接复用会话和已挂好的首帧，不再请求一次 play */
+    const pre = imm.pre && imm.pre[idx];
+    if (pre) {
+      delete imm.pre[idx];
+      const usable = pre.video === video && pre.session && pre.stream && !video.error;
+      if (usable) {
+        try {
+          video.preload = 'auto';
+          if (video.getAttribute('src') !== pre.stream) video.src = pre.stream;
+        } catch (e) {}
+        start(pre.session, pre.stream, true);
+        return;
+      }
+      try { FM.video.release(pre.session.sessionId); } catch (e) {}
+      try { video.removeAttribute('src'); video.load(); } catch (e) {}
+    }
     (async function () {
       try {
         const session = await FM.video.play({ mode: imm.mode, id: it.id, routeId: 'route-0', episodeIndex: 0 });
@@ -1747,27 +1868,9 @@
             if (tr && tr.streamUrl) stream = tr.streamUrl;
           } catch (e) {}
         }
-        if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) return;
-        if (!stream) { setMsg('无法播放：没有拿到播放地址，滑动看下一个'); return; }
-        ST.video = video;
-        /* report 绑定本次的 video + session：切屏/离页后旧事件一律丢弃（与播放页同一约定） */
-        const report = function (finished) {
-          if (ST.video !== video || ST.session !== session) return;
-          try { FM.video.progress(progressBody(session, video, finished)); } catch (e) {}
-        };
-        ST.report = report;
-        video._vdReport = report;
-        mountStream(video, session, stream, function () {
-          if (ST.video === video && ST.imm === imm) showImmMsg(slide, '视频流加载失败，滑动看下一个');
-        });
-        if (ST.timer) clearInterval(ST.timer);
-        ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
-        try { video.playbackRate = imm.rate || 1; } catch (e) {}
-        paintImmPlaying(imm);
-        try {
-          const pr = video.play();
-          if (pr && pr.catch) pr.catch(function () { if (ST.video === video) { playBtn.hidden = false; paintImmPlaying(imm); } });
-        } catch (e) { playBtn.hidden = false; }
+        if (ST.imm !== imm || imm.seq !== seq || ST.token !== token) { try { FM.video.release(session.sessionId); } catch (e) {} return; }
+        if (!stream) { try { FM.video.release(session.sessionId); } catch (e) {} setMsg('无法播放：没有拿到播放地址，滑动看下一个'); return; }
+        start(session, stream, false);
       } catch (e) {
         setMsg((e && e.message) || '播放地址解析失败，滑动看下一个');
       }
@@ -1790,6 +1893,8 @@
       more.forEach(function (it) { imm.items.push(it); });
       const slides = imm.feed.querySelectorAll('.vd-slide');
       for (let i = start; i < slides.length; i++) { if (imm.io) imm.io.observe(slides[i]); }
+      /* 新一页接上后，末尾那屏的下一屏也能提前拉到首帧 */
+      if (imm.active >= 0) immPrimeNeighbor(imm, imm.active, token);
     }).catch(function () {
       if (ST.imm === imm) imm.loading = false;
     });
@@ -2003,7 +2108,8 @@
     if (!feed) return;
     const imm = ST.imm = {
       root: root, feed: feed, mode: mode, channel: channel, items: items.slice(),
-      cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null, clean: false
+      cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null, clean: false,
+      pre: {}, preBusy: {}
     };
     try { document.body.classList.remove('vd-imm-clean'); } catch (e) {}
 
@@ -2263,7 +2369,7 @@
   }
   function cinHtml() {
     return '<div class="vd-cin" data-vd-cin="1">' +
-      '<div class="vd-cin-rotwrap"><video class="vd-cin-video" playsinline webkit-playsinline preload="metadata"></video></div>' +
+      '<div class="vd-cin-rotwrap"><video class="vd-cin-video" playsinline webkit-playsinline preload="metadata" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video></div>' +
       '<div class="vd-cin-dm" aria-hidden="true"></div>' +
       '<div class="vd-cin-load" hidden><em>加载中…</em></div>' +
       '<button type="button" class="vd-cin-bigplay" data-vd-act="cinPlay" hidden aria-label="播放">' + IC.play + '</button>' +

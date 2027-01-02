@@ -36,8 +36,12 @@ function makeEl(tag, registry) {
     removeEventListener(n, fn) { ls[n] = (ls[n] || []).filter(function (f) { return f !== fn; }); },
     dispatch(n, ev) { (ls[n] || []).slice().forEach(function (fn) { fn(ev || { type: n }); }); },
     querySelector(sel) {
+      /* 同一父元素同一选择器返回同一节点（贴近真实 DOM：预拉/激活拿到的是同一个 video） */
+      if (!this._qs) this._qs = Object.create(null);
+      if (this._qs[sel]) return this._qs[sel];
       const c = makeEl('div', registry);
       c._sel = sel;
+      this._qs[sel] = c;
       if (registry) registry.push(c);
       return c;
     },
@@ -120,6 +124,7 @@ function makeEnv(opts) {
         ] };
       },
       feed: async function (mode, channel) {
+        if (o.feedItems) return { items: o.feedItems.slice(), filters: [], nextCursor: '', hasMore: false };
         const normal = { id: 'd1', title: '可播短剧', cover: '/c1.jpg', score: '100万热度', subtitle: '第1集', isVertical: true };
         const soon = { id: 'd2', title: '待上线短剧', cover: '/c2.jpg', extra: { upcoming: true } };
         const items = channel === 'new_releases' ? [normal, soon] : [normal];
@@ -173,7 +178,8 @@ function makeEnv(opts) {
     setInterval: function () { return 0; }, clearInterval: function () {},
     Promise: Promise, Map: Map, Set: Set, Number: Number, String: String,
     Object: Object, Array: Array, Error: Error, isFinite: isFinite, RegExp: RegExp,
-    decodeURIComponent: decodeURIComponent, encodeURIComponent: encodeURIComponent
+    decodeURIComponent: decodeURIComponent, encodeURIComponent: encodeURIComponent,
+    requestAnimationFrame: function (fn) { fn(); return 1; }
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(UI_SRC, sandbox, { filename: 'video-ui.js' });
@@ -563,4 +569,57 @@ test('session 缺方向字段时按视频实际宽高判定横屏并自动横屏
   video.videoHeight = 720;
   video.dispatch('loadedmetadata');
   assert.deepEqual(fsCalls, [true], '视频实际为横向 → 自动横屏');
+});
+
+test('刷剧预拉下一屏并挂首帧；滑到下一屏复用预拉会话，不重复取流', async function () {
+  const items = [
+    { id: 'a1', title: '第一屏', cover: '/c1.jpg', isVertical: false },
+    { id: 'a2', title: '第二屏', cover: '/c2.jpg', isVertical: false }
+  ];
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/recommend', feedItems: items });
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'recommend']);
+  await settle();
+  await settle();
+  assert.deepEqual(env.playCalls.map(function (r) { return r.id; }), ['a1', 'a2'], '当前屏开播后再预拉下一屏');
+  const videos = env.created.filter(function (e) { return e._sel === '.vd-immvideo'; });
+  assert.ok(videos.length >= 2, '两屏都有 video');
+  assert.equal(videos[1].preload, 'auto', '下一屏视频预载首帧');
+  assert.match(String(videos[1].src), /\/media\/s\/1\/stream\.mp4/, '下一屏 video 已挂上流');
+  /* 元数据到达后轻 seek 一下，浏览器才会把首帧画出来 */
+  videos[1].dispatch('loadedmetadata');
+  assert.equal(videos[1].currentTime, 0.05, '预拉首帧：元数据到达后轻 seek 出首帧');
+  /* 滑到下一屏：复用预拉会话，不再多发一次 play */
+  const feed = env.find('.vd-immfeed');
+  feed.clientHeight = 844;
+  feed.scrollTop = 844;
+  feed.dispatch('scroll');
+  await settle();
+  assert.deepEqual(env.playCalls.map(function (r) { return r.id; }), ['a1', 'a2'], '复用预拉会话不重复取流');
+  const html = loadedHtml(env, 'vd-slide');
+  assert.match(html, /poster="data:image\/gif;base64,/, 'video 带透明 poster 压掉默认播放图标占位');
+});
+
+test('下一屏是直播时不预挂视频，等真正切过去再走正常挂流', async function () {
+  const items = [
+    { id: 'a1', title: '第一屏', cover: '/c1.jpg', isVertical: true },
+    { id: 'a2', title: '直播屏', cover: '/c2.jpg', isVertical: true }
+  ];
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/c/recommend',
+    feedItems: items,
+    session: { isLive: false }
+  });
+  const basePlay = env.FM.video.play;
+  env.FM.video.play = async function (req) {
+    const s = await basePlay(req);
+    if (req.id === 'a2') s.isLive = true;
+    return s;
+  };
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'recommend']);
+  await settle();
+  await settle();
+  assert.deepEqual(env.playCalls.map(function (r) { return r.id; }), ['a1', 'a2'], '仍会取下一屏的会话用于判定');
+  const videos = env.created.filter(function (e) { return e._sel === '.vd-immvideo'; });
+  assert.ok(videos.length >= 2);
+  assert.equal(videos[1].src || '', '', '直播不预挂 src');
 });
