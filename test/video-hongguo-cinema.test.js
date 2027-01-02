@@ -49,7 +49,8 @@ function makeEl(tag, registry) {
     canPlayType() { return ''; },
     load() {},
     pause() { if (!this.paused) { this.paused = true; this.dispatch('pause'); } },
-    play() { this.paused = false; this.dispatch('play'); return Promise.resolve(); }
+    play() { this.paused = false; this.dispatch('play'); return Promise.resolve(); },
+    requestFullscreen() { this._fsCalled = true; return Promise.resolve(); }
   };
   const el = {
     tagName: String(tag || 'div').toUpperCase(),
@@ -158,10 +159,12 @@ function makeEnv(opts) {
   };
   o.playCalls = o.playCalls || [];
   o.interactCalls = o.interactCalls || [];
+  if (o.android) FM.android = o.android;
   const timeouts = [];
+  const win = { FM: FM, innerWidth: 390, innerHeight: 844, addEventListener(n, fn) { (winHandlers[n] = winHandlers[n] || []).push(fn); }, removeEventListener() {} };
   const sandbox = {
     FM: FM, document: document, location: location, history: history,
-    window: { FM: FM, innerWidth: 390, innerHeight: 844, addEventListener(n, fn) { (winHandlers[n] = winHandlers[n] || []).push(fn); }, removeEventListener() {} },
+    window: win,
     screen: { orientation: { lock() { return Promise.resolve(); }, unlock() {} } },
     navigator: { clipboard: { writeText() { return Promise.resolve(); } } },
     console: console, Date: Date, Math: Math, JSON: JSON,
@@ -187,6 +190,9 @@ function makeEnv(opts) {
   function fireHash() {
     (winHandlers.hashchange || []).forEach(function (fn) { fn(); });
   }
+  function fireWin(n, ev) {
+    (winHandlers[n] || []).slice().forEach(function (fn) { fn(ev || { type: n }); });
+  }
   function find(sel) {
     for (let i = 0; i < created.length; i++) {
       if (created[i]._sel === sel) return created[i];
@@ -194,7 +200,7 @@ function makeEnv(opts) {
     return null;
   }
   return { FM: FM, location: location, created: created, body: body, click: click, fireHash: fireHash,
-    playCalls: o.playCalls, interactCalls: o.interactCalls, timeouts: timeouts, find: find };
+    fireWin: fireWin, win: win, playCalls: o.playCalls, interactCalls: o.interactCalls, timeouts: timeouts, find: find };
 }
 
 const settle = function () { return new Promise(function (r) { setTimeout(r, 15); }); };
@@ -435,4 +441,126 @@ test('弹幕请求在途时换集：旧响应不阻塞新一集弹幕加载', as
   assert.deepEqual(dmCalls, [0, 1], '换集后应发起第 2 集弹幕请求（不被旧 loading 挡住）');
   if (resolveOld) resolveOld({ items: [{ text: '旧一集弹幕', timeSec: 1 }] });
   await settle();
+});
+
+test('竖屏播放背景纯黑：不再渲染封面糊底与渐变遮罩', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const all = env.created.map(function (e) { return e.innerHTML || ''; }).join('');
+  assert.equal(all.indexOf('vd-cin-bg') >= 0, false, '不应再有封面糊底节点');
+  assert.equal(all.indexOf('vd-cin-scrim') >= 0, false, '不应再有封面渐变遮罩');
+  assert.ok(env.find('.vd-cin-video'), 'video 正常渲染');
+});
+
+test('横向短剧在安卓壳默认自动进入横屏，离开播放器恢复竖屏', async function () {
+  const fsCalls = [];
+  let fsOn = false;
+  const android = {
+    get fullscreenOn() { return fsOn; },
+    fullscreen(on) { fsCalls.push(!!on); fsOn = !!on; },
+    setDarkChrome() {}
+  };
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    android: android,
+    session: { isVertical: false, aspectRatio: 1.7778 }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.deepEqual(fsCalls, [true], '横向短剧应自动进入横屏全屏');
+  assert.equal(fsOn, true);
+  /* 离开播放器：stopCin 退出横屏全屏恢复竖屏 */
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'rank']);
+  await settle();
+  assert.deepEqual(fsCalls, [true, false], '离开播放器应退出横屏恢复竖屏');
+});
+
+test('竖向短剧不自动横屏（安卓壳）', async function () {
+  const fsCalls = [];
+  const android = {
+    get fullscreenOn() { return false; },
+    fullscreen(on) { fsCalls.push(!!on); },
+    setDarkChrome() {}
+  };
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0', android: android });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.deepEqual(fsCalls, [], '竖向短剧保持竖屏');
+});
+
+test('横向短剧在浏览器自动尝试全屏，竖向短剧不请求全屏', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0', session: { isVertical: false } });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.equal(env.find('.vd-cin')._fsCalled, true, '横向短剧应自动请求全屏');
+
+  const env2 = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env2.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.equal(env2.find('.vd-cin')._fsCalled, undefined, '竖向短剧不应自动请求全屏');
+});
+
+test('orientationchange 后重新适配画面容器尺寸', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  const wrap = env.find('.vd-cin-rotwrap');
+  env.win.innerWidth = 844;
+  env.win.innerHeight = 390;
+  env.fireWin('orientationchange');
+  assert.equal(wrap.style.width, '844px', '横屏后宽度按新视口算');
+  assert.equal(wrap.style.height, '390px', '横屏后高度按新视口算');
+});
+
+test('刷剧沉浸流每屏只用纯黑底 + 视频，不再渲染封面糊底拉伸图', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/recommend' });
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'recommend']);
+  await settle();
+  const html = loadedHtml(env, 'vd-slide');
+  assert.ok(html, '应渲染刷剧 slide');
+  assert.match(html, /class="vd-immvideo"/, 'slide 里保留视频层');
+  assert.equal(html.indexOf('vd-slidebg') >= 0, false, '不应再有封面糊底节点');
+  assert.equal(html.indexOf('/c1.jpg') >= 0, false, 'slide 不应再引用封面图做背景');
+});
+
+test('刷剧点击画面清屏只留视频，再点恢复界面；离开刷剧页会退出清屏态', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/recommend' });
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'recommend']);
+  await settle();
+  const feed = env.find('.vd-immfeed');
+  assert.ok(feed, '应渲染刷剧 feed');
+  const slide = { getAttribute: function () { return '0'; } };
+  const ev = { target: { closest: function (sel) { return sel === '.vd-slide' ? slide : null; } } };
+  feed.dispatch('click', ev);
+  assert.equal(env.body.classList.contains('vd-imm-clean'), true, '点一次进入清屏态');
+  feed.dispatch('click', ev);
+  assert.equal(env.body.classList.contains('vd-imm-clean'), false, '再点恢复显示');
+  feed.dispatch('click', ev);
+  assert.equal(env.body.classList.contains('vd-imm-clean'), true);
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'rank']);
+  await settle();
+  assert.equal(env.body.classList.contains('vd-imm-clean'), false, '离开刷剧页应清掉清屏态');
+});
+
+test('session 缺方向字段时按视频实际宽高判定横屏并自动横屏', async function () {
+  const fsCalls = [];
+  const android = {
+    get fullscreenOn() { return false; },
+    fullscreen(on) { fsCalls.push(!!on); },
+    setDarkChrome() {}
+  };
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    android: android,
+    session: { isVertical: undefined, aspectRatio: undefined }
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.deepEqual(fsCalls, [], '元数据未到前不抢跑');
+  const video = env.find('.vd-cin-video');
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.dispatch('loadedmetadata');
+  assert.deepEqual(fsCalls, [true], '视频实际为横向 → 自动横屏');
 });

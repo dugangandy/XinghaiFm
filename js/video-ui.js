@@ -244,11 +244,12 @@
     }
     if (session) { try { FM.video.release(session.sessionId); } catch (e) {} }
   }
-  /* 退出刷剧沉浸流：断开观察器（播放与外壳布局由 stopMedia / stopChannelShell 负责） */
+  /* 退出刷剧沉浸流：断开观察器、退出清屏态（播放与外壳布局由 stopMedia / stopChannelShell 负责） */
   function stopImmersive() {
     const imm = ST.imm;
     ST.imm = null;
     if (imm && imm.io) { try { imm.io.disconnect(); } catch (e) {} }
+    try { document.body.classList.remove('vd-imm-clean'); } catch (e) {}
   }
   /* 拆除红果频道外壳（顶栏+内容区）并恢复页面布局类 */
   function stopChannelShell() {
@@ -266,7 +267,11 @@
     cin.seq++;
     if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
     if (cin.onFs) { try { document.removeEventListener('fullscreenchange', cin.onFs); } catch (e) {} }
-    if (cin.onResize) { try { window.removeEventListener('resize', cin.onResize); } catch (e) {} }
+    if (cin.onResize) {
+      try { window.removeEventListener('resize', cin.onResize); } catch (e) {}
+      try { window.removeEventListener('orientationchange', cin.onResize); } catch (e) {}
+    }
+    if (cin.onOrient) { try { window.removeEventListener('orientationchange', cin.onOrient); } catch (e) {} }
     try { if (cin.dmClear) cin.dmClear(); } catch (e) {}
     /* 只在影院自己开了横屏全屏（cin.fsOn）时退出，别把别的页面（如音乐全屏）的 app-fs 误关 */
     if (cin.fsOn && FM.android && FM.android.fullscreenOn) { try { FM.android.fullscreen(false); } catch (e) {} }
@@ -1605,13 +1610,12 @@
   }
 
   /* ── 刷剧沉浸流（红果「刷剧」频道 kind=short_feed；视觉基准 mockup feed-dark）──
-   * 全屏竖排 scroll-snap：每屏一张作品卡（封面糊底 + 视频层），当前屏自动解析并播放；
+   * 全屏竖排 scroll-snap：每屏一张作品卡（纯黑底 + 视频层，不再用封面糊底/拉伸背景），当前屏自动解析并播放；
    * 翻到下一屏释放上一会话（沿用播放页的会话/上报/转码兜底约定）。 */
   function immDetailHash(mode, id) {
     return HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id);
   }
   function slideHtml(mode, it, idx) {
-    const cover = FM.video.imageUrl(it.cover);
     const title = String(it.title || '');
     const sub = String(it.subtitle || '');
     const abs = String((it.extra && it.extra.abstract) || '');
@@ -1620,7 +1624,6 @@
     const avatar = String((it.author || title || '影').trim()).charAt(0) || '影';
     const epLabel = total > 1 ? ('选集(' + total + ')') : '选集';
     return '<section class="vd-slide" data-vd-slide="' + idx + '">' +
-      '<div class="vd-slidebg">' + (cover ? '<img alt="" src="' + esc(cover) + '" loading="' + (idx < 2 ? 'eager' : 'lazy') + '">' : '') + '</div>' +
       '<video class="vd-immvideo" playsinline webkit-playsinline preload="none"></video>' +
       '<button type="button" class="vd-immplay" data-vd-act="immPlay" hidden aria-label="播放">' + IC.play + '</button>' +
       '<div class="vd-immmsg" hidden></div>' +
@@ -1986,6 +1989,13 @@
     return true;
   }
 
+  /* 刷剧清屏态：body.vd-imm-clean 时只留视频，点一下切清屏、再点恢复全部界面 */
+  function paintImmClean(imm) {
+    if (!imm) return;
+    const on = !!imm.clean;
+    try { document.body.classList.toggle('vd-imm-clean', on); } catch (e) {}
+    if (imm.root && imm.root.classList) imm.root.classList.toggle('is-clean', on);
+  }
   /* 刷剧沉浸流（kind=short_feed）：内容区 stage 内铺竖排 scroll-snap 屏，激活那屏解析并播放。
      外壳（顶栏页签）不归本函数管：切换频道由 loadHongguoChannel 整体换 stage 并停旧播放。 */
   function wireImmersiveFeed(root, mode, channel, items, cursor, token) {
@@ -1993,8 +2003,9 @@
     if (!feed) return;
     const imm = ST.imm = {
       root: root, feed: feed, mode: mode, channel: channel, items: items.slice(),
-      cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null
+      cursor: cursor || '', active: -1, seq: 0, rate: 1, loading: false, io: null, clean: false
     };
+    try { document.body.classList.remove('vd-imm-clean'); } catch (e) {}
 
     /* 进度条：点击 / 拖动 seek 激活中的 slide（只响应 ST.video 所在那一屏）
        capture 挂在进度条自身而不是 feed：挂在 feed 上时 pointermove 的 target 会变成 feed，
@@ -2024,17 +2035,15 @@
     const endDrag = function () { dragProg = null; };
     feed.addEventListener('pointerup', endDrag);
     feed.addEventListener('pointercancel', endDrag);
-    /* 点画面空白处播放 / 暂停（按钮、链接各自走自己的委托） */
+    /* 点画面空白处：清屏 / 恢复界面（只显示视频，再点恢复；播放暂停走底部控制条按钮） */
     feed.addEventListener('click', function (ev) {
       if (ST.imm !== imm) return;
-      if (ev.target.closest('[data-vd-go],[data-vd-act],.vd-immprog')) return;
-      const slide = ev.target.closest('.vd-slide');
+      if (ev.target && ev.target.closest && ev.target.closest('[data-vd-go],[data-vd-act],.vd-immprog')) return;
+      const slide = ev.target && ev.target.closest ? ev.target.closest('.vd-slide') : null;
       if (!slide) return;
       if (Number(slide.getAttribute('data-vd-slide')) !== imm.active) return;
-      const v = ST.video;
-      if (!v) return;
-      if (v.paused) { try { const p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
-      else v.pause();
+      imm.clean = !imm.clean;
+      paintImmClean(imm);
     });
 
     const onActive = function (idx) {
@@ -2254,8 +2263,6 @@
   }
   function cinHtml() {
     return '<div class="vd-cin" data-vd-cin="1">' +
-      '<div class="vd-cin-bg"><img class="vd-cin-bgimg" alt=""></div>' +
-      '<i class="vd-cin-scrim vd-cin-scrim-t"></i><i class="vd-cin-scrim vd-cin-scrim-b"></i>' +
       '<div class="vd-cin-rotwrap"><video class="vd-cin-video" playsinline webkit-playsinline preload="metadata"></video></div>' +
       '<div class="vd-cin-dm" aria-hidden="true"></div>' +
       '<div class="vd-cin-load" hidden><em>加载中…</em></div>' +
@@ -2412,8 +2419,6 @@
     if (cin.trNote) bits.push(cin.trNote);
     const metaEl = root.querySelector('.vd-cin-meta');
     if (metaEl) metaEl.textContent = bits.join(' · ');
-    const bg = root.querySelector('.vd-cin-bgimg');
-    if (bg) { const u = FM.video.imageUrl(s.cover); if (u) { bg.hidden = false; bg.src = u; } else bg.hidden = true; }
     const epb = root.querySelector('.vd-cin-epb');
     if (epb) { epb.hidden = !(total > 1); const em = epb.querySelector('[data-vd-cin="ep"]'); if (em) em.textContent = '第 ' + (cin.curEp + 1) + ' / ' + total + ' 集'; }
     const railEp = root.querySelector('[data-vd-cin="railep"]');
@@ -2612,14 +2617,71 @@
     cinPaint(cin);
     if (!cin.locked) cinPoke(cin);
   }
+  /* 横向短剧判定：能拿到视频实际宽高时以画面为准，否则用 session 的 isVertical / aspectRatio */
+  function cinIsHorizontal(cin, s) {
+    const v = cin && cin.video;
+    if (v && v.videoWidth > 0 && v.videoHeight > 0) return v.videoWidth > v.videoHeight;
+    if (!s) return false;
+    if (typeof s.isVertical === 'boolean') return !s.isVertical;
+    const ar = Number(s.aspectRatio);
+    if (isFinite(ar) && ar > 0) return ar > 1.05;
+    return false;
+  }
+  /* 自动进入横屏：安卓壳走原生全屏（壳里锁横屏+隐藏系统栏）；浏览器尝试全屏+锁屏方向，
+     无用户手势被拒时静默保持竖屏（不弹提示，用户仍可手动点「横屏」） */
+  function cinEnterLandscape(cin) {
+    if (!cin || ST.cin !== cin) return;
+    if (FM.android) {
+      if (!FM.android.fullscreenOn) {
+        cin.fsOn = true;
+        try { FM.android.fullscreen(true); } catch (e) {}
+      }
+      cinPaintLand(cin);
+      cinApplyRot(cin);
+      /* 原生旋转到横屏后 WebView 视口尺寸延后稳定，补算一次画面容器尺寸 */
+      setTimeout(function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } }, 350);
+      return;
+    }
+    if (document.fullscreenElement) return;
+    const el = cin.root;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return;
+    try {
+      const p = req.call(el);
+      if (p && p.then) {
+        p.then(function () {
+          if (ST.cin !== cin) return;
+          try {
+            if (screen.orientation && screen.orientation.lock) {
+              const lp = screen.orientation.lock('landscape');
+              if (lp && lp.catch) lp.catch(function () {});
+            }
+          } catch (e) {}
+          cinPaintLand(cin);
+          cinApplyRot(cin);
+          setTimeout(function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } }, 350);
+        }, function () {});
+      }
+    } catch (e) {}
+  }
+  function cinMaybeAutoLand(cin) {
+    if (!cin || cin.autoLand || ST.cin !== cin) return;
+    const s = ST.session || cin.session;
+    if (!cinIsHorizontal(cin, s)) return;
+    cin.autoLand = true;
+    cinEnterLandscape(cin);
+  }
   function cinToggleLand(cin) {
     if (!cin) return;
+    cin.autoLand = true;   /* 用户手动切过横竖屏后，不再按内容自动切 */
     if (FM.android) {
       const on = !FM.android.fullscreenOn;
       cin.fsOn = on;
       try { FM.android.fullscreen(on); } catch (e) {}
       cinPaintLand(cin);
+      cinApplyRot(cin);
       cinPoke(cin);
+      setTimeout(function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } }, 350);
       return;
     }
     if (document.fullscreenElement) {
@@ -2634,6 +2696,7 @@
       const p = req.call(el);
       if (p && p.then) {
         p.then(function () {
+          if (ST.cin !== cin) return;
           try {
             if (screen.orientation && screen.orientation.lock) {
               const lp = screen.orientation.lock('landscape');
@@ -2641,6 +2704,8 @@
             }
           } catch (e) {}
           cinPaintLand(cin);
+          cinApplyRot(cin);
+          setTimeout(function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } }, 350);
         }, function () { cinToast('当前环境无法进入全屏'); });
       }
     } catch (e) { cinToast('当前环境无法进入全屏'); }
@@ -2892,6 +2957,7 @@
     ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
     try { video.playbackRate = Number(cin.rate) || 1; } catch (e) {}
     cinPaintSession(cin);
+    cinMaybeAutoLand(cin);
     try {
       const pr = video.play();
       if (pr && pr.catch) pr.catch(function () { if (ST.cin === cin && ST.video === video) cinPaint(cin); });
@@ -2914,6 +2980,7 @@
       }
       v._vdResume = 0;
       cinPaintTime(cin, v);
+      cinMaybeAutoLand(cin);
     });
     v.addEventListener('durationchange', function () { if (mine()) cinPaintTime(cin, v); });
     v.addEventListener('timeupdate', function () {
@@ -2979,8 +3046,8 @@
       locked: false, seq: 0, menu: null, sheet: null,
       dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmReq: 0, dmN: 0,
       loading: true, loadText: '加载中…', err: '', trNote: '',
-      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false,
-      onFs: null, onResize: null,
+      pokeTimer: 0, dragging: false, colBusy: false, fsOn: false, autoLand: false,
+      onFs: null, onResize: null, onOrient: null,
       dmClear: function () { cinDmClear(cin); }
     };
     try { document.body.classList.add('vd-cin-route'); } catch (e) {}
@@ -2994,6 +3061,14 @@
     document.addEventListener('fullscreenchange', cin.onFs);
     cin.onResize = function () { if (ST.cin === cin) cinApplyRot(cin); };
     window.addEventListener('resize', cin.onResize);
+    /* 横竖屏切换：安卓/浏览器旋转后视口尺寸延后稳定，先算一次再补算一次 */
+    cin.onOrient = function () {
+      if (ST.cin !== cin) return;
+      cinApplyRot(cin);
+      cinPaintLand(cin);
+      setTimeout(function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } }, 300);
+    };
+    window.addEventListener('orientationchange', cin.onOrient);
     bindCinVideo(cin);
     /* 点空白处：控件隐藏时先唤出控件，否则切换播放/暂停。
        不在 pointerdown 里提前摘 ui-off：否则触屏首次点按会被 click 判成「控件已显示」直接切播放/暂停 */
