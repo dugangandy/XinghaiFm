@@ -22287,6 +22287,8 @@
      菜单、封面预览、播放页这些各只有一处，按层级从高到低单独收。 */
   function closeTopLayer() {
     if (!refs.modalRoot) return false;   /* 还没 init 完，壳里按了返回 */
+    /* 红果全屏播放器（在线视频直达播放）：先收它自己的菜单/抽屉/锁屏，都没开时回到来源标签页 */
+    if (FM.videoUI && typeof FM.videoUI.closeTopLayer === 'function' && FM.videoUI.closeTopLayer()) return true;
     if (refs.xpTitlePop && !refs.xpTitlePop.hidden) { xpCloseTitlePop(); return true; }
     if (coverViewerEl) { closeCoverViewer(); return true; }
     if (menuEl) { closeMenu(); return true; }

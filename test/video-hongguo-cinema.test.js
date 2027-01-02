@@ -1,0 +1,307 @@
+/* 红果「点卡片直达全屏播放器」前端口径（js/video-ui.js + js/video.js）：
+   - 各类红果卡片的 data-vd-card 口径（可播 → play；待上线 / 非红果 → detail）
+   - 点 play 卡直达 /p/<id>/0，返回回到来源标签页；点 detail 仍进详情
+   - 继续观看 data-vd-go 记录来源，返回回到推荐页
+   - 影院播放器控制层渲染、菜单/抽屉/锁屏优先被 closeTopLayer 消费
+   - FM.video.interact 客户端入参透传
+   跑法：node --test test/video-hongguo-cinema.test.js */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const UI_SRC = fs.readFileSync(path.join(ROOT, 'js/video-ui.js'), 'utf8');
+const CLIENT_SRC = fs.readFileSync(path.join(ROOT, 'js/video.js'), 'utf8');
+
+function makeEl(tag, registry) {
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    innerHTML: '', textContent: '', className: '', hidden: false, src: '',
+    currentTime: 0, duration: 6, paused: true, ended: false, readyState: 4,
+    playbackRate: 1, style: { setProperty() {} }, attrs: Object.create(null),
+    children: [], parentNode: null,
+    classList: {
+      add() {}, remove() {}, toggle() {}, contains() { return false; }
+    },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    removeAttribute(k) { if (k === 'src') this.src = ''; delete this.attrs[k]; },
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+    removeChild(c) {
+      const i = this.children.indexOf(c);
+      if (i >= 0) this.children.splice(i, 1);
+      c.parentNode = null;
+      return c;
+    },
+    insertAdjacentHTML() {},
+    addEventListener() {}, removeEventListener() {},
+    querySelector() { const c = makeEl('div', registry); if (registry) registry.push(c); return c; },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    contains() { return false; },
+    scrollBy() {}, scrollTo() {}, focus() {}, blur() {}, click() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 390, height: 844 }; },
+    canPlayType() { return ''; },
+    load() {}, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); }
+  };
+  return el;
+}
+
+function makeEnv(opts) {
+  const o = opts || {};
+  const docHandlers = Object.create(null);
+  const winHandlers = Object.create(null);
+  const created = [];
+  const body = makeEl('body', created);
+  const document = {
+    body: body, hidden: false, fullscreenElement: null,
+    addEventListener(n, fn) { (docHandlers[n] = docHandlers[n] || []).push(fn); },
+    removeEventListener(n, fn) { docHandlers[n] = (docHandlers[n] || []).filter(function (f) { return f !== fn; }); },
+    createElement(tag) { const el = makeEl(tag, created); created.push(el); return el; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    exitFullscreen() { return Promise.resolve(); }
+  };
+  const location = { hash: o.hash || '#/video/online/m/hongguo/c/rank', origin: 'http://127.0.0.1:8889', pathname: '/' };
+  const history = {
+    state: null,
+    replaceState(s, t, h) { location.hash = String(h); }
+  };
+  const FM = {
+    util: { escape: function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); } },
+    store: {
+      _d: Object.assign({ 'vd.lastPlatform': 'hongguo' }, o.store || {}),
+      get(k, def) { return this._d[k] === undefined ? def : this._d[k]; },
+      set(k, v) { this._d[k] = v; },
+      touch() {}, flush() {}
+    },
+    ui: { toast() {} },
+    video: {
+      channels: async function (mode) {
+        return { channels: [
+          { id: 'recommend', title: '刷剧', kind: 'short_feed' },
+          { id: 'discover', title: '推荐', kind: 'grid' },
+          { id: 'live_action', title: '真人剧', kind: 'grid' },
+          { id: 'comic', title: '漫剧', kind: 'grid' },
+          { id: 'category', title: '分类', kind: 'grid' },
+          { id: 'rank', title: '榜单', kind: 'grid' },
+          { id: 'new_releases', title: '上新', kind: 'grid' }
+        ] };
+      },
+      feed: async function (mode, channel) {
+        const normal = { id: 'd1', title: '可播短剧', cover: '/c1.jpg', score: '100万热度', subtitle: '第1集', isVertical: true };
+        const soon = { id: 'd2', title: '待上线短剧', cover: '/c2.jpg', extra: { upcoming: true } };
+        const items = channel === 'new_releases' ? [normal, soon] : [normal];
+        return { items: items, filters: [], nextCursor: '', hasMore: false };
+      },
+      history: async function () { return { items: [] }; },
+      play: async function (req) {
+        o.playCalls.push(req);
+        if (o.playImpl) return o.playImpl(req, o.playCalls.length);
+        return {
+          sessionId: 'sess-1', source: req.mode, id: req.id, title: '可播短剧',
+          subtitle: '第1集', author: '作者A', cover: '/c1.jpg', isVertical: true,
+          durationSec: 6, streamUrl: '/media/s/1/stream.mp4', streamType: 'progressive',
+          videoCodec: 'h264', currentEpisodeIndex: req.episodeIndex || 0,
+          qualities: (o.qualities || [{ id: '智能', label: '智能 · 1080P', active: true }]).map(function (q) {
+            return Object.assign({}, q, { active: q.id === (req.quality || '智能') });
+          }),
+          episodes: [{ index: 0, id: 'ep0', title: '第1集' }, { index: 1, id: 'ep1', title: '第2集' }],
+          actions: { canCollect: true, collected: false, favoriteCount: 12, commentCount: 3 },
+          danmaku: { supported: true }
+        };
+      },
+      transcode: async function () { return { streamUrl: '/transcode?src=x' }; },
+      release: async function () { return { ok: true }; },
+      progress: async function () { return { ok: true }; },
+      interact: async function (req) {
+        o.interactCalls.push(req);
+        return { collected: !!req.on, favoriteCount: req.on ? 13 : 12 };
+      },
+      danmaku: async function () { return { items: [] }; },
+      call: async function () { return {}; },
+      imageUrl: function (p) { return p || ''; },
+      streamUrl: function (p) { return p || ''; },
+      isDesktopLocal: function () { return false; },
+      isRemoteDesktop: function () { return false; }
+    }
+  };
+  o.playCalls = o.playCalls || [];
+  o.interactCalls = o.interactCalls || [];
+  const sandbox = {
+    FM: FM, document: document, location: location, history: history,
+    window: { FM: FM, innerWidth: 390, innerHeight: 844, addEventListener(n, fn) { (winHandlers[n] = winHandlers[n] || []).push(fn); }, removeEventListener() {} },
+    screen: { orientation: { lock() { return Promise.resolve(); }, unlock() {} } },
+    navigator: { clipboard: { writeText() { return Promise.resolve(); } } },
+    console: console, Date: Date, Math: Math, JSON: JSON,
+    setTimeout: function () { return 0; }, clearTimeout: function () {},
+    setInterval: function () { return 0; }, clearInterval: function () {},
+    Promise: Promise, Map: Map, Set: Set, Number: Number, String: String,
+    Object: Object, Array: Array, Error: Error, isFinite: isFinite, RegExp: RegExp,
+    decodeURIComponent: decodeURIComponent, encodeURIComponent: encodeURIComponent
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(UI_SRC, sandbox, { filename: 'video-ui.js' });
+  function click(target, attrs) {
+    const el = makeEl('button');
+    Object.keys(attrs || {}).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    el.closest = function () { return makeEl('div'); };
+    const ev = { target: { closest: function () { return el; } }, preventDefault() {} };
+    (docHandlers.click || []).forEach(function (fn) { fn(ev); });
+    return el;
+  }
+  function fireHash() {
+    (winHandlers.hashchange || []).forEach(function (fn) { fn(); });
+  }
+  return { FM: FM, location: location, created: created, body: body, click: click, fireHash: fireHash,
+    playCalls: o.playCalls, interactCalls: o.interactCalls };
+}
+
+const settle = function () { return new Promise(function (r) { setTimeout(r, 15); }); };
+
+function loadedHtml(env, needle) {
+  const hit = env.created.find(function (e) { return typeof e.innerHTML === 'string' && e.innerHTML.indexOf(needle) >= 0; });
+  return hit ? hit.innerHTML : '';
+}
+
+test('红果卡片口径：可播卡片直达 play，待上线与非红果走 detail', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/category' });
+  env.FM.videoUI.view(['m', 'hongguo', 'c', 'category']);
+  await settle();
+  const html = loadedHtml(env, 'vd-rec-pcard');
+  assert.match(html, /data-vd-card="hongguo\|play\|d1"/, '分类页可播卡片应直达播放器');
+  const env2 = makeEnv({ hash: '#/video/online/m/hongguo/c/new_releases' });
+  env2.FM.videoUI.view(['m', 'hongguo', 'c', 'new_releases']);
+  await settle();
+  const nrHtml = env2.created.map(function (e) { return e.innerHTML || ''; }).join('');
+  assert.match(nrHtml, /data-vd-card="hongguo\|play\|d1"/, '上新可播卡片直达播放器');
+  assert.match(nrHtml, /data-vd-card="hongguo\|detail\|d2"/, '待上线卡片仍进详情');
+  const env3 = makeEnv({ hash: '#/video/online/m/bili/c/hot' });
+  env3.FM.videoUI.view(['m', 'bili', 'c', 'hot']);
+  await settle();
+  assert.match(loadedHtml(env3, 'vd-card'), /data-vd-card="bili\|detail\|d1"/, '非红果仍走详情');
+});
+
+test('点红果 play 卡直达 /p/<id>/0，返回回到来源标签页；detail 卡仍进详情', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/rank' });
+  env.click(null, { 'data-vd-card': 'hongguo|play|d1' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/0', '不经过详情');
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.ok(loadedHtml(env, 'vd-cin-load'), '应渲染全屏影院控制层');
+  assert.equal(env.FM.videoUI.closeTopLayer(), true, '无浮层时返回应消费并退出');
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/rank', '返回来源页签');
+
+  env.location.hash = '#/video/online/m/hongguo/c/category';
+  env.fireHash();
+  env.click(null, { 'data-vd-card': 'hongguo|detail|d2' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/d/d2', '待上线仍进详情');
+});
+
+test('继续观看 data-vd-go 进入播放器后，返回回到推荐页', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/c/discover' });
+  env.click(null, { 'data-vd-go': '#/video/online/m/hongguo/p/d1/0' });
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/0');
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/c/discover');
+});
+
+test('影院浮层优先被 closeTopLayer 关闭（菜单/抽屉/锁屏），不直接退出播放器', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  env.click(null, { 'data-vd-act': 'cinSettings' });
+  assert.ok(env.created.some(function (e) { return e.className === 'vd-cin-sheetwrap'; }), '应打开播放设置抽屉');
+  assert.equal(env.FM.videoUI.closeTopLayer(), true);
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/0', '关闭抽屉不跳走');
+
+  env.click(null, { 'data-vd-act': 'cinLock' });
+  assert.equal(env.FM.videoUI.closeTopLayer(), true, '锁屏态先解锁');
+  assert.equal(env.location.hash, '#/video/online/m/hongguo/p/d1/0');
+});
+
+test('影院追剧收藏：红果 id 拼 <剧集id>:<分集id> 并透传服务端返回计数', async function () {
+  const env = makeEnv({ hash: '#/video/online/m/hongguo/p/d1/0' });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  env.click(null, { 'data-vd-act': 'cinCollect' });
+  await settle();
+  assert.equal(env.interactCalls.length, 1);
+  assert.deepEqual(env.interactCalls[0], { mode: 'hongguo', id: 'd1:ep0', authorId: '', action: 'collect', on: true });
+});
+
+test('FM.video.interact：客户端把互动入参透传到 /api/video/interact', async function () {
+  const calls = [];
+  const FM = {
+    video: null,
+    fs: {
+      remote: false,
+      apiFetch: async function (url, init) {
+        calls.push({ url: url, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, json: async function () { return { collected: true }; } };
+      }
+    }
+  };
+  const win = { FM: FM, innerWidth: 390, innerHeight: 844 };
+  vm.runInNewContext(CLIENT_SRC, {
+    FM: FM, window: win, location: { origin: 'http://127.0.0.1', pathname: '/' },
+    navigator: {}, console: console, Promise: Promise, Object: Object, String: String,
+    setTimeout: function () { return 0; }, clearTimeout: function () {}
+  }, { filename: 'video.js' });
+  assert.equal(typeof FM.video.interact, 'function', '应导出 interact');
+  const r = await FM.video.interact({ mode: 'hongguo', id: 'd1:ep0', authorId: 'a1', action: 'collect', on: true });
+  assert.deepEqual(r, { collected: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/video/interact');
+  assert.deepEqual(calls[0].body, { mode: 'hongguo', id: 'd1:ep0', authorId: 'a1', action: 'collect', on: true });
+});
+
+test('播放失败后点播放按钮走 cinRetry 重新取流，而不是对坏源重复 play()', async function () {
+  const opts = {
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    playImpl: function (req, n) {
+      if (n === 1) { const e = new Error('播放地址解析失败'); e.status = 502; throw e; }
+      return {
+        sessionId: 'sess-2', source: req.mode, id: req.id, title: '可播短剧',
+        durationSec: 6, streamUrl: '/media/s/1/stream.mp4', streamType: 'progressive',
+        videoCodec: 'h264', currentEpisodeIndex: 0, qualities: [], episodes: [], actions: {}
+      };
+    }
+  };
+  const env = makeEnv(opts);
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  assert.ok(loadedHtml(env, 'vd-cin-errtx'), '首次失败应显示错误框');
+  assert.equal(env.playCalls.length, 1);
+  env.click(null, { 'data-vd-act': 'cinPlay' });
+  await settle();
+  assert.equal(env.playCalls.length, 2, '点播放应重新调用 play() 取流');
+});
+
+test('换集保留用户选定的清晰度', async function () {
+  const env = makeEnv({
+    hash: '#/video/online/m/hongguo/p/d1/0',
+    qualities: [
+      { id: '智能', label: '智能 · 1080P', active: true },
+      { id: '720p', label: '720p', active: false }
+    ]
+  });
+  env.FM.videoUI.view(['m', 'hongguo', 'p', 'd1', '0']);
+  await settle();
+  env.click(null, { 'data-vd-act': 'cinQuality' });
+  env.click(null, { 'data-vd-act': 'cinOpt', 'data-vd-i': '1' });
+  await settle();
+  assert.equal(env.playCalls[env.playCalls.length - 1].quality, '720p');
+  env.click(null, { 'data-vd-act': 'cinEpList' });
+  env.click(null, { 'data-vd-act': 'cinEp', 'data-vd-idx': '1' });
+  await settle();
+  const last = env.playCalls[env.playCalls.length - 1];
+  assert.equal(last.episodeIndex, 1, '应切到第 2 集');
+  assert.equal(last.quality, '720p', '换集应保留已选清晰度');
+});

@@ -468,8 +468,12 @@ async function call(name, params, opts) {
 
   if (!enabledOf(store)) throw err(403, 'disabled', '在线视频已关闭');
   /* 先校验来源再决定要不要拉起 sidecar：不合法参数不该把组件启动起来 */
-  if (['channels', 'feed', 'detail', 'play', 'danmaku'].indexOf(nm) >= 0) needMode();
+  if (['channels', 'feed', 'detail', 'play', 'interact', 'danmaku'].indexOf(nm) >= 0) needMode();
   if (nm === 'search') searchMode();
+  if (nm === 'interact') {
+    const action = String(P.action || '');
+    if (action !== 'like' && action !== 'collect' && action !== 'follow') throw err(400, 'bad-action', '不支持的互动类型');
+  }
 
   try {
     await start({ root: o.root, dataDir: o.dataDir, env: o.env, proxy: proxyOf(store), log: o.log });
@@ -531,6 +535,12 @@ async function call(name, params, opts) {
       if (P.card) body.card = P.card;
       await upstream('/api/v1/play/progress', { method: 'POST', body: body }, 8000);
       return { ok: true };
+    }
+    case 'interact': {
+      return upstreamJson('/api/v1/play/interact', {
+        method: 'POST',
+        body: { source: mode, id: String(P.id == null ? '' : P.id), authorId: String(P.authorId || ''), action: String(P.action || ''), on: !!P.on }
+      }, 8000);
     }
     case 'search': {
       return upstreamJson('/api/v1/search' + qs({ q: P.q, mode: searchMode(), cursor: P.cursor }));

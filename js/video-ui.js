@@ -61,7 +61,11 @@
     share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C7 13 4 15.5 3 19c0-6 3.5-9.5 10-10z"/></svg>',
     close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     chevD: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
-    filter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V19l-3.6 1.6v-8.2z"/></svg>'
+    filter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V19l-3.6 1.6v-8.2z"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5C7 16.6 3.5 13.4 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3 .8 4 2.1C13 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.8-3.5 7-8.5 10.9z"/></svg>',
+    pip: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="12" y="11" width="7" height="6" rx="1.5" fill="currentColor" stroke="none"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+    comment: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.4-2.4A8 8 0 1 1 21 12z"/></svg>'
   };
   function allPlats() { return PLATFORMS.concat([NETDISK]); }
   /* 应用图标类名（MyDouyin 风格 squircle：奶油底/彩色渐变底 + 彩色符号） */
@@ -191,8 +195,11 @@
     token: 0,
     sheetTok: 0,          /* 切换平台抽屉打开序号：关闭/清理时递增，作废在途的异步构建 */
     imm: null,           /* 刷剧沉浸流状态：{ io, feed, items, cursor, active, seq, rate, loading } */
-    hg: null             /* 固定顶栏频道外壳：{ root, tabsEl, body, mode, channel, channels, seq } */
+    hg: null,            /* 固定顶栏频道外壳：{ root, tabsEl, body, mode, channel, channels, seq } */
+    cin: null            /* 红果全屏播放器状态：{ root, video, prog, wrap, layer, mode, id, routeId, ep, ... } */
   };
+  /* 播放页来源（红果点卡片/继续观看直达全屏播放器；返回回到来源标签页或详情） */
+  let playFromHash = '';
 
   function esc(s) {
     if (FM.util && FM.util.escape) return FM.util.escape(s);
@@ -251,10 +258,31 @@
     stopImmersive();
     try { document.body.classList.remove('vd-imm-route'); } catch (e) {}
   }
+  /* 退出红果全屏播放器：拆状态、清理监听与弹层，恢复横屏/全屏（播放会话与 video 由 stopMedia 负责） */
+  function stopCin() {
+    const cin = ST.cin;
+    ST.cin = null;
+    if (!cin) return;
+    cin.seq++;
+    if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
+    if (cin.onFs) { try { document.removeEventListener('fullscreenchange', cin.onFs); } catch (e) {} }
+    if (cin.onResize) { try { window.removeEventListener('resize', cin.onResize); } catch (e) {} }
+    try { if (cin.dmClear) cin.dmClear(); } catch (e) {}
+    if (FM.android && FM.android.fullscreenOn) { try { FM.android.fullscreen(false); } catch (e) {} }
+    try { document.body.classList.remove('vd-cin-route', 'app-fs'); } catch (e) {}
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        const p = document.exitFullscreen();
+        if (p && p.catch) p.catch(function () {});
+      }
+    } catch (e) {}
+    try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+  }
   /* ── 清理上一页的播放资源 ── */
   function cleanup() {
     closePlatSheet();
     if (ST.homeTimer) { clearTimeout(ST.homeTimer); ST.homeTimer = 0; }
+    stopCin();
     stopChannelShell();
     stopMedia();
   }
@@ -392,6 +420,10 @@
     const e = (it && it.extra) || {};
     return !!(e.reservationOnly || e.upcoming);
   }
+  /* 红果卡片点击口径：可直接播的条目进全屏播放器（不再先加载详情），待上线卡仍进详情 */
+  function hgCardKind(mode, it) {
+    return mode === 'hongguo' && !hgUpcoming(it) ? 'play' : 'detail';
+  }
   function recHeroSlideHtml(mode, it, idx) {
     const id = String(it.id || '');
     const title = hgTitleOf(it);
@@ -402,21 +434,25 @@
     const meta = [metric, it.badge ? String(it.badge) : '', it.subtitle ? String(it.subtitle) : ''].filter(Boolean).join(' · ');
     const detailAttr = ' data-vd-card="' + esc(mode + '|detail|' + id) + '"';
     const playAttr = ' data-vd-card="' + esc(mode + '|play|' + id) + '"';
+    /* 红果「待上线」卡没有可播内容，仍进详情；其余卡片点封面/标题都直接进全屏播放器 */
+    const up = hgUpcoming(it);
+    const artAttr = up ? detailAttr : playAttr;
+    const actAttr = up ? detailAttr : playAttr;
     const fall = '<span class="vd-rec-hero-fall">' + esc(title.charAt(0) || '影') + '</span>';
     return '<div class="vd-rec-hero-slide" data-vd-rec-slide="' + idx + '">' +
       '<div class="vd-rec-hero-bg">' + (cover ? '<img alt="" loading="' + (idx < 2 ? 'eager' : 'lazy') + '" src="' + esc(cover) + '">' : '') + '</div>' +
       '<i class="vd-rec-hero-scrim"></i><i class="vd-rec-hero-fade"></i>' +
       '<div class="vd-rec-hero-in">' +
-        '<button type="button" class="vd-rec-hero-art"' + detailAttr + ' aria-label="查看《' + esc(title) + '》">' + (cover ? '<img alt="" loading="' + (idx < 2 ? 'eager' : 'lazy') + '" src="' + esc(cover) + '">' : fall) + '</button>' +
+        '<button type="button" class="vd-rec-hero-art"' + artAttr + ' aria-label="' + (up ? '查看《' : '播放《') + esc(title) + '》">' + (cover ? '<img alt="" loading="' + (idx < 2 ? 'eager' : 'lazy') + '" src="' + esc(cover) + '">' : fall) + '</button>' +
         '<div class="vd-rec-hero-info">' +
-          '<button type="button" class="vd-rec-hero-tx"' + detailAttr + '>' +
+          '<button type="button" class="vd-rec-hero-tx"' + artAttr + '>' +
             '<span class="vd-rec-hero-name">' + esc(title) + '</span>' +
             (meta ? '<span class="vd-rec-hero-meta">' + esc(meta) + '</span>' : '') +
           '</button>' +
           '<div class="vd-rec-hero-btns">' +
             '<button type="button" class="vd-rec-hero-star' + (on ? ' on' : '') + '" data-vd-act="hgFav" data-vd-fav="' + esc(source + ':' + id) + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '取消收藏' : '加入收藏') + '" title="' + (on ? '取消收藏' : '加入收藏') + '">' +
               IC.star + '<span class="vd-rec-hero-btnlab">' + (on ? '已收藏' : '加入收藏') + '</span></button>' +
-            '<button type="button" class="vd-rec-hero-play"' + playAttr + ' aria-label="播放《' + esc(title) + '》">' +
+            '<button type="button" class="vd-rec-hero-play"' + actAttr + ' aria-label="播放《' + esc(title) + '》">' +
               IC.play + '<span class="vd-rec-hero-btnlab">立即播放</span></button>' +
           '</div>' +
         '</div>' +
@@ -467,7 +503,7 @@
     const ep = up ? '待上线' : hgEpText(it);
     const meta = hgPmeta(it);
     const metric = hgMetricText(it);
-    return '<button type="button" class="vd-rec-pcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+    return '<button type="button" class="vd-rec-pcard" data-vd-card="' + esc(mode + '|' + hgCardKind(mode, it) + '|' + id) + '">' +
       '<span class="vd-rec-pcover">' +
         (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
         (metric ? '<em class="vd-rec-ptop tnum">' + esc(metric) + '</em>' : '') +
@@ -489,7 +525,7 @@
     const ep = up ? '待上线' : hgEpText(it);
     const metric = hgMetricText(it);
     const sub = String(it.subtitle || '');
-    return '<button type="button" class="vd-rec-lcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+    return '<button type="button" class="vd-rec-lcard" data-vd-card="' + esc(mode + '|' + hgCardKind(mode, it) + '|' + id) + '">' +
       '<span class="vd-rec-lcover">' + (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') + '</span>' +
       '<span class="vd-rec-lmain">' +
         '<span class="vd-rec-ltitle">' + esc(title) + '</span>' +
@@ -971,7 +1007,7 @@
         const cover = FM.video.imageUrl(it.cover);
         const metric = hgMetricText(it);
         const ten = i === 9 ? ' ten' : '';
-        return '<button type="button" class="vd-nr-rk' + ten + '" data-vd-card="' + esc(mode + '|detail|' + id) + '" aria-label="第 ' + (i + 1) + ' 名 ' + esc(title) + '">' +
+        return '<button type="button" class="vd-nr-rk' + ten + '" data-vd-card="' + esc(mode + '|' + hgCardKind(mode, it) + '|' + id) + '" aria-label="第 ' + (i + 1) + ' 名 ' + esc(title) + '">' +
           '<b class="vd-nr-num tnum" aria-hidden="true">' + (i + 1) + '</b>' +
           '<span class="vd-nr-rkp">' +
             (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
@@ -1237,7 +1273,7 @@
     const badges = (sp.heat ? '<em class="vd-rank-mtd tnum">' + esc(sp.heat) + '</em>' : '') +
       (sp.rating ? '<em class="vd-rank-mtd tnum">★ ' + esc(sp.rating) + ' 分</em>' : '');
     const meta = 'TOP ' + no + (ep ? ' · ' + ep : '');
-    return '<button type="button" class="vd-rec-pcard vd-rank-pcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+    return '<button type="button" class="vd-rec-pcard vd-rank-pcard" data-vd-card="' + esc(mode + '|' + hgCardKind(mode, it) + '|' + id) + '">' +
       '<span class="vd-rec-pcover">' +
         (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
         (badges ? '<span class="vd-rank-metrics">' + badges + '</span>' : '') +
@@ -1256,7 +1292,7 @@
     const metrics = (sp.heat ? '<span class="vd-rank-lheat tnum">' + esc(sp.heat) + '</span>' : '') +
       (sp.rating ? '<span class="vd-rank-lstar tnum">★ ' + esc(sp.rating) + ' 分</span>' : '');
     const rankCls = no <= 3 ? ' top' + no : '';
-    return '<button type="button" class="vd-rank-lcard" data-vd-card="' + esc(mode + '|detail|' + id) + '">' +
+    return '<button type="button" class="vd-rank-lcard" data-vd-card="' + esc(mode + '|' + hgCardKind(mode, it) + '|' + id) + '">' +
       '<span class="vd-rank-lrank' + rankCls + ' tnum"><i>TOP</i><b>' + no + '</b></span>' +
       '<span class="vd-rec-lcover">' +
         (cover ? '<img loading="lazy" alt="" src="' + esc(cover) + '">' : '<span class="vd-rec-fall">' + esc(title.charAt(0) || '影') + '</span>') +
@@ -2078,14 +2114,16 @@
     }
   }
 
-  function progressBody(session, video, finished) {
+  function progressBody(session, video, finished, card) {
     const dur = isFinite(video.duration) ? video.duration : (session.durationSec || 0);
-    return {
+    const body = {
       mode: session.source, id: session.id, sessionId: session.sessionId,
       positionSec: Math.max(0, Math.floor(video.currentTime || 0)), durationSec: Math.max(0, Math.floor(dur || 0)),
       episodeIndex: session.currentEpisodeIndex || 0, ref: 0,
       finished: !!finished, flush: !!finished
     };
+    if (card) body.card = card;
+    return body;
   }
 
   function mountStream(video, session, streamUrl, onFatal) {
@@ -2109,6 +2147,875 @@
     } else {
       video.src = streamUrl;
     }
+  }
+
+
+
+  /* 从标签页 / 详情 / 继续观看点进播放器时记下来源 hash（返回回到来源；深链 / 刷新无来源时回默认频道标签页） */
+  function rememberPlaySource(target) {
+    const t = String(target || '');
+    if (!/\/m\/[^/]+\/p\//.test(t)) return;
+    const cur = String(location.hash || '');
+    if (/\/m\/[^/]+\/p\//.test(cur)) return;
+    playFromHash = cur;
+  }
+  /* 红果播放器按钮：菜单 / 抽屉 / 锁屏 / 横屏 / 弹幕 等 */
+  function handleCinAct(act, el, page) {
+    const cin = ST.cin;
+    if (!cin) return;
+    if (act === 'cinBack') { go(cinBackHash(cin)); return; }
+    if (act === 'cinPlay') { cinTogglePlay(cin); return; }
+    if (act === 'cinRetry') { cinRetry(cin); return; }
+    if (act === 'cinLock') { cinSetLocked(cin, !cin.locked); return; }
+    if (act === 'cinLand') { cinToggleLand(cin); return; }
+    if (act === 'cinPip') { cinTogglePip(cin); return; }
+    if (act === 'cinShare') { cinShare(cin); return; }
+    if (act === 'cinCollect') { cinCollect(cin); return; }
+    if (act === 'cinComments') {
+      const s = ST.session || cin.session;
+      const n = Number((s && s.actions && s.actions.commentCount) || 0);
+      cinToast(n > 0 ? ('评论 ' + compactCount(n) + ' 条 · 暂未开放') : '评论功能暂未开放');
+      return;
+    }
+    if (act === 'cinDm') { cinToggleDm(cin); return; }
+    if (act === 'cinSettings') { cinOpenSheetKind(cin, 'settings'); return; }
+    if (act === 'cinRot') { cinOpenSheetKind(cin, 'rot'); return; }
+    if (act === 'cinQuality') { cinOpenQuality(cin); return; }
+    if (act === 'cinRate') { cinOpenRate(cin); return; }
+    if (act === 'cinEpList') { cinOpenSheetKind(cin, 'eps'); return; }
+    if (act === 'cinDetail') {
+      cinCloseSheet(cin);
+      go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/d/' + encodeURIComponent(cin.id));
+      return;
+    }
+    if (act === 'cinCloseMenu') { cinCloseMenu(cin); return; }
+    if (act === 'cinCloseSheet') { cinCloseSheet(cin); return; }
+    if (act === 'cinOpt') {
+      const menu = cin.menu;
+      if (!menu) return;
+      const i = Number(el.getAttribute('data-vd-i'));
+      const pick = menu.pick;
+      cinCloseMenu(cin);
+      if (typeof pick === 'function') pick(i);
+      return;
+    }
+    if (act === 'cinEp') {
+      const idx = Number(el.getAttribute('data-vd-idx'));
+      if (isFinite(idx)) cinPlayEp(cin, idx);
+      return;
+    }
+    if (act === 'cinRotPick') {
+      cin.rot = Number(el.getAttribute('data-vd-rot')) || 0;
+      cinApplyRot(cin);
+      cinRefreshSheet(cin);
+      return;
+    }
+    if (act === 'cinMirPick') {
+      cin.mirror = el.getAttribute('data-vd-mir') === '1';
+      cinApplyRot(cin);
+      cinRefreshSheet(cin);
+      return;
+    }
+    if (act === 'cinFit') {
+      const f = el.getAttribute('data-vd-fit');
+      cin.fit = f === 'cover' ? 'cover' : 'contain';
+      cin.root.classList.toggle('fit-cover', cin.fit === 'cover');
+      cinRefreshSheet(cin);
+      return;
+    }
+    if (act === 'cinAuto') {
+      cin.autoNext = el.getAttribute('data-vd-on') === '1';
+      cinRefreshSheet(cin);
+      return;
+    }
+  }
+
+  /* ── 红果全屏播放器（#/video/online/m/hongguo/p/<id>/<ep>[/<route>]）──────────
+   * 点红果任意剧集卡直达本页，不再经过详情（详情仅作为「选集 → 详情」的可选入口）。
+   * 全屏铺满的常暗播放器（视觉基准 plan/video-online-play-landscape.png）：
+   * 顶栏 返回/方向/PiP/横屏，右侧操作栏 追剧/评论/选集/分享，左下标题 + 元信息，
+   * 细进度条 + 时间，底部控制条（播放暂停/锁屏/弹幕/设置/清晰度/倍速/第 N/M 集）。
+   * 换集 / 换清晰度在同一实例内重取会话（不重建页面、不丢全屏）；进度上报沿用
+   * 「report 绑定本次 video + session」约定；HEVC 走转码兜底。 */
+  const CIN_RATES = [0.75, 1, 1.25, 1.5, 2];
+  function compactCount(n) {
+    n = Number(n) || 0;
+    if (n >= 100000000) return (n / 100000000).toFixed(1).replace(/\.0$/, '') + '亿';
+    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
+    return String(n);
+  }
+  function cinToast(msg) { if (FM.ui && FM.ui.toast) { try { FM.ui.toast(msg); } catch (e) {} } }
+  function cinBackHash(cin) {
+    const from = playFromHash;
+    if (from && /^#\/video\/online\/m\/[^/]+\/(c|d)\//.test(from)) return from;
+    const mode = (cin && cin.mode) || 'hongguo';
+    return HOME + '/m/' + encodeURIComponent(mode) + '/c/' + encodeURIComponent(PREFERRED[mode] || 'recommend');
+  }
+  function cinHtml() {
+    return '<div class="vd-cin" data-vd-cin="1">' +
+      '<div class="vd-cin-bg"><img class="vd-cin-bgimg" alt=""></div>' +
+      '<i class="vd-cin-scrim vd-cin-scrim-t"></i><i class="vd-cin-scrim vd-cin-scrim-b"></i>' +
+      '<div class="vd-cin-rotwrap"><video class="vd-cin-video" playsinline webkit-playsinline preload="metadata"></video></div>' +
+      '<div class="vd-cin-dm" aria-hidden="true"></div>' +
+      '<div class="vd-cin-load" hidden><em>加载中…</em></div>' +
+      '<button type="button" class="vd-cin-bigplay" data-vd-act="cinPlay" hidden aria-label="播放">' + IC.play + '</button>' +
+      '<div class="vd-cin-err" hidden><p class="vd-cin-errtx"></p><div class="vd-cin-erra">' +
+        '<button type="button" data-vd-act="cinRetry">重试</button>' +
+        '<button type="button" data-vd-act="cinBack">返回</button></div></div>' +
+      '<div class="vd-cin-chrome">' +
+        '<header class="vd-cin-top">' +
+          '<button type="button" class="vd-cin-pill vd-cin-back" data-vd-act="cinBack" aria-label="返回">' + IC.back + '<span>返回</span></button>' +
+          '<span class="vd-cin-sp"></span>' +
+          '<button type="button" class="vd-cin-pill" data-vd-act="cinRot" aria-label="画面方向">方向</button>' +
+          '<button type="button" class="vd-cin-pill vd-cin-pip" data-vd-act="cinPip" aria-label="画中画">' + IC.pip + '</button>' +
+          '<button type="button" class="vd-cin-pill vd-cin-land" data-vd-act="cinLand" aria-label="横屏">横屏</button>' +
+        '</header>' +
+        '<div class="vd-cin-rail">' +
+          '<button type="button" class="vd-cin-rbtn" data-vd-act="cinCollect" aria-pressed="false" aria-label="追剧"><span class="vd-cin-ric fill">' + IC.heart + '</span><em class="tnum" data-vd-cin="favcount">追剧</em></button>' +
+          '<button type="button" class="vd-cin-rbtn" data-vd-act="cinComments" aria-label="评论"><span class="vd-cin-ric fill">' + IC.comment + '</span><em class="tnum" data-vd-cin="cmtcount">评论</em></button>' +
+          '<button type="button" class="vd-cin-rbtn" data-vd-act="cinEpList" data-vd-cin="railep" aria-label="选集"><span class="vd-cin-ric">' + IC.list + '</span><em>选集</em></button>' +
+          '<button type="button" class="vd-cin-rbtn" data-vd-act="cinShare" aria-label="分享"><span class="vd-cin-ric">' + IC.share + '</span><em>分享</em></button>' +
+        '</div>' +
+        '<div class="vd-cin-cap">' +
+          '<h1><button type="button" class="vd-cin-title" data-vd-act="cinEpList" data-vd-cin="title"></button></h1>' +
+          '<div class="vd-cin-meta tnum"></div>' +
+        '</div>' +
+        '<div class="vd-cin-foot"><div class="vd-cin-footin">' +
+          '<div class="vd-cin-timerow"><span class="vd-cin-time tnum">00:00 / 00:00</span></div>' +
+          '<div class="vd-cin-prog" aria-label="播放进度"><div class="vd-cin-track"><span class="vd-cin-played"></span><span class="vd-cin-dot"></span></div></div>' +
+          '<div class="vd-cin-bar">' +
+            '<button type="button" class="vd-cin-b" data-vd-act="cinPlay" aria-label="播放/暂停"><span class="ic-pause">' + IC.pause + '</span><span class="ic-play">' + IC.play + '</span></button>' +
+            '<button type="button" class="vd-cin-b" data-vd-act="cinLock" aria-label="锁定屏幕">' + IC.lock + '</button>' +
+            '<span class="vd-cin-sp"></span>' +
+            '<button type="button" class="vd-cin-b vd-cin-dmb" data-vd-act="cinDm" aria-label="弹幕" aria-pressed="false" hidden><em>弹</em></button>' +
+            '<button type="button" class="vd-cin-b" data-vd-act="cinSettings" aria-label="播放设置">' + IC.gear + '</button>' +
+            '<button type="button" class="vd-cin-b vd-cin-qb" data-vd-act="cinQuality" aria-label="清晰度" hidden><em data-vd-cin="q"></em></button>' +
+            '<button type="button" class="vd-cin-b" data-vd-act="cinRate" aria-label="倍速"><em data-vd-cin="rate">倍速</em></button>' +
+            '<button type="button" class="vd-cin-b vd-cin-epb" data-vd-act="cinEpList" aria-label="选集" hidden><em data-vd-cin="ep"></em></button>' +
+          '</div>' +
+        '</div></div>' +
+      '</div>' +
+      '<button type="button" class="vd-cin-unlock" data-vd-act="cinLock" hidden aria-label="解锁屏幕">' + IC.lock + '<span>已锁定 · 点击解锁</span></button>' +
+      '<div class="vd-cin-layer"></div>' +
+    '</div>';
+  }
+  function cinCurEpId(cin) {
+    const eps = (cin && cin.episodes) || [];
+    const ep = eps[cin ? cin.curEp : 0];
+    return ep && ep.id ? String(ep.id) : '';
+  }
+  function cinQualityLabel(cin) {
+    const s = ST.session || (cin && cin.session);
+    const qs = (s && s.qualities) || [];
+    const q = qs.find(function (x) { return x && x.id === cin.quality; }) || qs.find(function (x) { return x && x.active; }) || qs[0];
+    if (!q) return '';
+    const lab = String(q.label || q.id || '').trim();
+    const tail = lab.split('·').pop().trim();
+    return tail.replace(/(\d)p$/i, '$1P');
+  }
+  function cinCard(cin, session) {
+    const eps = cin.episodes || [];
+    const ep = eps[cin.curEp];
+    const v = cin.video;
+    return {
+      source: session.source || cin.mode, id: session.id || cin.id,
+      title: session.title || '', author: session.author || '', authorId: session.authorId || '',
+      cover: session.cover || '', subtitle: session.subtitle || '', episode: cin.curEp + 1,
+      totalEpisodes: eps.length || 1,
+      durationSec: (v && isFinite(v.duration) && v.duration > 0) ? Math.floor(v.duration) : (Number(session.durationSec) || 0),
+      progressSec: Math.floor((v && v.currentTime) || 0),
+      isVertical: !!session.isVertical,
+      episodeId: ep && ep.id ? String(ep.id) : ''
+    };
+  }
+  function cinPaint(cin) {
+    if (!cin || ST.cin !== cin) return;
+    const root = cin.root, v = cin.video;
+    const active = !!(ST.video === v && ST.session);
+    const playing = !!(active && !v.paused && !v.ended);
+    root.classList.toggle('is-playing', playing);
+    root.classList.toggle('is-err', !!cin.err);
+    root.classList.toggle('is-loading', !!cin.loading && !playing);
+    const ld = root.querySelector('.vd-cin-load');
+    if (ld) { ld.hidden = !cin.loading; const em = ld.querySelector('em'); if (em) em.textContent = cin.loadText || '加载中…'; }
+    const er = root.querySelector('.vd-cin-err');
+    if (er) { er.hidden = !cin.err; const tx = er.querySelector('.vd-cin-errtx'); if (tx) tx.textContent = cin.err || ''; }
+    const bp = root.querySelector('.vd-cin-bigplay');
+    if (bp) bp.hidden = !(active && !cin.err && !cin.loading && v.paused && !v.ended && v.readyState >= 1);
+    root.classList.toggle('is-locked', !!cin.locked);
+    const lockB = root.querySelector('.vd-cin-unlock');
+    if (lockB) lockB.hidden = !cin.locked;
+    const rateEm = root.querySelector('[data-vd-cin="rate"]');
+    if (rateEm) rateEm.textContent = immRateLabel(cin.rate);
+  }
+  function cinPaintLand(cin) {
+    if (!cin || ST.cin !== cin) return;
+    const btn = cin.root.querySelector('.vd-cin-land');
+    if (!btn) return;
+    const on = FM.android ? !!FM.android.fullscreenOn : !!document.fullscreenElement;
+    btn.textContent = on ? '竖屏' : '横屏';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  function cinApplyRot(cin) {
+    if (!cin || !cin.wrap) return;
+    const w = cin.root.clientWidth || window.innerWidth || 1;
+    const h = cin.root.clientHeight || window.innerHeight || 1;
+    const swap = cin.rot === 90 || cin.rot === 270;
+    cin.wrap.style.width = (swap ? h : w) + 'px';
+    cin.wrap.style.height = (swap ? w : h) + 'px';
+    cin.wrap.style.transform = 'translate(-50%, -50%) rotate(' + (Number(cin.rot) || 0) + 'deg) scaleX(' + (cin.mirror ? -1 : 1) + ')';
+  }
+  function cinPaintTime(cin, v, at, dur) {
+    if (!cin || !v) return;
+    const s = ST.session;
+    const d = isFinite(dur) ? Number(dur) : (isFinite(v.duration) ? v.duration : ((s && s.durationSec) || 0));
+    const t = typeof at === 'number' ? at : (v.currentTime || 0);
+    const r = d > 0 ? Math.min(1, Math.max(0, t / d)) : 0;
+    const played = cin.root.querySelector('.vd-cin-played');
+    const dot = cin.root.querySelector('.vd-cin-dot');
+    if (played) played.style.width = (r * 100) + '%';
+    if (dot) dot.style.left = (r * 100) + '%';
+    const tm = cin.root.querySelector('.vd-cin-time');
+    if (tm) tm.textContent = fmtClock(t) + ' / ' + fmtClock(d);
+  }
+  function cinPaintActions(cin, s) {
+    if (!cin || !s) return;
+    const a = s.actions || {};
+    const root = cin.root;
+    const favBtn = root.querySelector('[data-vd-act="cinCollect"]');
+    const favEm = root.querySelector('[data-vd-cin="favcount"]');
+    if (favBtn) {
+      favBtn.hidden = !a.canCollect && !(a.favoriteCount > 0);
+      favBtn.classList.toggle('on', !!a.collected);
+      favBtn.setAttribute('aria-pressed', a.collected ? 'true' : 'false');
+      favBtn.setAttribute('aria-label', a.collected ? '取消追剧' : '追剧');
+    }
+    if (favEm) favEm.textContent = (a.favoriteCount > 0) ? compactCount(a.favoriteCount) : (a.collected ? '已追' : '追剧');
+    const cmtEm = root.querySelector('[data-vd-cin="cmtcount"]');
+    if (cmtEm) cmtEm.textContent = (a.commentCount > 0) ? compactCount(a.commentCount) : '评论';
+  }
+  function cinPaintSession(cin) {
+    const s = ST.session;
+    if (!cin || !s) return;
+    const root = cin.root;
+    const eps = cin.episodes || [];
+    const total = eps.length;
+    const titleEl = root.querySelector('[data-vd-cin="title"]');
+    if (titleEl) titleEl.innerHTML = '<span>' + esc(s.title || '') + '</span>' + (total > 1 ? IC.chevR : '');
+    const bits = [];
+    if (s.subtitle) bits.push(String(s.subtitle));
+    else if (total > 1) bits.push('第 ' + (cin.curEp + 1) + '/' + total + ' 集');
+    const dram = s.drama || {};
+    if (dram.score) bits.push(String(dram.score));
+    if (s.author) bits.push(String(s.author));
+    if (cin.trNote) bits.push(cin.trNote);
+    const metaEl = root.querySelector('.vd-cin-meta');
+    if (metaEl) metaEl.textContent = bits.join(' · ');
+    const bg = root.querySelector('.vd-cin-bgimg');
+    if (bg) { const u = FM.video.imageUrl(s.cover); if (u) { bg.hidden = false; bg.src = u; } else bg.hidden = true; }
+    const epb = root.querySelector('.vd-cin-epb');
+    if (epb) { epb.hidden = !(total > 1); const em = epb.querySelector('[data-vd-cin="ep"]'); if (em) em.textContent = '第 ' + (cin.curEp + 1) + ' / ' + total + ' 集'; }
+    const railEp = root.querySelector('[data-vd-cin="railep"]');
+    if (railEp) railEp.style.display = total > 1 ? '' : 'none';
+    const qb = root.querySelector('.vd-cin-qb');
+    if (qb) { const ql = cinQualityLabel(cin); qb.hidden = !ql; const em = qb.querySelector('[data-vd-cin="q"]'); if (em) em.textContent = ql; }
+    const dmb = root.querySelector('.vd-cin-dmb');
+    if (dmb) {
+      const on = !!(s.danmaku && s.danmaku.supported);
+      dmb.hidden = !on;
+      if (!on) cin.dmOn = false;
+      dmb.classList.toggle('on', !!cin.dmOn);
+      dmb.setAttribute('aria-pressed', cin.dmOn ? 'true' : 'false');
+    }
+    const live = !!s.isLive;
+    const tr = root.querySelector('.vd-cin-timerow');
+    if (tr) tr.hidden = live;
+    const pr = root.querySelector('.vd-cin-prog');
+    if (pr) pr.hidden = live;
+    root.classList.toggle('fit-cover', cin.fit === 'cover');
+    cinPaintActions(cin, s);
+    cinApplyRot(cin);
+    cinPaintLand(cin);
+    cinPaint(cin);
+    cinPaintTime(cin, cin.video);
+  }
+  function cinShowChrome(cin) {
+    if (!cin) return;
+    if (cin.pokeTimer) { clearTimeout(cin.pokeTimer); cin.pokeTimer = 0; }
+    cin.root.classList.remove('ui-off');
+  }
+  function cinPoke(cin) {
+    if (!cin || ST.cin !== cin || cin.locked) return;
+    cinShowChrome(cin);
+    cinPaintLand(cin);
+    if (cin.sheet || cin.menu || cin.loading || cin.err) return;
+    const v = ST.video;
+    if (!v || v.paused || v.ended) return;
+    if (cin.pokeTimer) clearTimeout(cin.pokeTimer);
+    cin.pokeTimer = setTimeout(function () {
+      cin.pokeTimer = 0;
+      if (ST.cin !== cin || cin.locked || cin.sheet || cin.menu) return;
+      const vv = ST.video;
+      if (vv && !vv.paused && !vv.ended) cin.root.classList.add('ui-off');
+    }, 4000);
+  }
+  function cinSetLoading(cin, on, text) {
+    if (!cin) return;
+    cin.loadText = text || '加载中…';
+    if (!!cin.loading === !!on) { if (on) cinPaint(cin); return; }
+    cin.loading = !!on;
+    cinPaint(cin);
+  }
+  function cinFail(cin, msg) {
+    if (!cin || ST.cin !== cin) return;
+    cin.loading = false;
+    cin.err = msg || '播放失败';
+    cinPaint(cin);
+    cinShowChrome(cin);
+  }
+  function cinCloseMenu(cin) {
+    if (!cin || !cin.menu) return;
+    const m = cin.menu;
+    cin.menu = null;
+    if (m.el && m.el.parentNode) m.el.parentNode.removeChild(m.el);
+    cinPoke(cin);
+  }
+  function cinOpenMenu(cin, title, items, onPick) {
+    if (!cin) return;
+    cinCloseSheet(cin);
+    cinCloseMenu(cin);
+    const wrap = document.createElement('div');
+    wrap.className = 'vd-cin-menus';
+    wrap.innerHTML = '<div class="vd-cin-menudim" data-vd-act="cinCloseMenu"></div>' +
+      '<div class="vd-cin-menu" role="menu" aria-label="' + esc(title) + '">' +
+        '<div class="vd-cin-mtitle">' + esc(title) + '</div>' +
+        (items || []).map(function (it, i) {
+          return '<button type="button" class="vd-cin-mi' + (it.on ? ' on' : '') + '" role="menuitemradio" aria-checked="' + (it.on ? 'true' : 'false') + '" data-vd-act="cinOpt" data-vd-i="' + i + '">' + esc(it.label) + '</button>';
+        }).join('') +
+      '</div>';
+    cin.layer.appendChild(wrap);
+    cin.menu = { el: wrap, pick: onPick || function () {} };
+    cinShowChrome(cin);
+  }
+  function cinCloseSheet(cin) {
+    if (!cin || !cin.sheet) return;
+    const s = cin.sheet;
+    cin.sheet = null;
+    if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
+    cinPoke(cin);
+  }
+  function cinSheetBody(cin, kind) {
+    if (kind === 'eps') {
+      const eps = cin.episodes || [];
+      if (!eps.length) return '<p class="vd-cin-snote">本剧只有 1 集</p>';
+      return '<div class="vd-cin-epgrid">' + eps.map(function (ep, i) {
+        return '<button type="button" class="vd-cin-epi' + (i === cin.curEp ? ' on' : '') + '" data-vd-act="cinEp" data-vd-idx="' + i + '"' +
+          (ep && ep.title ? ' title="' + esc(ep.title) + '"' : '') + '>' + (i + 1) + '</button>';
+      }).join('') + '</div>';
+    }
+    if (kind === 'rot') {
+      const rots = [[0, '默认方向'], [90, '顺时针 90°'], [180, '旋转 180°'], [270, '逆时针 90°']];
+      return '<div class="vd-cin-sect">旋转画面</div><div class="vd-cin-chips">' + rots.map(function (r) {
+        return '<button type="button" class="vd-cin-chip' + (Number(cin.rot) === r[0] ? ' on' : '') + '" data-vd-act="cinRotPick" data-vd-rot="' + r[0] + '">' + r[1] + '</button>';
+      }).join('') + '</div>' +
+      '<div class="vd-cin-sect">镜像</div><div class="vd-cin-chips">' + [[0, '不镜像'], [1, '水平镜像']].map(function (m) {
+        return '<button type="button" class="vd-cin-chip' + ((cin.mirror ? 1 : 0) === m[0] ? ' on' : '') + '" data-vd-act="cinMirPick" data-vd-mir="' + m[0] + '">' + m[1] + '</button>';
+      }).join('') + '</div>';
+    }
+    if (kind === 'settings') {
+      return '<div class="vd-cin-sect">画面缩放</div><div class="vd-cin-chips">' +
+        [['contain', '适应画面'], ['cover', '铺满裁切']].map(function (f) {
+          return '<button type="button" class="vd-cin-chip' + (cin.fit === f[0] ? ' on' : '') + '" data-vd-act="cinFit" data-vd-fit="' + f[0] + '">' + f[1] + '</button>';
+        }).join('') + '</div>' +
+        '<div class="vd-cin-sect">自动连播下一集</div><div class="vd-cin-chips">' +
+        [[1, '开'], [0, '关']].map(function (o) {
+          return '<button type="button" class="vd-cin-chip' + ((cin.autoNext ? 1 : 0) === o[0] ? ' on' : '') + '" data-vd-act="cinAuto" data-vd-on="' + o[0] + '">' + o[1] + '</button>';
+        }).join('') + '</div>' +
+        (cin.trNote ? '<p class="vd-cin-snote">' + esc(cin.trNote) + '</p>' : '');
+    }
+    return '';
+  }
+  function cinRefreshSheet(cin) {
+    if (!cin || !cin.sheet) return;
+    const b = cin.sheet.el.querySelector('.vd-cin-sbody');
+    if (b && cin.sheet.kind !== 'eps') b.innerHTML = cinSheetBody(cin, cin.sheet.kind);
+  }
+  function cinOpenSheetKind(cin, kind) {
+    if (!cin) return;
+    cinCloseMenu(cin);
+    cinCloseSheet(cin);
+    const titles = { eps: '选集 · 共 ' + ((cin.episodes || []).length || 1) + ' 集', rot: '画面方向', settings: '播放设置' };
+    const wrap = document.createElement('div');
+    wrap.className = 'vd-cin-sheetwrap';
+    wrap.innerHTML = '<div class="vd-cin-sheetdim" data-vd-act="cinCloseSheet"></div>' +
+      '<div class="vd-cin-sheet" role="dialog" aria-modal="true" aria-label="' + esc(titles[kind] || '') + '">' +
+        '<div class="vd-cin-sgrab"></div>' +
+        '<div class="vd-cin-shead"><h2>' + esc(titles[kind] || '') + '</h2>' +
+          (kind === 'eps' ? '<button type="button" class="vd-cin-sbtn" data-vd-act="cinDetail">详情</button>' : '') +
+          '<button type="button" class="vd-cin-sclose" data-vd-act="cinCloseSheet" aria-label="关闭">' + IC.close + '</button></div>' +
+        '<div class="vd-cin-sbody">' + cinSheetBody(cin, kind) + '</div>' +
+      '</div>';
+    cin.layer.appendChild(wrap);
+    cin.sheet = { el: wrap, kind: kind };
+    cinShowChrome(cin);
+    if (kind === 'eps') {
+      const b = wrap.querySelector('.vd-cin-sbody');
+      const curEl = wrap.querySelector('.vd-cin-epi.on');
+      if (b && curEl) b.scrollTop = Math.max(0, curEl.offsetTop - b.clientHeight / 2);
+    }
+  }
+  function cinOpenQuality(cin) {
+    const s = ST.session || cin.session;
+    const qs = (s && s.qualities) || [];
+    if (!qs.length) return;
+    const items = qs.map(function (q) { return { label: String(q.label || q.id || ''), on: q.id === cin.quality }; });
+    cinOpenMenu(cin, '清晰度', items, function (i) {
+      const q = qs[i];
+      if (!q || q.id === cin.quality) return;
+      const v = ST.video;
+      const at = (v && isFinite(v.duration) && v.duration > 0) ? v.currentTime : 0;
+      cinLoad(cin, { episodeIndex: cin.curEp, episodeId: cinCurEpId(cin), quality: q.id, resumeAt: at });
+    });
+  }
+  function cinOpenRate(cin) {
+    const items = CIN_RATES.map(function (r) { return { label: r === 1 ? '1× · 原速' : (r + '×'), on: Math.abs((Number(cin.rate) || 1) - r) < 0.001 }; });
+    cinOpenMenu(cin, '倍速', items, function (i) {
+      const r = CIN_RATES[i];
+      if (!r) return;
+      cin.rate = r;
+      if (ST.video) { try { ST.video.playbackRate = r; } catch (e) {} }
+      cinPaint(cin);
+      cinPoke(cin);
+    });
+  }
+  function cinTogglePlay(cin) {
+    if (!cin || ST.cin !== cin) return;
+    if (cin.err) { cinRetry(cin); return; }
+    const v = ST.video === cin.video ? cin.video : null;
+    if (!v) {
+      if (!cin.loading) cinLoad(cin, { episodeIndex: cin.curEp, episodeId: cinCurEpId(cin), quality: cin.quality || '' });
+      return;
+    }
+    if (v.paused) {
+      try { const p = v.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+    } else v.pause();
+  }
+  function cinSetLocked(cin, on) {
+    if (!cin) return;
+    cin.locked = !!on;
+    if (cin.locked) { cinCloseMenu(cin); cinCloseSheet(cin); }
+    cinPaint(cin);
+    if (!cin.locked) cinPoke(cin);
+  }
+  function cinToggleLand(cin) {
+    if (!cin) return;
+    if (FM.android) {
+      try { FM.android.fullscreen(!FM.android.fullscreenOn); } catch (e) {}
+      cinPaintLand(cin);
+      cinPoke(cin);
+      return;
+    }
+    if (document.fullscreenElement) {
+      try { const p = document.exitFullscreen(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+      try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) {}
+      return;
+    }
+    const el = cin.root;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) { cinToast('当前环境无法进入横屏'); return; }
+    try {
+      const p = req.call(el);
+      if (p && p.then) {
+        p.then(function () {
+          try {
+            if (screen.orientation && screen.orientation.lock) {
+              const lp = screen.orientation.lock('landscape');
+              if (lp && lp.catch) lp.catch(function () {});
+            }
+          } catch (e) {}
+          cinPaintLand(cin);
+        }, function () { cinToast('当前环境无法进入全屏'); });
+      }
+    } catch (e) { cinToast('当前环境无法进入全屏'); }
+  }
+  function cinTogglePip(cin) {
+    const v = cin && cin.video;
+    if (!v || v.readyState < 1 || (!v.requestPictureInPicture && !v.webkitSetPresentationMode)) { cinToast('当前设备暂不支持画中画'); return; }
+    try {
+      if (document.pictureInPictureElement) {
+        const p = document.exitPictureInPicture();
+        if (p && p.catch) p.catch(function () {});
+        return;
+      }
+      if (v.requestPictureInPicture) {
+        const p = v.requestPictureInPicture();
+        if (p && p.catch) p.catch(function () { cinToast('当前设备暂不支持画中画'); });
+      } else cinToast('当前设备暂不支持画中画');
+    } catch (e) { cinToast('当前设备暂不支持画中画'); }
+  }
+  function cinShare(cin) {
+    if (!cin) return;
+    const url = location.origin + location.pathname + '#' + HOME + '/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(cin.id) + '/' + (cin.curEp || 0) +
+      (cin.routeId && cin.routeId !== 'route-0' ? '/' + encodeURIComponent(cin.routeId) : '');
+    const done = function () { cinToast('链接已复制'); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, function () { cinToast(url); });
+      } else cinToast(url);
+    } catch (e) {}
+  }
+  function cinCollect(cin) {
+    if (!cin) return;
+    const s = ST.session || cin.session;
+    if (!s) return;
+    const a = s.actions || {};
+    if (!a.canCollect) { cinToast('当前内容不支持追剧'); return; }
+    if (cin.colBusy) return;
+    cin.colBusy = true;
+    const eps = cin.episodes || [];
+    const ep = eps[cin.curEp];
+    const id = (cin.mode === 'hongguo' && ep && ep.id) ? (String(s.id || cin.id) + ':' + ep.id) : String(s.id || cin.id);
+    const next = !a.collected;
+    FM.video.interact({ mode: cin.mode, id: id, authorId: s.authorId || '', action: 'collect', on: next }).then(function (r) {
+      cin.colBusy = false;
+      if (ST.cin !== cin) return;
+      const on = (r && typeof r.collected === 'boolean') ? r.collected : next;
+      a.collected = on;
+      if (r && r.favoriteCount != null) a.favoriteCount = Number(r.favoriteCount) || 0;
+      else if (on) a.favoriteCount = (Number(a.favoriteCount) || 0) + 1;
+      else if (a.favoriteCount > 0) a.favoriteCount = Number(a.favoriteCount) - 1;
+      cinPaintActions(cin, s);
+      cinToast(on ? '已加入追剧' : '已取消追剧');
+    }, function (e) {
+      cin.colBusy = false;
+      cinToast((e && e.message) || '操作失败');
+    });
+  }
+  function cinDmClear(cin) {
+    const layer = cin && cin.root && cin.root.querySelector('.vd-cin-dm');
+    if (layer) layer.innerHTML = '';
+  }
+  function cinDmEmit(cin, it) {
+    const layer = cin.root.querySelector('.vd-cin-dm');
+    if (!layer) return;
+    const el = document.createElement('span');
+    el.className = 'vd-cin-dmi';
+    el.textContent = it.text;
+    const lane = (cin.dmN = ((cin.dmN || 0) + 1) % 6);
+    el.style.top = (4 + lane * 11) + '%';
+    if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(it.color || ''))) el.style.color = it.color;
+    el.style.animationDuration = (7 + Math.random() * 2).toFixed(1) + 's';
+    layer.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 9500);
+  }
+  function cinDmLoad(cin, seq) {
+    if (!cin || !cin.dmOn || cin.dmLoading || cin.dmItems) return;
+    const s = ST.session || cin.session;
+    if (!s || !(s.danmaku && s.danmaku.supported) || !FM.video.danmaku) return;
+    cin.dmLoading = true;
+    const ep = cin.curEp;
+    FM.video.danmaku(cin.mode, cin.id, ep, 0).then(function (res) {
+      cin.dmLoading = false;
+      if (ST.cin !== cin || cin.seq !== seq || cin.curEp !== ep) return;
+      const items = ((res && res.items) || []).filter(function (x) { return x && typeof x.text === 'string' && isFinite(x.timeSec); });
+      items.sort(function (a, b) { return a.timeSec - b.timeSec; });
+      cin.dmItems = items;
+      cin.dmIdx = 0;
+      cin.dmLast = 0;
+      const v = ST.video;
+      const t = (v && v.currentTime) || 0;
+      cin.dmLast = t;
+      while (cin.dmIdx < items.length && items[cin.dmIdx].timeSec < t) cin.dmIdx++;
+    }, function () { cin.dmLoading = false; });
+  }
+  function cinDmTick(cin, v) {
+    if (!cin.dmOn || !cin.dmItems || !cin.dmItems.length) return;
+    const t = v.currentTime || 0;
+    const items = cin.dmItems;
+    if (t + 0.5 < (cin.dmLast || 0)) {
+      cin.dmLast = t;
+      cin.dmIdx = 0;
+      while (cin.dmIdx < items.length && items[cin.dmIdx].timeSec < t) cin.dmIdx++;
+      cinDmClear(cin);
+    }
+    while (cin.dmIdx < items.length && items[cin.dmIdx].timeSec <= t) cinDmEmit(cin, items[cin.dmIdx++]);
+    cin.dmLast = t;
+  }
+  function cinToggleDm(cin) {
+    if (!cin) return;
+    const s = ST.session || cin.session;
+    if (!s || !(s.danmaku && s.danmaku.supported)) { cinToast('当前内容不支持弹幕'); return; }
+    cin.dmOn = !cin.dmOn;
+    const b = cin.root.querySelector('.vd-cin-dmb');
+    if (b) { b.setAttribute('aria-pressed', cin.dmOn ? 'true' : 'false'); b.classList.toggle('on', cin.dmOn); }
+    if (cin.dmOn) cinDmLoad(cin, cin.seq);
+    else { cin.dmItems = null; cin.dmIdx = 0; cin.dmLast = 0; cinDmClear(cin); }
+  }
+  function cinRetry(cin) {
+    if (!cin) return;
+    cin.err = '';
+    cinSetLoading(cin, true, '加载中…');
+    cinLoad(cin, { episodeIndex: cin.curEp, episodeId: cinCurEpId(cin), quality: cin.quality || '' });
+  }
+  function cinPlayEp(cin, idx) {
+    const eps = (cin && cin.episodes) || [];
+    if (!cin || idx < 0 || idx >= eps.length) return;
+    const ep = eps[idx];
+    cinCloseMenu(cin);
+    cinCloseSheet(cin);
+    cinLoad(cin, { episodeIndex: idx, episodeId: ep && ep.id ? String(ep.id) : '', quality: cin.quality || '' });
+  }
+  function cinNextEp(cin) {
+    if (!cin) return;
+    const eps = cin.episodes || [];
+    if (cin.curEp + 1 < eps.length) { cinPlayEp(cin, cin.curEp + 1); return; }
+    const s = ST.session;
+    const nx = s && s.nextCard;
+    if (nx && nx.id && String(nx.id) !== String(cin.id)) {
+      const ep = Math.max(0, (Number(nx.episode) || 1) - 1);
+      go(HOME + '/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(nx.id) + '/' + ep);
+    }
+  }
+  function cinLoad(cin, o) {
+    if (!cin) return;
+    const seq = ++cin.seq;
+    const token = ST.token;
+    const opts = o || {};
+    cin.err = '';
+    cin.trNote = '';
+    cin.dmItems = null;
+    cin.dmIdx = 0;
+    cin.dmLast = 0;
+    cinDmClear(cin);
+    cinSetLoading(cin, true, '加载中…');
+    cinShowChrome(cin);
+    stopMedia();
+    const req = {
+      mode: cin.mode, id: cin.id, routeId: cin.routeId || 'route-0',
+      episodeIndex: Math.max(0, Number(opts.episodeIndex) || 0)
+    };
+    if (opts.episodeId) req.episodeId = opts.episodeId;
+    if (opts.quality) req.quality = opts.quality;
+    return FM.video.play(req).then(function (session) {
+      if (ST.cin !== cin || cin.seq !== seq || token !== ST.token) { try { FM.video.release(session.sessionId); } catch (e) {} return; }
+      ST.session = session;
+      let stream = session.streamUrl;
+      let trNote = '';
+      const hevcNeed = !session.isLive && session.streamType !== 'hls' && isHevc(session.videoCodec) && !canHevc();
+      if (!hevcNeed || !stream) {
+        return cinFinishLoad(cin, session, stream, trNote, opts, seq, token);
+      }
+      return FM.video.transcode(session.sessionId).then(function (tr) {
+        if (ST.cin !== cin || cin.seq !== seq || token !== ST.token) return;
+        if (tr && tr.streamUrl) { stream = tr.streamUrl; trNote = 'H.264 转码'; }
+        return cinFinishLoad(cin, session, stream, trNote, opts, seq, token);
+      }, function () {
+        if (ST.cin !== cin || cin.seq !== seq || token !== ST.token) return;
+        return cinFinishLoad(cin, session, stream, trNote, opts, seq, token);
+      });
+    }, function (e) {
+      if (ST.cin !== cin || cin.seq !== seq || token !== ST.token) return;
+      cinFail(cin, (e && e.message) || '播放地址解析失败');
+    });
+  }
+  function cinFinishLoad(cin, session, stream, trNote, opts, seq, token) {
+    if (ST.cin !== cin || cin.seq !== seq || token !== ST.token) return;
+    if (!stream) { cinFail(cin, '没有拿到可用的播放地址'); return; }
+    cin.session = session;
+    cin.trNote = trNote || '';
+    cin.episodes = Array.isArray(session.episodes) ? session.episodes : [];
+    cin.curEp = (typeof session.currentEpisodeIndex === 'number' && session.currentEpisodeIndex >= 0) ? session.currentEpisodeIndex : (Math.max(0, Number(opts.episodeIndex) || 0));
+    /* 集数写进 hash（replaceState 不触发重路由）：刷新 / 分享落在当前集，浏览器后退仍回来源标签页 */
+    try {
+      const nh = '#/video/online/m/' + encodeURIComponent(cin.mode) + '/p/' + encodeURIComponent(cin.id) + '/' + cin.curEp +
+        (cin.routeId && cin.routeId !== 'route-0' ? '/' + encodeURIComponent(cin.routeId) : '');
+      if (location.hash !== nh) history.replaceState(history.state, '', nh);
+    } catch (e) {}
+    const qs = session.qualities || [];
+    const qa = qs.find(function (q) { return q && q.active; });
+    cin.quality = qa ? qa.id : (opts.quality || (qs[0] && qs[0].id) || '');
+    const video = cin.video;
+    ST.video = video;
+    const resume = (opts.resumeAt != null) ? Number(opts.resumeAt) || 0 : (Number(session.resumePositionSec) || 0);
+    video._vdResume = resume;
+    const report = function (finished) {
+      if (ST.video !== video || ST.session !== session) return;
+      try { FM.video.progress(progressBody(session, video, finished, cinCard(cin, session))); } catch (e) {}
+    };
+    ST.report = report;
+    video._vdReport = report;
+    mountStream(video, session, stream, function () {
+      if (ST.cin === cin && ST.video === video) cinFail(cin, '视频流加载失败，请重试');
+    });
+    if (ST.timer) clearInterval(ST.timer);
+    ST.timer = setInterval(function () { if (ST.video === video && !video.paused && !video.ended) report(false); }, 10000);
+    try { video.playbackRate = Number(cin.rate) || 1; } catch (e) {}
+    cinPaintSession(cin);
+    try {
+      const pr = video.play();
+      if (pr && pr.catch) pr.catch(function () { if (ST.cin === cin && ST.video === video) cinPaint(cin); });
+    } catch (e) {}
+    if (cin.dmOn) cinDmLoad(cin, seq);
+  }
+  function bindCinVideo(cin) {
+    const v = cin.video;
+    if (!v || v._vdCinBound) return;
+    v._vdCinBound = true;
+    const mine = function () { return ST.cin === cin && ST.video === v; };
+    v.addEventListener('error', function () { if (mine()) cinFail(cin, '此内容无法播放（编码或线路不受支持）'); });
+    v.addEventListener('loadedmetadata', function () {
+      if (!mine()) return;
+      const s = ST.session;
+      if (!s || s.isLive) return;
+      const pos = Number(v._vdResume) || 0;
+      if (pos > 0 && isFinite(v.duration) && v.duration > 0 && pos < v.duration - 1) {
+        try { v.currentTime = pos; } catch (e) {}
+      }
+      v._vdResume = 0;
+      cinPaintTime(cin, v);
+    });
+    v.addEventListener('durationchange', function () { if (mine()) cinPaintTime(cin, v); });
+    v.addEventListener('timeupdate', function () {
+      if (!mine()) return;
+      if (!cin.dragging) cinPaintTime(cin, v);
+      cinDmTick(cin, v);
+    });
+    v.addEventListener('play', function () {
+      if (!mine()) return;
+      cinSetLoading(cin, false);
+      cinPaint(cin);
+      cinPoke(cin);
+    });
+    v.addEventListener('playing', function () {
+      if (!mine()) return;
+      cinSetLoading(cin, false);
+      cinPaint(cin);
+    });
+    v.addEventListener('canplay', function () {
+      if (!mine()) return;
+      if (cin.loading && !cin.err) { cinSetLoading(cin, false); cinPaint(cin); }
+    });
+    v.addEventListener('waiting', function () {
+      if (!mine()) return;
+      if (!v.paused && !v.ended) cinSetLoading(cin, true, '缓冲中…');
+    });
+    v.addEventListener('pause', function () {
+      if (!mine()) return;
+      cinPaint(cin);
+      cinShowChrome(cin);
+      if (v.ended) return;
+      if (typeof v._vdReport === 'function') v._vdReport(false);
+    });
+    v.addEventListener('seeked', function () {
+      if (!mine()) return;
+      cinPaintTime(cin, v);
+      /* 红果：seeked 立即上报一次（与 MyDouyin 播放器口径一致） */
+      if (cin.mode === 'hongguo' && typeof v._vdReport === 'function') v._vdReport(true);
+    });
+    v.addEventListener('ended', function () {
+      if (!mine()) return;
+      if (typeof v._vdReport === 'function') v._vdReport(true);
+      cinSetLoading(cin, false);
+      cinPaint(cin);
+      cinShowChrome(cin);
+      if (cin.autoNext) cinNextEp(cin);
+    });
+  }
+  function renderCinema(box, route, token) {
+    box.innerHTML = shell(cinHtml());
+    const root = box.querySelector('.vd-cin');
+    if (!root) return;
+    const video = root.querySelector('.vd-cin-video');
+    const prog = root.querySelector('.vd-cin-prog');
+    const cin = ST.cin = {
+      root: root, video: video, prog: prog,
+      wrap: root.querySelector('.vd-cin-rotwrap'),
+      layer: root.querySelector('.vd-cin-layer'),
+      mode: route.mode, id: route.id, routeId: route.routeId || 'route-0',
+      ep: Math.max(0, Number(route.ep) || 0),
+      session: null, episodes: [], curEp: Math.max(0, Number(route.ep) || 0),
+      rate: 1, quality: '', rot: 0, mirror: false, fit: 'contain', autoNext: true,
+      locked: false, seq: 0, menu: null, sheet: null,
+      dmOn: false, dmItems: null, dmIdx: 0, dmLast: 0, dmLoading: false, dmN: 0,
+      loading: true, loadText: '加载中…', err: '', trNote: '',
+      pokeTimer: 0, dragging: false, colBusy: false,
+      onFs: null, onResize: null,
+      dmClear: function () { cinDmClear(cin); }
+    };
+    try { document.body.classList.add('vd-cin-route'); } catch (e) {}
+    if (FM.android) {
+      if (FM.android.setDarkChrome) { try { FM.android.setDarkChrome(true, '#000000'); } catch (e) {} }
+      const pb = root.querySelector('.vd-cin-pip');
+      if (pb) pb.hidden = true;
+    }
+    /* 全屏 / 屏幕方向变化：重算旋转画面尺寸并刷新「横屏/竖屏」标签 */
+    cin.onFs = function () { if (ST.cin === cin) { cinApplyRot(cin); cinPaintLand(cin); } };
+    document.addEventListener('fullscreenchange', cin.onFs);
+    cin.onResize = function () { if (ST.cin === cin) cinApplyRot(cin); };
+    window.addEventListener('resize', cin.onResize);
+    bindCinVideo(cin);
+    /* 点空白处：控件隐藏时先唤出控件，否则切换播放/暂停 */
+    root.addEventListener('click', function (ev) {
+      if (ST.cin !== cin) return;
+      if (ev.target && ev.target.closest && ev.target.closest('[data-vd-act],[data-vd-go],[data-vd-card],.vd-cin-layer,.vd-cin-prog')) return;
+      if (cin.locked) return;
+      if (root.classList.contains('ui-off')) { cinShowChrome(cin); cinPoke(cin); return; }
+      cinTogglePlay(cin);
+    });
+    root.addEventListener('pointermove', function () { if (ST.cin === cin && !cin.locked) cinShowChrome(cin); });
+    root.addEventListener('pointerdown', function () { if (ST.cin === cin && !cin.locked && root.classList.contains('ui-off')) cinShowChrome(cin); });
+    /* 进度条：pointer capture 挂在进度条自身（与沉浸流同款，拖动才跟手） */
+    if (prog) {
+      let dragging = false;
+      const seekAt = function (ev) {
+        const v = ST.video;
+        if (!v || ST.session !== cin.session) return;
+        if (!isFinite(v.duration) || v.duration <= 0) return;
+        const r = prog.getBoundingClientRect();
+        if (!r.width) return;
+        const x = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+        try { v.currentTime = x * v.duration; } catch (e) {}
+        cinPaintTime(cin, v, x * v.duration, v.duration);
+      };
+      prog.addEventListener('pointerdown', function (ev) {
+        if (ST.cin !== cin || cin.locked) return;
+        const v = ST.video;
+        if (!v || !isFinite(v.duration) || v.duration <= 0) return;
+        dragging = true;
+        cin.dragging = true;
+        try { prog.setPointerCapture(ev.pointerId); } catch (e) {}
+        cinShowChrome(cin);
+        seekAt(ev);
+        ev.preventDefault();
+      });
+      prog.addEventListener('pointermove', function (ev) { if (dragging) seekAt(ev); });
+      const endDrag = function () {
+        if (!dragging) return;
+        dragging = false;
+        cin.dragging = false;
+        cinPoke(cin);
+      };
+      prog.addEventListener('pointerup', endDrag);
+      prog.addEventListener('pointercancel', endDrag);
+    }
+    cinPaint(cin);
+    return cinLoad(cin, { episodeIndex: cin.ep, episodeId: '', quality: '' });
+  }
+  /* 关闭红果播放器最上层浮层（菜单 / 底部抽屉 / 锁屏）；返回 true 表示已消费 */
+  function closeCinTop() {
+    const cin = ST.cin;
+    if (!cin) return false;
+    if (cin.menu) { cinCloseMenu(cin); return true; }
+    if (cin.sheet) { cinCloseSheet(cin); return true; }
+    if (cin.locked) { cinSetLocked(cin, false); return true; }
+    return false;
+  }
+  function cinCloseTopLayer() {
+    const cin = ST.cin;
+    if (!cin) return false;
+    if (closeCinTop()) return true;
+    go(cinBackHash(cin));
+    return true;
   }
 
   async function renderPlay(box, route, token) {
@@ -2194,6 +3101,7 @@
     else if (route.k === 'settings') renderSettings(body, token);
     else if (route.k === 'feed') renderFeed(body, route, token);
     else if (route.k === 'detail') renderDetail(body, route, token);
+    else if (route.mode === 'hongguo') renderCinema(body, route, token);
     else renderPlay(body, route, token);
     return box;
   }
@@ -2211,7 +3119,13 @@
   document.addEventListener('click', function (ev) {
     const el = ev.target && ev.target.closest ? ev.target.closest('[data-vd-go],[data-vd-card],[data-vd-ep],[data-vd-back],[data-vd-act],[data-vd-sw]') : null;
     if (!el) return;
-    if (el.hasAttribute('data-vd-go')) { ev.preventDefault(); go(el.getAttribute('data-vd-go')); return; }
+    if (el.hasAttribute('data-vd-go')) {
+      ev.preventDefault();
+      const target = String(el.getAttribute('data-vd-go') || '');
+      rememberPlaySource(target);
+      go(target);
+      return;
+    }
     if (el.hasAttribute('data-vd-sw')) {
       ev.preventDefault();
       const key = el.getAttribute('data-vd-sw');
@@ -2234,7 +3148,11 @@
       ev.preventDefault();
       const r = parse(currentSub());
       if (r.k === 'detail') { go(HOME + '/m/' + encodeURIComponent(r.mode)); return; }
-      if (r.k === 'play') { go(HOME + '/m/' + encodeURIComponent(r.mode) + '/d/' + encodeURIComponent(r.id)); return; }
+      if (r.k === 'play') {
+        if (r.mode === 'hongguo') { go(cinBackHash(ST.cin)); return; }
+        go(HOME + '/m/' + encodeURIComponent(r.mode) + '/d/' + encodeURIComponent(r.id));
+        return;
+      }
       go(HOME);
       return;
     }
@@ -2242,8 +3160,10 @@
       ev.preventDefault();
       const p = String(el.getAttribute('data-vd-card')).split('|');
       const mode = p[0], kind = p[1], id = p[2];
-      if (kind === 'play') go(HOME + '/m/' + encodeURIComponent(mode) + '/p/' + encodeURIComponent(id) + '/0');
-      else go(HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id));
+      if (kind === 'play') {
+        playFromHash = (location.hash || '');
+        go(HOME + '/m/' + encodeURIComponent(mode) + '/p/' + encodeURIComponent(id) + '/0');
+      } else go(HOME + '/m/' + encodeURIComponent(mode) + '/d/' + encodeURIComponent(id));
       return;
     }
     if (el.hasAttribute('data-vd-ep')) {
@@ -2251,6 +3171,7 @@
       const p = String(el.getAttribute('data-vd-ep')).split('|');
       let h = HOME + '/m/' + encodeURIComponent(p[0]) + '/p/' + encodeURIComponent(p[1]) + '/' + encodeURIComponent(p[2] || '0');
       if (p[3]) h += '/' + encodeURIComponent(p[3]);
+      rememberPlaySource(h);
       go(h);
       return;
     }
@@ -2258,6 +3179,7 @@
       ev.preventDefault();
       const act = el.getAttribute('data-vd-act');
       const page = el.closest('.vd-page');
+      if (act.indexOf('cin') === 0) { handleCinAct(act, el, page); return; }
       if (act === 'openPlat') {
         if (document.querySelector('[data-vd-sheet]')) { closePlatSheet(); return; }
         openPlatSheet(el.getAttribute('data-vd-mode') || '');
@@ -2473,7 +3395,10 @@
   });
 
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape') closePlatSheet();
+    if (ev.key === 'Escape') {
+      if (closeCinTop()) return;
+      closePlatSheet();
+    }
   });
 
   /* 切后台只挂一次：真正的上报由当前播放页设置的 ST.report 完成（切页后 ST.report 为空或已换人） */
@@ -2489,8 +3414,11 @@
     if (!/^#\/video\/online(\/|$)/.test(h)) {
       ST.token++;
       cleanup();
+      return;
     }
+    /* 回到频道标签页 / 平台首页时清掉播放来源，避免下次从别处进播放器时返回到旧标签页 */
+    if (/^#\/video\/online(\/|$)/.test(h) && !/\/m\/[^/]+\/(p|d)\//.test(h)) playFromHash = '';
   });
 
-  FM.videoUI = { view: view, platPill: platPill, trySwitchFeed: trySwitchFeed };
+  FM.videoUI = { view: view, platPill: platPill, trySwitchFeed: trySwitchFeed, closeTopLayer: cinCloseTopLayer };
 })();

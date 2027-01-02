@@ -119,6 +119,8 @@ test('video 模块：online:video:modes 白名单在动作层生效（channels/f
   await assert.rejects(function () { return VIDEO.call('feed', { mode: 'hongguo' }, opts); }, bad, '白名单外的 mode 不能取流');
   await assert.rejects(function () { return VIDEO.call('channels', { mode: 'live' }, opts); }, bad);
   await assert.rejects(function () { return VIDEO.call('play', { mode: 'live', id: 'huya:1' }, opts); }, bad, '白名单外的 mode 不能解析播放');
+  await assert.rejects(function () { return VIDEO.call('interact', { mode: 'live', id: 'x', action: 'collect', on: true }, opts); }, bad, '白名单外的 mode 不能互动');
+  assert.equal(VIDEO.alive(), false, 'bad-mode 不应拉起 sidecar');
   await assert.rejects(function () { return VIDEO.call('search', { q: 'x' }, opts); }, bad, 'search 必须指定白名单内的 mode');
   await assert.rejects(function () { return VIDEO.call('search', { q: 'x', mode: 'hongguo' }, opts); }, bad);
   /* race 期间若启动失败，status 也不应把白名单外的模式列出来 */
@@ -134,6 +136,30 @@ test('video 模块：online:video:modes 白名单在动作层生效（channels/f
   await assert.rejects(function () { return VIDEO.call('history', { limit: 5 }, opts); }, function (e) {
     return e.status === 503 && e.code === 'no-sidecar';
   });
+  VIDEO._reset();
+});
+
+test('video 模块：interact 动作校验（关闭门禁 / 白名单 / 合法 action）', async function () {
+  const opts = function (store) {
+    return { root: ROOT, dataDir: path.join(os.tmpdir(), 'fm-video-unit-interact'), store: store, env: { FM_VIDEO_BIN: path.join(os.tmpdir(), 'no-such-mydouyin-web') } };
+  };
+  const st = memStore();
+  await assert.rejects(function () { return VIDEO.call('interact', { mode: 'hongguo', id: 'x', action: 'collect', on: true }, opts(st)); }, function (e) {
+    return e.status === 403 && e.code === 'disabled';
+  });
+  await VIDEO.call('setEnabled', { enabled: true }, opts(st));
+  await assert.rejects(function () { return VIDEO.call('interact', { mode: 'nope', id: 'x', action: 'collect', on: true }, opts(st)); }, function (e) {
+    return e.status === 400 && e.code === 'bad-mode';
+  });
+  for (const action of ['', 'share', 'comment', 'COLLECT']) {
+    await assert.rejects(function () { return VIDEO.call('interact', { mode: 'hongguo', id: 'x', action: action, on: true }, opts(st)); }, function (e) {
+      return e.status === 400 && e.code === 'bad-action';
+    }, '不支持的互动 action: ' + action);
+  }
+  assert.equal(VIDEO.alive(), false, '入参校验阶段不应拉起 sidecar');
+  await assert.rejects(function () { return VIDEO.call('interact', { mode: 'hongguo', id: 'x', action: 'collect', on: true }, opts(st)); }, function (e) {
+    return e.status === 503 && e.code === 'no-sidecar';
+  }, '合法参数才进入 upstream 调用');
   VIDEO._reset();
 });
 
